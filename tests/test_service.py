@@ -582,3 +582,83 @@ def test_colour_matrix_is_kept_with_the_scans(app):
     pixels = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)[..., ::-1] / 255
     centre = pixels[pixels.shape[0] // 3 : -pixels.shape[0] // 3].mean(axis=(0, 1))
     assert centre[0] - centre[2] > 0.1
+
+
+ORIGINAL = {"brightness": 0, "contrast": 0, "cast": 0}
+
+
+def test_freshening_up_and_back(app):
+    tinted = draw_photo() * np.float32([0.7, 0.6, 0.45]) + 0.2
+    app.scanner.lay(tinted, 2)
+    scan(app, "photo")
+    path = app.library.folder / "foto-0001.tif"
+    scans = images.read(app.library.folder / "foto-0001-1.tif")
+    print_ = images.read(path)
+    look = app.plain("foto-0001").suggested() | {"spot": app.spot("foto-0001", 0.5, 0.5, 1)}
+    preview = cv2.imdecode(
+        np.frombuffer(app.plain("foto-0001").picture(look), np.uint8), cv2.IMREAD_COLOR
+    )[..., ::-1]
+    app.freshen(["foto-0001"], look)
+    wait(app)
+    fresh = images.read(path)
+    assert np.abs(images.to_float(fresh) - images.to_float(print_)).mean() > 0.05
+    assert state(app)["master"]["freshen"] == look
+    small = images.resize(fresh, preview.shape[1], preview.shape[0])
+    assert np.abs(images.to_float(small) - images.to_float(preview)).mean() < 0.01
+    # After a restart the editor still starts from the print, not from the fresh master.
+    kept = app.plain("foto-0001").picture(look)
+    app._plain.clear()
+    assert app.plain("foto-0001").picture(look) == kept
+    # The next scan is recognised and the photo stays fresh.
+    app.scanner.lay(tinted, 181)
+    scan(app, "auto")
+    assert names_and_scans(app) == {"foto-0001": 2}
+    assert state(app)["master"]["freshen"] == look
+    app.split("foto-0001", "foto-0001-2.tif")
+    wait(app)
+    assert [photo["master"]["freshen"] for photo in photos(app).values()] == [look, look]
+    app.freshen(["foto-0001"], ORIGINAL)
+    wait(app)
+    assert "freshen" not in state(app)["master"]
+    assert np.array_equal(images.read(path), print_)
+    assert np.array_equal(images.read(app.library.folder / "foto-0001-1.tif"), scans)
+
+
+def test_same_look_for_several_photos(app):
+    app.scanner.lay(draw_photo(60, 45), 0, 30, 40)
+    app.scanner.add(draw_photo(60, 45, seed=2), 0, 120, 40)
+    scan(app, "photo")
+    change_photo(app, color="gray")
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    names = ["foto-0001", "foto-0002", "foto-0003"]
+    look = {"brightness": 20, "contrast": 80, "cast": 60, "spot": [70.0, 2.0, 9.5]}
+
+    def calculated(call_names: list[str], look: dict, kept: dict | None) -> set[str]:
+        """The photos whose master was made again."""
+        before = {name: photo["master"]["version"] for name, photo in photos(app).items()}
+        app.freshen(call_names, look)
+        wait(app)
+        after = photos(app)
+        assert all(after[name]["master"].get("freshen") == kept for name in call_names)
+        return {name for name in before if after[name]["master"]["version"] != before[name]}
+
+    prints = files(app)
+    app.freshen(names, ORIGINAL)
+    assert files(app) == prints
+    assert calculated(names[:1], look, look) == {"foto-0001"}
+    assert calculated(names, look, look) == {"foto-0002", "foto-0003"}
+    assert calculated(names, look, look) == set()
+    # The colour cast makes no difference for the grey one, but is kept with it.
+    more = look | {"cast": 90}
+    assert calculated(names, more, more) == {"foto-0001", "foto-0002"}
+    app._hold("foto-0002")  # is being calculated, the others still get the settings
+    app.freshen(names, ORIGINAL)
+    app._release("foto-0002")
+    assert "photo_busy" in [event.get("key") for event in app.events]
+    wait(app)
+    assert [name for name in names if "freshen" in photos(app)[name]["master"]] == ["foto-0002"]
+    # With everything at 0 the picked colour does not matter.
+    assert calculated(names, look | ORIGINAL, None) == {"foto-0002"}
+    now = files(app)
+    assert all(now[f"{name}.tif"] == prints[f"{name}.tif"] for name in names)

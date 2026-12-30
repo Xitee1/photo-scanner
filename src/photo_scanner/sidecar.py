@@ -13,6 +13,7 @@ from lxml import etree
 from pydantic import TypeAdapter
 
 from photo_scanner import dates
+from photo_scanner.freshen import Look
 from photo_scanner.settings import write_text
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -61,6 +62,7 @@ class MasterEntry(TypedDict, total=False):
     crop_mm: list[float]
     automatic: Automatic
     edited: bool
+    freshen: Look
     combined_from: list[str]
     dpi: int
     size_mm: list[float]

@@ -33,6 +33,7 @@ from photo_scanner.service import RequestError, Service
 from photo_scanner.settings import ScannerSettings, Settings, Streaks
 
 WEB = Path(__file__).parent / "web"
+Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
 
@@ -81,6 +82,17 @@ class EditBody(BaseModel):
     turn: int = Field(multiple_of=90)
     angle: float
     crop_mm: list[float] = Field(min_length=4, max_length=4)
+
+
+class LookBody(BaseModel):
+    brightness: int = Field(ge=-100, le=100)
+    contrast: int = Field(ge=0, le=100)
+    cast: int = Field(ge=0, le=100)
+    spot: list[float] | None = Field(None, min_length=3, max_length=3)
+
+
+class FreshenBody(NamesBody):
+    look: LookBody
 
 
 class Events:
@@ -271,6 +283,30 @@ def _post_split(name: str, body: SplitBody) -> None:
 @app.put("/api/photos/{name}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
     service.edit(name, body.turn, body.angle, body.crop_mm)
+
+
+@app.get("/api/photos/{name}/freshen")
+def _get_freshen(name: str) -> dict:
+    """The settings that suit the photo."""
+    return service.plain(name).suggested()
+
+
+@app.get("/api/photos/{name}/freshen.jpg")
+def _get_freshened(name: str, look: Annotated[LookBody, Query()]) -> Response:
+    """What the master would look like."""
+    picture = service.plain(name).picture(look.model_dump(exclude_none=True))
+    return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/photos/freshen", status_code=202)
+def _put_freshen(body: FreshenBody) -> None:
+    service.freshen(body.names, body.look.model_dump(exclude_none=True))
+
+
+@app.get("/api/photos/{name}/spot")
+def _get_spot(name: str, x: Share, y: Share, size: Share) -> dict:
+    """The colour at a place of the master, without freshening up."""
+    return {"spot": service.spot(name, x, y, size)}
 
 
 @app.delete("/api/photos/{name}/files/{file}", status_code=204)

@@ -20,6 +20,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Works with the flatbed scanners that [SANE](http://www.sane-project.org/) supports.** The
   drivers run inside the container. The app offers what your scanner can do, for example 16 bit
   per colour, and greys out the rest.
+- **Freshen up** faded, too dark or colour-cast photos, adjustable for one photo or several at once,
+  with a pipette for what was white or grey. The scans stay as they are.
 - **Any number of scans per photo, in any rotation.** They are aligned and combined into one
   master. This lowers the noise and removes dust and scratches that only some scans show.
 - **Masters are finished pictures**: cropped to the picture without the paper border,

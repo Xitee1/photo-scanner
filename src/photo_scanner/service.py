@@ -16,6 +16,7 @@ import numpy as np
 
 from photo_scanner import dates, export, images, orientation, processing, settings
 from photo_scanner.capabilities import Capabilities
+from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.library import Library, Photo
 from photo_scanner.live import LiveView
@@ -23,10 +24,12 @@ from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
 from photo_scanner.settings import ScannerSettings, ScanSettings, Settings, own
-from photo_scanner.sidecar import ScanEntry, Sidecar, clean_tags
+from photo_scanner.sidecar import MasterEntry, ScanEntry, Sidecar, clean_tags
 
 log = logging.getLogger(__name__)
 
+PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
+SPOT_MM = 1  # that are measured at most when a colour is picked
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
 
 
@@ -92,6 +95,8 @@ class Service:
         self._jobs = ThreadPoolExecutor(1, thread_name_prefix="jobs")
         self._busy: dict[str | None, int] = {}  # None stands for scans without a photo yet
         self._alignments: dict[tuple, Alignment | None] = {}
+        self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
+        self._plain_lock = threading.Lock()
 
     def start(self) -> None:
         self.library.trash.clean()
@@ -668,10 +673,11 @@ class Service:
                 self._alignments[key] = None
         return self._alignments[key]
 
-    def _rebuild(self, name: str) -> None:
-        """Make the master from all scans of a photo."""
-        photo, sidecar, scans = self._load_scans(name)
-        master = sidecar.setdefault("master", {})
+    def _combine(
+        self, scans: list[tuple[Path, Scan]], master: MasterEntry
+    ) -> tuple[np.ndarray, int, Geometry, Geometry, list[tuple[Path, Scan, Alignment | None]]]:
+        """The master as it lay on the glass, its resolution, how it is cut out, how it would be
+        without changes by the user, and the scans that are in it."""
         first = scans[0]
         automatic = processing.find_geometry(first[1], master.get("cut_border", True))
         if master.get("edited"):
@@ -689,6 +695,13 @@ class Service:
         result, dpi = processing.build_master(
             [scan for _, scan, _ in used], [alignment for *_, alignment in used], geometry
         )
+        return result, dpi, geometry, automatic, used
+
+    def _rebuild(self, name: str) -> None:
+        """Make the master from all scans of a photo."""
+        photo, sidecar, scans = self._load_scans(name)
+        master = sidecar.setdefault("master", {})
+        result, dpi, geometry, automatic, used = self._combine(scans, master)
 
         if "turn" not in master:
             turn, confidence = 0, 1.0
@@ -697,9 +710,13 @@ class Service:
             master.update(turn=turn, check_turn=confidence < orientation.SURE)
         result = np.rot90(result, -master["turn"] // 90)
 
-        depth = max((entry.get("depth", 16) for entry in sidecar.get("scans", [])), default=16)
+        depth = self._depth(sidecar)
+        plain = Plain(images.to_bits(result, depth))
+        if look := master.get("freshen"):
+            result = plain.apply(result, look)
         master_path = self.library.folder / f"{name}{self.settings.suffix}"
         self._write(master_path, images.to_bits(result, depth), (dpi, dpi))
+        self._keep_plain(name, master_path, plain)
         if photo.master and photo.master != master_path:
             photo.master.unlink()
 
@@ -727,6 +744,16 @@ class Service:
             entry["size_mm"] = size[::-1] if entry.get("turn", 0) % 180 else size
         self.library.write_sidecar(name, sidecar)
         self._message("saved", file=master_path.name)
+
+    @staticmethod
+    def _depth(sidecar: Sidecar) -> int:
+        """Of the master."""
+        return max((entry.get("depth", 16) for entry in sidecar.get("scans", [])), default=16)
+
+    def _keep_plain(self, name: str, path: Path, plain: Plain) -> None:
+        self._plain[name, path.stat().st_mtime_ns] = plain
+        while len(self._plain) > PLAIN_KEPT:
+            del self._plain[next(iter(self._plain))]
 
     def _put_upright(self, path: Path, scan: Scan, entry: ScanEntry) -> None:
         """Turn the file of a scan in steps of 90 degrees, this loses nothing."""
@@ -865,6 +892,57 @@ class Service:
         master.update(turn=turn % 360, check_turn=False, angle=angle, crop_mm=crop, edited=edited)
         self.library.write_sidecar(name, sidecar)
         self._submit((name,), self._rebuild, name)
+
+    def plain(self, name: str) -> Plain:
+        """The small version of a master that is not freshened, for the editor."""
+        photo = self._photo(name)
+        if not photo.scans or not photo.master:
+            raise RequestError("no_scans", name=name)
+        with self._plain_lock:
+            known = self._plain.get((name, photo.master.stat().st_mtime_ns))
+            if known:
+                return known
+            master = self.library.read_sidecar(photo).get("master", {})
+            if "freshen" in master:  # then only the scans show the print
+                _, sidecar, scans = self._load_scans(name)
+                result = np.rot90(self._combine(scans, master)[0], -master["turn"] // 90)
+                plain = Plain(images.to_bits(result, self._depth(sidecar)))
+            else:
+                plain = Plain(images.read(photo.master))
+            self._keep_plain(name, photo.master, plain)
+            return plain
+
+    def spot(self, name: str, x: float, y: float, size: float) -> list[float]:
+        """The Lab colour of a place in the master that is not freshened."""
+        master = self.library.read_sidecar(self._photo(name)).get("master", {})
+        return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
+
+    def freshen(self, names: list[str], look: Look) -> None:
+        """Give photos the same settings, with everything at 0 none at all.
+
+        Only those that look different then are made again.
+        """
+        after = look if visible(look) else None
+        for name in dict.fromkeys(names):
+            try:
+                photo = self._photo(name)
+                if not photo.scans:
+                    raise RequestError("no_scans", name=name)
+            except RequestError as error:  # the others still get them
+                self._message(error.key, **error.params)
+                continue
+            sidecar = self.library.read_sidecar(photo)
+            master = sidecar.setdefault("master", {})
+            before = master.pop("freshen", None)
+            if before == after:
+                continue
+            if after:
+                master["freshen"] = after
+            self.library.write_sidecar(name, sidecar)
+            is_gray = master.get("color") == "gray"
+            if visible(before, is_gray) != visible(after, is_gray):
+                self._submit((name,), self._rebuild, name)
+        self.emit(self.photos_state())
 
     def jpgs(self, names: list[str]) -> Iterator[tuple[str, bytes]]:
         """Pictures to send to others, without photos whose master is not there yet."""
@@ -1049,7 +1127,7 @@ class Service:
             new_name = self._next_name()
             self._hold(new_name)
         new_path = path.with_name(f"{new_name}-1{path.suffix}")
-        options = ("cut_border", "detect_turn", "remove_streaks", "even_light")
+        options = ("cut_border", "detect_turn", "remove_streaks", "even_light", "freshen")
         new_master = {key: master[key] for key in options if key in master}
         if entry.get("used"):  # its direction is already known
             new_master |= {"turn": entry.get("turn", 0), "check_turn": False}

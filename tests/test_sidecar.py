@@ -14,6 +14,12 @@ DATA = {
         "crop_mm": [9.05, 7.99, 99.4, 67.96],
         "automatic": {"angle": 1.35, "crop_mm": [9.05, 7.99, 99.4, 67.96]},
         "combined_from": ["foto-0001-1.tif"],
+        "freshen": {
+            "brightness": -26,
+            "contrast": 100,
+            "cast": 70,
+            "spot": [81.25, 3.5, -12.0],
+        },
     },
     "scans": [{"file": "foto-0001-1.tif", "dpi": [2400, 1200], "used": True}],
 }

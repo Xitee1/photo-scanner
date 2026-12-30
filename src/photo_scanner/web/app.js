@@ -118,6 +118,10 @@ function receive({ type, ...data }) {
     if (!loaded) followAddress();
     loaded = true;
     render();
+    if (view.edit?.hasFailed) {
+      view.edit.wanted = null; // it was being calculated
+      followSliders();
+    }
   }
 }
 
@@ -235,6 +239,7 @@ function renderTop() {
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
+    ${iconButton('freshen-selection', 'magic', t('freshen'))}
     ${iconButton('download-selection', 'download', t('download'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t('merge')) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
@@ -243,10 +248,10 @@ function renderTop() {
     `<h1>${t('title')}</h1>
     <div class="folder" title="${t('folder_tooltip')}">${icon('folder')}
       <span>${escape(path)}</span></div>
-    <span class="spacer"></span>${view.photo ? '' : searchBar() + zoom}
+    <span class="spacer"></span>${view.photo || view.edit ? '' : searchBar() + zoom}
     ${iconButton('theme', 'theme', t('theme'))}
     ${iconButton('settings', 'settings', t('settings'))}
-    ${view.selection.size && !view.photo ? selection : ''}`,
+    ${view.selection.size && !view.photo && !view.edit ? selection : ''}`,
   );
   const field = $('#search');
   if (field && field !== document.activeElement) field.value = view.search;
@@ -485,6 +490,17 @@ function searchChanged() {
 
 // --- One photo --------------------------------------------------------------
 
+const stepButtons = (action) =>
+  [
+    ['previous', -1],
+    ['next', 1],
+  ]
+    .map(
+      ([name, offset]) => `<button class="icon-button step ${name}" data-action="${action}"
+        data-value="${offset}" title="${t(name)}" aria-label="${t(name)}">${icon(name)}</button>`,
+    )
+    .join('');
+
 function viewer(photo) {
   const { master, scans, notes, busy } = photo;
   const file = view.file && findFile(photo, view.file);
@@ -499,7 +515,8 @@ function viewer(photo) {
   const tools = `${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${locked}`)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${locked}`)}
-    ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), locked) : ''}`;
+    ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), locked) : ''}
+    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), locked) : ''}`;
 
   const tile = (entry, label, caption = '', title = '', style = '', overlay = '') =>
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
@@ -528,7 +545,8 @@ function viewer(photo) {
 
   const image = `${
     shown
-      ? `<img alt="" draggable="false" src="${imageUrl(shown, 2000)}" data-full="${fullUrl(shown)}" />`
+      ? `<img alt="" draggable="false" src="${imageUrl(shown, 2000)}" data-full="${fullUrl(shown)}"
+          data-file="${escape(shown.file)}" data-size="${isNote ? '' : (shown.size_mm ?? '')}" />`
       : ''
   }
     ${busy && !file ? busyBox(t('master_busy')) : ''}`;
@@ -543,10 +561,7 @@ function viewer(photo) {
       ${view.slot ? '' : remove}</div>
     <div class="stage">
       ${view.slot ? freePlace(view.slot, master ?? scans[0]) : image}
-      <button class="icon-button step previous" data-action="step" data-value="-1"
-        title="${t('previous')}" aria-label="${t('previous')}">${icon('previous')}</button>
-      <button class="icon-button step next" data-action="step" data-value="1"
-        title="${t('next')}" aria-label="${t('next')}">${icon('next')}</button>
+      ${stepButtons('step')}
     </div>
     <div class="strip" data-scroll="strip">
       ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
@@ -639,7 +654,7 @@ function placeScan({ size, fileTurn, angle, fine }) {
 function drawCanvas() {
   const stage = $('.stage');
   const { edit } = view;
-  if (!edit || !stage) return;
+  if (!edit?.size || !stage) return;
   const [width, height] = edit.size;
   const sideways = edit.turn % 180 !== 0;
   const scale = Math.min(
@@ -692,23 +707,312 @@ function drawCanvas() {
   };
 }
 
+// --- Freshening up ----------------------------------------------------------
+
+const SLIDERS = { brightness: -100, contrast: 0, cast: 0 }; // and where they begin, all end at 100
+const UNCHANGED = { brightness: 0, contrast: 0, cast: 0, spot: null };
+const HELP = ['cast', 'contrast', 'brightness', 'light'];
+
+const freshenedName = () => view.edit.names[view.edit.index];
+const freshenedPhoto = () => server.photos.find(({ name }) => name === freshenedName());
+const isGray = () => freshenedPhoto().master?.color === 'gray';
+
+/** Open the editor for photos that all get the same settings. */
+function startFreshening(names) {
+  const chosen = server.photos.filter(({ name }) => names.includes(name));
+  const waiting = chosen.filter(({ master, scans, busy }) => busy || (scans.length && !master));
+  const finished = chosen.filter((photo) => !waiting.includes(photo) && !photo.master?.crop_mm);
+  const list = (photos) => photos.map(({ name }) => name).join(', ');
+  if (waiting.length) showMessage(t('not_downloaded', { names: list(waiting) }));
+  if (finished.length) showMessage(t('message_no_scans', { name: list(finished) }));
+  const photos = chosen.filter((photo) => ![...waiting, ...finished].includes(photo));
+  if (!photos.length) return;
+
+  const look = { ...UNCHANGED, ...photos.find(({ master }) => master.freshen)?.master.freshen };
+  view.edit = {
+    kind: 'freshen',
+    names: photos.map(({ name }) => name),
+    index: 0, // of the photo that is shown
+    ...look,
+    strength: 100, // of the automatic adjustment in percent, is not stored
+    steps: [{ ...chosenLook(look), strength: 100 }], // to undo and redo
+    step: 0,
+    isComparing: false,
+  };
+  render();
+  followSliders();
+}
+
+/** What depends on the values is not in here, or moving a slider would replace them all. */
+function freshener() {
+  const { names, index, shown, help, picking } = view.edit;
+  const n = names.length;
+  const slider = (name) => {
+    const isPossible = name !== 'cast' || !isGray();
+    const pipette = iconButton('freshen-pick', 'pipette', t('freshen_pick'), `
+      aria-pressed="${picking}" ${shown && isPossible ? '' : 'disabled'}`);
+    return `<div class="slider" title="${isPossible ? '' : t('only_colour')}"><label>
+      <span>${t(`freshen_${name}`)}</span><output data-of="${name}"></output>
+      <input type="range" data-freshen="${name}" min="${SLIDERS[name]}" max="100"
+        ${isPossible ? '' : 'disabled'} /></label>${name === 'cast' ? pipette : ''}</div>`;
+  };
+  const texts = HELP.map(
+    (name) => `<p><b>${t(`freshen_help_${name}_title`)}</b> ${t(`freshen_help_${name}`)}</p>`,
+  );
+  return `<div class="viewer">
+    <div class="toolbar">${iconButton('edit-cancel', 'close', t('cancel'))}
+      <b>${n > 1 ? t('freshen_photos', { n }) : t('freshen')}</b>
+      ${n > 1 ? `<span class="caption">${index + 1}/${n} · ${escape(names[index])}</span>` : ''}
+      <span class="spacer"></span>
+      ${iconButton('freshen-undo', 'undo', t('undo'))}
+      ${iconButton('freshen-redo', 'redo', t('redo'))}
+      ${iconButton('freshen-compare', 'eye', t('freshen_compare'))}
+      ${iconButton('freshen-help', 'help', t('help'), `aria-expanded="${help}" aria-pressed="${help}"`)}
+    </div>
+    <div class="freshen ${help ? 'with-help' : ''}">
+      <div class="stage ${picking ? 'picking' : ''}">${shown ? '' : busyBox(t('busy'))}
+        ${n > 1 ? stepButtons('freshen-step') : ''}</div>
+      ${
+        help
+          ? `<aside aria-label="${t('help')}" data-scroll="help">${texts.join('')}
+            <p><b>${t('freshen_help_doubt_title')}</b> ${t('freshen_help_doubt')}</p></aside>`
+          : ''
+      }</div>
+    <div class="edit">
+      <div class="sliders">${Object.keys(SLIDERS).map(slider).join('')}
+        <div>
+          <div class="automatic">
+            ${button('freshen-automatic', t('freshen_automatic'), 'text', { iconName: 'magic' })}
+            <label><span>${t('freshen_strength')}</span>
+              <input type="range" data-freshen="strength" min="0" max="100" />
+              <output data-of="strength"></output></label></div>
+          ${button('freshen-original', t('freshen_original'), 'text', { iconName: 'reset' })}</div>
+      </div>
+      <div><span class="spacer"></span>
+        ${button('edit-cancel', t('cancel'), 'text')}
+        ${button('freshen-save', n > 1 ? t('save_for', { n }) : t('save'), 'filled')}</div>
+    </div></div>`;
+}
+
+const chosenLook = ({ brightness, contrast, cast, spot }) => ({
+  brightness,
+  contrast,
+  cast,
+  ...(spot && { spot }), // the picked colour
+});
+const changesPicture = (look) => Object.keys(SLIDERS).some((name) => look[name]);
+
+/** Put the values and the last picture into the editor. */
+function showFreshened() {
+  const { edit } = view;
+  if (edit?.kind !== 'freshen') return;
+  for (const slider of $$('[data-freshen]')) {
+    const { freshen: name } = slider.dataset;
+    const value = name === 'cast' && isGray() ? 0 : edit[name];
+    slider.value = value;
+    $(`[data-of=${name}]`).textContent = `${number(value)}${name === 'brightness' ? '' : ' %'}`;
+  }
+  const isPossible = {
+    undo: edit.step || edit.timer,
+    redo: edit.step < edit.steps.length - 1 && !edit.timer,
+    compare: changesPicture(edit),
+    original: changesPicture(edit) || edit.spot,
+  };
+  for (const [name, isEnabled] of Object.entries(isPossible))
+    for (const element of $$(`[data-action=freshen-${name}]`)) element.disabled = !isEnabled;
+  const stage = $('.freshen .stage');
+  const image = edit.isComparing ? edit.original : edit.shown;
+  if (stage && image && image.parentElement !== stage) {
+    $('img', stage)?.remove();
+    stage.prepend(image);
+  }
+  placePicture();
+}
+
+/** The small picture of a photo with these settings, null while the photo is calculated. */
+async function loadFreshened(name, look) {
+  const values = Object.entries(chosenLook(look));
+  const query = new URLSearchParams(
+    values.flatMap(([key, value]) => [value].flat().map((one) => [key, one])),
+  );
+  const image = Object.assign(new Image(), { alt: '', draggable: false, decoding: 'sync' });
+  image.src = `api/${photoPath(name)}/freshen.jpg?${query}`;
+  try {
+    await image.decode();
+  } catch {
+    return null;
+  }
+  // For the zoom it is always the same picture, and there is none with more pixels.
+  Object.assign(image.dataset, { full: `freshen ${name}`, pixels: image.naturalWidth });
+  return image;
+}
+
+/** One picture is calculated at a time, then the one for the latest values. */
+async function followSliders() {
+  const { edit } = view;
+  const name = freshenedName();
+  const wanted = JSON.stringify([name, chosenLook(edit)]);
+  if (edit.isLoading || edit.wanted === wanted) return;
+  Object.assign(edit, { isLoading: true, wanted });
+  const isChanged = changesPicture(edit);
+  const [original, changed] = await Promise.all([
+    edit.original ?? loadFreshened(name, UNCHANGED),
+    isChanged && loadFreshened(name, edit),
+  ]);
+  const shown = isChanged ? changed : original;
+  edit.isLoading = false;
+  if (view.edit !== edit) return;
+  edit.hasFailed = !original || !shown;
+  if (name === freshenedName()) {
+    edit.original = original;
+    edit.shown = shown ?? edit.shown;
+  }
+  render();
+  showFreshened(); // also while a slider has the focus, then nothing else is replaced
+  followSliders();
+}
+
+/**
+ * Put in the suggested values of the photo that is shown, as strong as chosen. Returns whether it
+ * worked.
+ */
+async function adjustAutomatically() {
+  const { edit } = view;
+  const loading = (edit.suggested ??= api('GET', `${photoPath(freshenedName())}/freshen`));
+  const suggested = await loading;
+  if (view.edit !== edit || edit.suggested !== loading) return false; // another photo is shown
+  if (!suggested) {
+    edit.suggested = null; // the next try loads it again
+    return false;
+  }
+  Object.assign(edit, UNCHANGED);
+  for (const name of Object.keys(SLIDERS))
+    edit[name] = Math.round((suggested[name] * edit.strength) / 100) || 0; // never -0
+  showFreshened();
+  followSliders();
+  return true;
+}
+
+/** Every finished change of the values is a step. A new one drops what could be redone. */
+function remember() {
+  const { edit } = view;
+  clearTimeout(edit.timer);
+  edit.timer = null;
+  const step = { ...chosenLook(edit), strength: edit.strength };
+  if (JSON.stringify(step) !== JSON.stringify(edit.steps[edit.step])) {
+    edit.step += 1;
+    edit.steps = [...edit.steps.slice(0, edit.step), step];
+  }
+  showFreshened();
+}
+
+/** Go back or forward in the steps. */
+function goToStep(offset) {
+  const { edit } = view;
+  remember();
+  const step = edit.steps[edit.step + offset];
+  if (!step) return;
+  edit.step += offset;
+  Object.assign(edit, UNCHANGED, step);
+  showFreshened();
+  followSliders();
+}
+
+const KEYS_PAUSE = 800; // ms, key presses on a slider that follow each other faster are one step
+
+/** A slider was let go, or moved with a key. */
+function finishSlider() {
+  const { edit } = view;
+  if (!edit.isKey) return remember();
+  clearTimeout(edit.timer);
+  edit.timer = setTimeout(() => view.edit === edit && remember(), KEYS_PAUSE);
+  showFreshened();
+}
+
+/** Show the original while a button is held down. */
+function compare(isComparing) {
+  if (view.edit?.kind !== 'freshen' || view.edit.isComparing === isComparing) return;
+  view.edit.isComparing = isComparing;
+  showFreshened();
+}
+const canCompare = ({ target }) => target.closest('[data-action=freshen-compare]:enabled');
+
+document.addEventListener('pointerdown', (event) => {
+  if (view.edit?.kind !== 'freshen') return;
+  view.edit.isKey = false;
+  if (view.edit.timer) remember();
+  if (canCompare(event) && !event.button) compare(true);
+});
+for (const type of ['pointerup', 'pointercancel', 'blur'])
+  addEventListener(type, () => compare(false));
+addEventListener('keyup', ({ key }) => [' ', 'Enter'].includes(key) && compare(false));
+// A long touch would open a menu.
+document.addEventListener('contextmenu', (event) => canCompare(event) && event.preventDefault());
+
+/** Returns whether the key was used. */
+function freshenerKey(event) {
+  const key = event.key.toLowerCase();
+  view.edit.isKey = true;
+  if (event.ctrlKey || event.metaKey) {
+    const offset = { z: event.shiftKey ? 1 : -1, y: 1 }[key];
+    if (!offset || event.altKey) return false;
+    goToStep(offset);
+  } else if ([' ', 'enter'].includes(key) && canCompare(event)) compare(true);
+  else return false;
+  event.preventDefault();
+  return true;
+}
+
+const TIP = 8; // size of the tip of the pipette on the screen in CSS pixels
+
+/** Take the colour of the place in the picture that was tapped. */
+async function pickColour({ clientX, clientY }) {
+  const { edit } = view;
+  const image = picture();
+  if (!edit?.picking || !image) return;
+  const { left, top, width, height } = image.getBoundingClientRect();
+  const { naturalWidth, naturalHeight } = image;
+  const scale = Math.min(width / naturalWidth, height / naturalHeight);
+  // The picture lies in the middle of its element.
+  const x = (clientX - left - width / 2) / (naturalWidth * scale) + 0.5;
+  const y = (clientY - top - height / 2) / (naturalHeight * scale) + 0.5;
+  if (Math.min(x, y) < 0 || Math.max(x, y) > 1) return;
+  edit.picking = false;
+  render();
+  const query = new URLSearchParams({ x, y, size: Math.min(1, TIP / (naturalWidth * scale)) });
+  const picked = await api('GET', `${photoPath(freshenedName())}/spot?${query}`);
+  if (!picked || view.edit !== edit) return;
+  Object.assign(edit, picked, { cast: 100 });
+  remember();
+  followSliders();
+}
+
 // --- Zoom -------------------------------------------------------------------
 
 const MAX_ZOOM = 4; // screen pixels per pixel of the file
 
 /**
  * Belongs to the picture with this url. The lengths are in CSS pixels, without a width the whole
- * picture is shown.
+ * picture is shown. The size is that of the paper in mm.
  */
 const zoom = { url: null, width: null, x: 0, y: 0 };
 
-const picture = () => (view.edit ? null : $('#main .stage > img'));
+const picture = () => (view.edit?.size ? null : $('#main .stage > img')); // not while cropping
 
 /** Load the picture with all its pixels. This happens once zooming starts. */
 function loadFull() {
   const { dataset, naturalWidth, naturalHeight } = picture();
   if (zoom.url === dataset.full) return zoom.loading;
-  const url = dataset.full;
+  return startZoom(dataset, naturalWidth / naturalHeight);
+}
+
+function startZoom({ full: url, file, size, pixels }, ratio) {
+  if (pixels) {
+    const loading = Promise.resolve(); // nothing is missing
+    Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: Number(pixels) });
+    placePicture();
+    return loading;
+  }
   const full = new Image();
   full.src = url;
   const loading = full.decode().then(
@@ -723,10 +1027,30 @@ function loadFull() {
     },
     () => {}, // the smaller picture stays
   );
-  const ratio = naturalWidth / naturalHeight;
-  Object.assign(zoom, { url, loading, ratio, width: null, full: null, pixels: null });
+  Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: null });
+  zoom.photo = view.photo;
   placePicture();
   return loading;
+}
+
+/** The master and the scans of a photo show the same, so one can switch between them. */
+const canKeepZoom = (image) =>
+  image?.dataset.size &&
+  image.dataset.file !== zoom.file &&
+  zoom.url &&
+  zoom.width &&
+  zoom.size &&
+  zoom.photo === view.photo;
+
+/** The photo lies in the middle of every scan. It keeps its place and its size on the screen. */
+function keepZoom({ dataset }) {
+  const [paperWidth, paperHeight] = dataset.size.split(',').map(Number);
+  const width = (zoom.width * paperWidth) / parseFloat(zoom.size);
+  const ratio = paperWidth / paperHeight;
+  zoom.x += (zoom.width - width) / 2;
+  zoom.y += (zoom.width / zoom.ratio - width / ratio) / 2;
+  zoom.width = width;
+  startZoom(dataset, ratio);
 }
 
 /** The width with which the whole picture fits, and with one screen pixel per pixel of the file. */
@@ -736,7 +1060,10 @@ const realWidth = () => zoom.pixels && zoom.pixels / devicePixelRatio;
 /** Put the picture where the zoom says. */
 function placePicture() {
   const image = picture();
-  if (image?.dataset.full !== zoom.url) Object.assign(zoom, { url: null, full: null });
+  if (image?.dataset.full !== zoom.url) {
+    if (canKeepZoom(image)) return keepZoom(image);
+    Object.assign(zoom, { url: null, width: null, full: null });
+  }
   if (!image || !zoom.url) return;
   const stage = image.parentElement;
   if (zoom.full && image.src !== zoom.full.src) image.src = zoom.full.src;
@@ -789,6 +1116,7 @@ $('#main').addEventListener(
 );
 
 $('#main').addEventListener('dblclick', async (event) => {
+  clearTimeout(tap.timer);
   if (!isOnPicture(event) || !picture().naturalWidth) return;
   if (zoom.width) return zoomTo(null, event);
   const { full: url } = picture().dataset;
@@ -800,15 +1128,24 @@ $('#main').addEventListener('dblclick', async (event) => {
 
 /** One finger or the mouse moves the picture, two fingers zoom it. */
 const pointers = new Map();
+/** A short touch without moving. It counts once it is clear that it is not a double click. */
+const tap = { start: null, timer: null };
 $('#main').addEventListener('pointerdown', (event) => {
   if (!isOnPicture(event) || event.button) return;
   event.target.closest('.stage').setPointerCapture(event.pointerId);
+  clearTimeout(tap.timer);
+  tap.start = pointers.size ? null : event;
   pointers.set(event.pointerId, event);
 });
 $('#main').addEventListener('pointermove', (event) => {
   const before = pointers.get(event.pointerId);
   if (!before || !picture()) return;
   const other = [...pointers.values()].find(({ pointerId }) => pointerId !== event.pointerId);
+  const { start } = tap;
+  if (start) {
+    if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 6) return;
+    tap.start = null;
+  }
   pointers.set(event.pointerId, event);
   if (other) {
     const distance = (a) => Math.hypot(a.clientX - other.clientX, a.clientY - other.clientY);
@@ -823,7 +1160,11 @@ $('#main').addEventListener('pointermove', (event) => {
   }
 });
 for (const type of ['pointerup', 'pointercancel'])
-  $('#main').addEventListener(type, ({ pointerId }) => pointers.delete(pointerId));
+  $('#main').addEventListener(type, (event) => {
+    pointers.delete(event.pointerId);
+    if (tap.start && type === 'pointerup') tap.timer = setTimeout(pickColour, 300, event);
+    tap.start = null;
+  });
 
 // --- Dates ------------------------------------------------------------------
 
@@ -1178,6 +1519,11 @@ function renderMain() {
   const main = $('#main');
   if (isTyping(main)) return;
   const photo = currentPhoto();
+  if (view.edit?.kind === 'freshen' && freshenedPhoto()) {
+    document.body.classList.remove('details-open');
+    update(main, `<div class="photo">${freshener()}</div>`);
+    return showFreshened();
+  }
   if (!photo) Object.assign(view, { photo: null, file: null, edit: null });
   if (photo && view.file && !findFile(photo, view.file)) view.file = null;
   const showDetails = Boolean(photo && view.details && !view.edit);
@@ -1718,6 +2064,36 @@ const actions = {
     };
   },
   'edit-cancel': () => (view.edit = null),
+  freshen: () => startFreshening([view.photo]),
+  'freshen-selection': () => startFreshening([...view.selection]),
+  async 'freshen-automatic'() {
+    view.edit.picking = false;
+    if (await adjustAutomatically()) remember();
+  },
+  'freshen-original'() {
+    Object.assign(view.edit, UNCHANGED, { picking: false });
+    remember();
+    followSliders();
+  },
+  'freshen-undo': () => goToStep(-1),
+  'freshen-redo': () => goToStep(1),
+  'freshen-compare': () => {}, // works while it is held down
+  'freshen-step'(offset) {
+    const { edit } = view;
+    const { length } = edit.names;
+    edit.index = (edit.index + Number(offset) + length) % length;
+    Object.assign(edit, { shown: null, original: null, suggested: null });
+    followSliders();
+  },
+  'freshen-pick': () => (view.edit.picking = !view.edit.picking),
+  'freshen-help': () => (view.edit.help = !view.edit.help),
+  async 'freshen-save'() {
+    const { names } = view.edit;
+    const look = chosenLook(view.edit);
+    view.edit = null;
+    if (!view.photo) view.selection.clear();
+    await api('PUT', 'photos/freshen', { names, look });
+  },
   'edit-turn'(degrees) {
     view.edit.turn = (view.edit.turn + Number(degrees) + 360) % 360;
     drawCanvas();
@@ -1793,6 +2169,11 @@ document.addEventListener('input', ({ target }) => {
     suggestTags(target);
   } else if (view.dialog?.kind === 'describe') {
     view.dialog[target.name] = target.value;
+  } else if (target.dataset.freshen) {
+    view.edit[target.dataset.freshen] = Number(target.value);
+    showFreshened();
+    if (target.dataset.freshen === 'strength') adjustAutomatically();
+    else followSliders();
   } else if (target.id === 'fine') {
     view.edit.fine = Number(target.value);
     $('.edit output').textContent = `${number(view.edit.fine, 1)}°`;
@@ -1802,6 +2183,8 @@ document.addEventListener('input', ({ target }) => {
 
 document.addEventListener('change', async ({ target }) => {
   const { name, value } = target;
+  if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
+  if (target.dataset.freshen) return finishSlider();
   if (name === 'tag') return finishTags(target, true);
   if (!name || name === 'search' || view.dialog?.kind === 'describe') return;
   if ($('#side').contains(target)) {
@@ -1828,12 +2211,13 @@ document.addEventListener('change', async ({ target }) => {
   render();
 });
 
-document.addEventListener('focusout', () =>
+document.addEventListener('focusout', () => {
+  if (view.edit?.timer) remember();
   setTimeout(() => {
     renderMain();
     renderDialog();
-  }),
-);
+  });
+});
 
 document.addEventListener('keydown', (event) => {
   if (view.picker && event.key === 'Escape') return pickerKey(event);
@@ -1844,6 +2228,7 @@ document.addEventListener('keydown', (event) => {
     return render();
   }
   if (event.target.matches('input:not([type=range]),textarea,select')) return;
+  if (view.edit?.kind === 'freshen' && !view.dialog && freshenerKey(event)) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const { handle } = event.target.dataset;
   const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -1853,7 +2238,13 @@ document.addEventListener('keydown', (event) => {
   }
   let keys = { Escape: 'escape' };
   if (view.dialog) keys = { Escape: 'close-dialog' };
-  else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
+  else if (view.edit?.kind === 'freshen') {
+    const { picking, help, names } = view.edit;
+    const leave = picking ? 'freshen-pick' : help ? 'freshen-help' : 'edit-cancel';
+    keys = { Escape: leave, Enter: 'freshen-save' };
+    if (names.length > 1 && !event.target.matches('[type=range]'))
+      Object.assign(keys, { ArrowLeft: ['freshen-step', -1], ArrowRight: ['freshen-step', 1] });
+  } else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
@@ -1861,6 +2252,7 @@ document.addEventListener('keydown', (event) => {
   const [action, value] = [keys[event.key]].flat();
   if (!action || (event.key === 'Enter' && event.target.matches('button'))) return;
   event.preventDefault();
+  if (event.target.matches('[type=range]')) event.target.blur(); // it would count as typing
   Promise.resolve(actions[action](value)).then(render);
 });
 
