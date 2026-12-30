@@ -38,4 +38,7 @@ echo epkowa > /out/etc/sane.d/dll.conf
 echo "interpreter usb 0x04b8 0x0142 $PLUGIN_DIR/libesci-interpreter-perfection-v330 $PLUGIN_DIR/esfwad.bin" \
     > /out/var/lib/iscan/interpreter
 ln -s "$PLUGIN_DIR/iscan-data" /out/usr/share/iscan-data
+# The plugin looks for the firmware only here, whenever the scanner was switched on.
+mkdir -p /out/usr/share/esci
+ln -s "$PLUGIN_DIR/esfwad.bin" /out/usr/share/esci/esfwad.bin
 cp COPYING /out/usr/share/doc/iscan/
