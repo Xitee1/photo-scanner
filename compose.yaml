@@ -1,0 +1,18 @@
+services:
+  photo-scanner:
+    image: ghcr.io/xitee1/photo-scanner:latest
+    container_name: photo-scanner
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8330:8330" # only this computer, there is no login
+    environment:
+      PUID: 1000 # owner of the files
+      PGID: 1000
+      TZ: Europe/Berlin
+      PHOTOS_LABEL: ~/Pictures # shown in the app
+    volumes:
+      - ~/Pictures:/photos
+      - ./config:/config
+      - /dev/bus/usb:/dev/bus/usb
+    device_cgroup_rules:
+      - "c 189:* rmw"

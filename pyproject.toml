@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "photo-scanner"
+version = "0.1.0"
+description = "Web app for digitising paper photos with an Epson Perfection V330"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "imagecodecs",
+    "lxml>=6.2.1",
+    "numpy",
+    "onnxruntime",
+    "opencv-python-headless",
+    "pyyaml",
+    "scipy",
+    "tifffile",
+    "uvicorn[standard]",
+    "watchfiles",
+]
+
+[project.scripts]
+photo-scanner = "photo_scanner.app:main"
+
+[dependency-groups]
+dev = ["httpx", "pytest", "ruff"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/photo_scanner"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "C4", "SIM"]

@@ -1,0 +1,246 @@
+"""Web server: JSON API, live events and the static files of the user interface."""
+
+import asyncio
+import contextlib
+import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from watchfiles import awatch
+
+from photo_scanner import images
+from photo_scanner.service import Request as ScanRequest
+from photo_scanner.service import RequestError, Service
+from photo_scanner.settings import Settings, Streaks
+
+WEB = Path(__file__).parent / "web"
+FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
+
+
+class ScanBody(BaseModel):
+    kind: str = Field(pattern="^(auto|photo|scan|note|setup)$")
+    photo: str | None = None
+    replace: bool = False
+
+
+class SetupBody(BaseModel):
+    streaks: Streaks | None
+
+
+class PhotoBody(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    note: str | None = None
+
+
+class TurnBody(BaseModel):
+    degrees: int = Field(multiple_of=90)
+    file: str | None = None
+
+
+class SplitBody(BaseModel):
+    file: str
+
+
+class MergeBody(BaseModel):
+    names: list[str] = Field(min_length=2)
+
+
+class EditBody(BaseModel):
+    turn: int = Field(multiple_of=90)
+    angle: float
+    crop_mm: list[float] = Field(min_length=4, max_length=4)
+
+
+class Events:
+    """Hands events from any thread to all open browser windows."""
+
+    def __init__(self) -> None:
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.queues: set[asyncio.Queue[dict]] = set()
+
+    def emit(self, event: dict) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(self._put, event)
+
+    def _put(self, event: dict) -> None:
+        for queue in self.queues:
+            queue.put_nowait(event)
+
+
+events = Events()
+service = Service(events.emit)
+
+
+async def _watch_folder() -> None:
+    """Show changes that other programs make in the folder."""
+    while True:
+        folder = service.library.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        stop = asyncio.Event()
+
+        async def folder_changed(folder: Path = folder, stop: asyncio.Event = stop) -> None:
+            while service.library.folder == folder:
+                await asyncio.sleep(1)
+            stop.set()
+
+        check = asyncio.create_task(folder_changed())
+        async for changes in awatch(folder, stop_event=stop, recursive=False):
+            if any(not Path(path).name.startswith(".") for _, path in changes):
+                events.emit(await asyncio.to_thread(service.photos_state))
+        check.cancel()
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    events.loop = asyncio.get_running_loop()
+    service.start()
+    watcher = asyncio.create_task(_watch_folder())
+    yield
+    watcher.cancel()
+
+
+app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)
+
+
+@app.exception_handler(RequestError)
+async def _request_error(_: Request, error: RequestError) -> JSONResponse:
+    return JSONResponse({"key": error.key, "params": error.params}, status_code=409)
+
+
+@app.websocket("/api/events")
+async def _events(socket: WebSocket) -> None:
+    await socket.accept()
+    queue: asyncio.Queue[dict] = asyncio.Queue()
+    events.queues.add(queue)
+
+    async def send() -> None:
+        await socket.send_json({**service.settings_state(), "label": FOLDER_LABEL})
+        await socket.send_json(service.scanner_state())
+        await socket.send_json(await asyncio.to_thread(service.photos_state))
+        while True:
+            await socket.send_json(await queue.get())
+
+    sender = asyncio.create_task(send())
+    try:
+        while True:
+            await socket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        events.queues.discard(queue)
+        sender.cancel()
+        with contextlib.suppress(asyncio.CancelledError, RuntimeError, WebSocketDisconnect):
+            await sender
+
+
+@app.put("/api/settings")
+def _put_settings(body: Settings) -> dict:
+    service.update_settings(body)
+    return service.settings_state()
+
+
+@app.post("/api/scans", status_code=202)
+def _post_scan(body: ScanBody) -> None:
+    service.request(ScanRequest(body.kind, body.photo, body.replace))
+
+
+@app.delete("/api/scans", status_code=202)
+def _delete_scan() -> None:
+    service.stop()
+
+
+@app.get("/api/scanner/live.jpg")
+def _get_live() -> Response:
+    return Response(service.live.jpeg(), media_type="image/jpeg")
+
+
+@app.get("/api/setup/sheet.png")
+def _get_sheet() -> Response:
+    if not service.setup:
+        raise HTTPException(404)
+    return Response(service.setup.picture, media_type="image/png")
+
+
+@app.put("/api/setup", status_code=204)
+def _put_setup(body: SetupBody) -> None:
+    service.finish_setup(body.streaks)
+
+
+@app.patch("/api/photos/{name}")
+def _patch_photo(name: str, body: PhotoBody) -> dict:
+    return {"name": service.update_photo(name, body.name, body.note)}
+
+
+@app.post("/api/photos/{name}/turn", status_code=202)
+def _post_turn(name: str, body: TurnBody) -> None:
+    service.turn(name, body.degrees, body.file)
+
+
+@app.post("/api/photos/merge", status_code=202)
+def _post_merge(body: MergeBody) -> None:
+    service.merge(body.names)
+
+
+@app.post("/api/photos/{name}/split", status_code=202)
+def _post_split(name: str, body: SplitBody) -> None:
+    service.split(name, body.file)
+
+
+@app.put("/api/photos/{name}/edit", status_code=202)
+def _put_edit(name: str, body: EditBody) -> None:
+    service.edit(name, body.turn, body.angle, body.crop_mm)
+
+
+@app.delete("/api/photos/{name}", status_code=204)
+def _delete_photo(name: str) -> None:
+    service.delete_photo(name)
+
+
+@app.delete("/api/photos/{name}/files/{file}", status_code=204)
+def _delete_file(name: str, file: str) -> None:
+    service.delete_file(name, file)
+
+
+def _path(file: str) -> Path:
+    path = service.library.folder / file
+    if path.parent != service.library.folder or file.startswith(".") or not path.is_file():
+        raise HTTPException(404)
+    return path
+
+
+@lru_cache(maxsize=600)
+def _preview(path: Path, version: int, size: int) -> bytes:
+    return images.preview(images.read(path), images.read_dpi(path), size)
+
+
+@app.get("/api/files/{file}/preview.jpg")
+def _get_preview(file: str, size: int = 400) -> Response:
+    path = _path(file)
+    size = min((400, 2000), key=lambda known: abs(known - size))
+    data = _preview(path, path.stat().st_mtime_ns, size)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=31536000"})
+
+
+@app.get("/api/files/{file}")
+def _get_file(file: str) -> Response:
+    path = _path(file)
+    if path.suffix == ".xmp":
+        return PlainTextResponse(path.read_text(encoding="utf-8"))
+    return FileResponse(path)
+
+
+app.mount("/", StaticFiles(directory=WEB, html=True))
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("watchfiles").setLevel(logging.WARNING)
+    uvicorn.run(app, host="0.0.0.0", port=8330, log_level="warning")

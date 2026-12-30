@@ -1,0 +1,103 @@
+"""The folder with the photos. What lies in the folder is what the app shows.
+
+One photo consists of these files:
+
+    foto-0004.tif         master, made from all scans
+    foto-0004-1.tif       first scan, untouched apart from quarter turns
+    foto-0004-note-1.tif  scanned note, for example the back of the photo
+    foto-0004.tif.xmp     sidecar with the note, rotation, crop and details of the scans
+"""
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from photo_scanner import sidecar
+from photo_scanner.settings import own
+from photo_scanner.sidecar import Sidecar
+
+IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
+_PART = re.compile(r"^(?P<name>.+?)-(?P<note>note-)?(?P<number>[1-9]\d{0,2})$")
+
+
+@dataclass
+class Photo:
+    name: str
+    master: Path | None = None
+    scans: dict[int, Path] = field(default_factory=dict)
+    notes: dict[int, Path] = field(default_factory=dict)
+    sidecar: Path | None = None
+
+    @property
+    def files(self) -> list[Path]:
+        paths = [self.master, *self.scans.values(), *self.notes.values(), self.sidecar]
+        return [path for path in paths if path]
+
+
+class Library:
+    def __init__(self, folder: Path, suffix: str) -> None:
+        self.folder = folder
+        self.suffix = suffix  # of new files
+        folder.mkdir(parents=True, exist_ok=True)
+        own(folder)
+
+    def photos(self) -> dict[str, Photo]:
+        """All photos in the folder, sorted by name."""
+        images: dict[str, Path] = {}
+        sidecars: dict[str, Path] = {}
+        for path in sorted(self.folder.iterdir()):
+            if path.name.startswith(".") or not path.is_file():
+                continue
+            if path.suffix.lower() in IMAGE_SUFFIXES:
+                images[path.stem] = path
+            elif path.suffix.lower() == ".xmp" and Path(path.stem).suffix.lower() in IMAGE_SUFFIXES:
+                sidecars[Path(path.stem).stem] = path
+
+        photos: dict[str, Photo] = {}
+        for stem, path in images.items():
+            part = _PART.match(stem)
+            # "foto-12" is only a scan if there is a photo called "foto".
+            if part and (part["name"] in images or part["name"] in sidecars):
+                photo = photos.setdefault(part["name"], Photo(part["name"]))
+                group = photo.notes if part["note"] else photo.scans
+                group[int(part["number"])] = path
+            else:
+                photos.setdefault(stem, Photo(stem)).master = path
+        for stem, path in sidecars.items():
+            if stem in photos:
+                photos[stem].sidecar = path
+        for photo in photos.values():
+            photo.scans = dict(sorted(photo.scans.items()))
+            photo.notes = dict(sorted(photo.notes.items()))
+        return dict(sorted(photos.items()))
+
+    def photo(self, name: str) -> Photo:
+        return self.photos().get(name, Photo(name))
+
+    def next_name(self, prefix: str, digits: int) -> str:
+        pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)(?:[-.].*)?$")
+        numbers = [
+            int(match[1])
+            for path in self.folder.iterdir()
+            if (match := pattern.match(path.name)) and len(match[1]) >= digits
+        ]
+        return f"{prefix}-{max(numbers, default=0) + 1:0{digits}d}"
+
+    def read_sidecar(self, photo: Photo) -> Sidecar:
+        return sidecar.read(photo.sidecar) if photo.sidecar else {}
+
+    def write_sidecar(self, name: str, data: Sidecar) -> None:
+        """The sidecar is named after the master, even if the master does not exist yet."""
+        photo = self.photo(name)
+        image = photo.master.name if photo.master else f"{name}{self.suffix}"
+        path = self.folder / f"{image}.xmp"
+        sidecar.write(path, data, photo.sidecar)
+        if photo.sidecar and photo.sidecar != path:
+            photo.sidecar.unlink()
+
+    def rename(self, photo: Photo, new_name: str) -> None:
+        """Rename all files of a photo, the sidecar has to be written afterwards."""
+        if new_name in self.photos():
+            raise FileExistsError(new_name)
+        for path in photo.files:
+            path.rename(path.with_name(new_name + path.name.removeprefix(photo.name)))

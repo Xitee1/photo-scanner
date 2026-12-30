@@ -1,0 +1,70 @@
+"""Draws photos and puts them on the glass, so the tests need no scanner."""
+
+import cv2
+import numpy as np
+import pytest
+
+from photo_scanner import images
+from photo_scanner.images import MM_PER_INCH
+from photo_scanner.processing import Scan
+
+DPI = 300
+LID = (0.942, 0.950, 0.944)
+PAPER = (0.93, 0.90, 0.83)
+
+
+def draw_photo(
+    width: float = 100, height: float = 70, border: float = 4, *, seed: int = 1, moved: float = 0
+) -> np.ndarray:
+    """A print with a cream border, display values from 0 to 1.
+
+    ``seed`` changes the whole picture, ``moved`` only the place of the objects in it, in mm.
+    """
+    px = DPI / MM_PER_INCH
+    w, h = round(width * px), round(height * px)
+    random = np.random.default_rng(seed)
+    shift = round(moved * px)
+    noise = cv2.resize(random.random((h // 12, w // 12)).astype(np.float32), (w, h))
+    fine = cv2.resize(random.random((h // 3, w // 3)).astype(np.float32), (w, h))
+    picture = 0.12 + 0.35 * noise + 0.15 * fine
+    cv2.rectangle(picture, (w // 5 + shift, h // 2), (w // 2 + shift, h * 4 // 5), 0.7, cv2.FILLED)
+    cv2.circle(picture, (w * 3 // 4 - shift, h // 3), h // 8, 0.05, cv2.FILLED)
+    text = np.zeros((h, w), np.uint8)
+    cv2.putText(text, "PHOTO 700", (w // 4 + shift, h * 7 // 10), 0, 2.5, 255, 8)
+    picture[text > 127] = 0.1
+    photo = np.repeat(picture[..., None], 3, axis=2) * (1.0, 0.97, 0.9)
+    edge = round(border * px)
+    if edge:
+        framed = np.full_like(photo, PAPER)
+        framed[edge:-edge, edge:-edge] = photo[edge:-edge, edge:-edge]
+        photo = framed
+    return photo.astype(np.float32)
+
+
+def place(photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0) -> Scan:
+    """Scan of a photo that lies on the glass rotated clockwise by ``angle`` degrees."""
+    px = DPI / MM_PER_INCH
+    h, w = photo.shape[:2]
+    a = np.radians(angle)
+    out_w = round(abs(w * np.cos(a)) + abs(h * np.sin(a)) + 2 * margin * px)
+    out_h = round(abs(w * np.sin(a)) + abs(h * np.cos(a)) + 2 * margin * px)
+    matrix = cv2.getRotationMatrix2D((w / 2, h / 2), -angle, 1)
+    matrix[:, 2] += (out_w - w) / 2, (out_h - h) / 2
+    glass = np.full((out_h, out_w, 3), LID, np.float32)
+    cover = cv2.warpAffine(np.ones((h, w), np.float32), matrix, (out_w, out_h))
+    shadow = np.roll(cv2.GaussianBlur(cover, (0, 0), 0.6 * px), round(0.8 * px), axis=0)
+    glass *= 1 - 0.45 * shadow[..., None]
+    turned = cv2.warpAffine(photo, matrix, (out_w, out_h), flags=cv2.INTER_CUBIC)
+    glass = glass * (1 - cover[..., None]) + turned * cover[..., None]
+    glass += np.random.default_rng(seed).normal(0, 0.004, glass.shape)
+    samples = (np.clip(glass, 0, 1) * 65535).astype(np.uint16)
+    return Scan(samples, (DPI, DPI), 40, 40)
+
+
+@pytest.fixture
+def photo() -> np.ndarray:
+    return draw_photo()
+
+
+def display(master: np.ndarray) -> np.ndarray:
+    return images.to_float(master)

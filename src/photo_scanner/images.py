@@ -1,0 +1,137 @@
+"""Reading and writing image files, tone curve and previews."""
+
+import struct
+import zlib
+from pathlib import Path
+
+import cv2
+import numpy as np
+import tifffile
+
+MM_PER_INCH = 25.4
+
+
+def _srgb_to_linear(value: np.ndarray) -> np.ndarray:
+    return np.where(value <= 0.04045, value / 12.92, ((value + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb(value: np.ndarray) -> np.ndarray:
+    return np.where(value <= 0.0031308, value * 12.92, 1.055 * value ** (1 / 2.4) - 0.055)
+
+
+_CODES = np.arange(65536) / 65535
+_DECODE = _srgb_to_linear(_CODES).astype(np.float32)
+_ENCODE = np.round(_linear_to_srgb(_CODES) * 65535).astype(np.uint16)
+
+
+def decode(image: np.ndarray) -> np.ndarray:
+    """sRGB samples (8 or 16 bit) to linear floats from 0 to 1."""
+    return _DECODE[image if image.dtype == np.uint16 else image.astype(np.uint16) * 257]
+
+
+def encode(linear: np.ndarray) -> np.ndarray:
+    """Linear floats from 0 to 1 to 16-bit sRGB samples."""
+    return _ENCODE[(np.clip(linear, 0, 1) * 65535 + 0.5).astype(np.uint16)]
+
+
+def encode_samples(samples: np.ndarray) -> np.ndarray:
+    """Linear 16-bit samples from the scanner to 16-bit sRGB samples."""
+    return _ENCODE[samples]
+
+
+def to_float(image: np.ndarray) -> np.ndarray:
+    """8 or 16-bit samples to floats from 0 to 1, tone curve unchanged."""
+    return image.astype(np.float32) / np.iinfo(image.dtype).max
+
+
+def to_bits(image: np.ndarray, bits: int) -> np.ndarray:
+    if bits == 8 and image.dtype == np.uint16:
+        return ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
+    return image
+
+
+def resize(image: np.ndarray, width: int, height: int) -> np.ndarray:
+    shrinking = width < image.shape[1] or height < image.shape[0]
+    result = cv2.resize(
+        image,
+        (max(1, width), max(1, height)),
+        interpolation=cv2.INTER_AREA if shrinking else cv2.INTER_CUBIC,
+    )
+    return result if result.ndim == 3 else result[..., None]
+
+
+def write(path: Path, image: np.ndarray, dpi: tuple[float, float] | None, file_format: str) -> None:
+    """Write (height, width, channels) without loss."""
+    if file_format == "png":
+        path.write_bytes(_png(image, dpi))
+        return
+    options = {"compression": "zlib", "predictor": True} if file_format == "tiff-zlib" else {}
+    tifffile.imwrite(
+        path,
+        image if image.shape[2] == 3 else image[..., 0],
+        photometric="rgb" if image.shape[2] == 3 else "minisblack",
+        resolution=dpi,
+        resolutionunit="INCH" if dpi else None,
+        rowsperstrip=64,
+        metadata=None,
+        maxworkers=4,
+        **options,
+    )
+
+
+def _png(image: np.ndarray, dpi: tuple[float, float] | None) -> bytes:
+    data = cv2.imencode(".png", image[..., ::-1] if image.shape[2] == 3 else image)[1].tobytes()
+    bodies = [(b"sRGB", b"\0")]
+    if dpi:
+        per_metre = [round(value / MM_PER_INCH * 1000) for value in dpi]
+        bodies.append((b"pHYs", struct.pack(">IIB", *per_metre, 1)))
+    chunks = b"".join(
+        struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        for kind, body in bodies
+    )
+    header_end = 8 + 25  # signature and IHDR chunk
+    return data[:header_end] + chunks + data[header_end:]
+
+
+def read(path: Path) -> np.ndarray:
+    """Read an image as (height, width, 1 or 3)."""
+    if path.suffix.lower() in (".tif", ".tiff"):
+        image = tifffile.imread(path, maxworkers=4)
+    else:
+        image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+        if image is None:
+            raise ValueError(f"cannot read {path.name}")
+        if image.ndim == 3:
+            image = image[..., [2, 1, 0]]
+    if image.ndim == 2:
+        return image[..., None]
+    return image[..., :3]
+
+
+def read_dpi(path: Path) -> tuple[float, float] | None:
+    """Resolution of an image, None if the file does not say."""
+    if path.suffix.lower() in (".tif", ".tiff"):
+        with tifffile.TiffFile(path) as file:
+            tags = file.pages[0].tags
+            if "XResolution" in tags and "YResolution" in tags:
+                x, y = tags["XResolution"].value, tags["YResolution"].value
+                return x[0] / x[1], y[0] / y[1]
+    elif path.suffix.lower() == ".png":
+        with path.open("rb") as file:
+            start = file.read(4096)
+        if (position := start.find(b"pHYs")) > 0:
+            x, y, unit = struct.unpack(">IIB", start[position + 4 : position + 13])
+            if unit == 1:
+                return x * MM_PER_INCH / 1000, y * MM_PER_INCH / 1000
+    return None
+
+
+def preview(image: np.ndarray, dpi: tuple[float, float] | None, size: int) -> bytes:
+    """A JPEG with square pixels that fits into ``size``."""
+    dpi = dpi or (1.0, 1.0)
+    width, height = image.shape[1] / dpi[0], image.shape[0] / dpi[1]
+    scale = min(size / max(width, height), max(dpi))
+    small = to_bits(resize(image, round(width * scale), round(height * scale)), 8)
+    if small.shape[2] == 3:
+        small = small[..., ::-1]
+    return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
