@@ -7,9 +7,9 @@
 >
 > This project is not maintained, unless I still use it myself.
 
-A small web app for digitising paper photos with an **Epson Perfection V330** (or V33) on Linux.
-Place a photo, press the button on the scanner, place the next one. The app finds the photo,
-scans it in high quality, straightens it, cuts it out and turns it the right way up.
+A small web app for digitising paper photos with a **flatbed scanner** on Linux, whatever its
+brand. Place a photo, press the button on the scanner, place the next one. The app finds the
+photo, scans it in high quality, straightens it, cuts it out and turns it the right way up.
 
 ![Overview](docs/overview.png)
 
@@ -17,7 +17,9 @@ scans it in high quality, straightens it, cuts it out and turns it the right way
 
 - **Finds photos by itself.** Two photos next to each other are scanned in one pass and saved
   separately.
-- **16 bit per colour, up to 4800 dpi.** The driver from Epson runs inside the container.
+- **Works with the flatbed scanners that [SANE](http://www.sane-project.org/) supports.** The
+  drivers run inside the container. The app offers what your scanner can do, for example 16 bit
+  per colour, and greys out the rest.
 - **Any number of scans per photo, in any rotation.** They are aligned and combined into one
   master. This lowers the noise and removes dust and scratches that only some scans show.
 - **Masters are finished pictures**: cropped to the picture without the paper border,
@@ -25,13 +27,18 @@ scans it in high quality, straightens it, cuts it out and turns it the right way
   which loses nothing.
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
   starts a new entry. Scans can also be split off and photos combined by hand.
-- **Notes**: write a text for a photo, or scan its back or a slip of paper that belongs to it,
-  with separate settings. Immich and other programs read the text as the description.
+- **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
+  it, with separate settings. Enter when it was taken, a year like `1965` or a month like `07.1965`
+  is enough. Both can be added to several photos at once. Immich and other programs read the text as
+  the description and sort the photo by its date.
+- **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, and stop it if something is wrong.
+- **Sound**: a short tone tells when you can place the next photo, another one that a scan has
+  failed. You can turn it off.
 - **The folder is the library.** The app always shows what is in the folder, there is no
   database.
 - **Buttons on the scanner** assign the photo automatically, add a scan to the last photo or scan a
-  note. You can change what each button does.
+  note, if SANE can read them. You can change what each button does.
 - **Corrections**: evens out the light and removes the streaks that dirt on the calibration strip
   causes. "Set up scanner" measures both with a white sheet.
 - Everything runs locally, no photo leaves your computer.
@@ -40,9 +47,13 @@ scans it in high quality, straightens it, cuts it out and turns it the right way
 
 ## Requirements
 
-- Epson Perfection V330 Photo or V33 (USB ID `04b8:0142`)
-- Linux on x86-64, because Epson offers its plugin only for this architecture
+- A flatbed scanner that [SANE lists](http://www.sane-project.org/sane-supported-devices.html), or an
+  Epson Perfection V330 Photo or V33
+- Linux on x86-64
 - Docker with Compose
+
+Only the V330 is tested on real hardware. Everything else is tested only with the virtual scanner
+of SANE.
 
 ## Setup
 
@@ -77,9 +88,16 @@ docker compose up -d
 
 Then open <http://localhost:8330>.
 
-On the first start, the app downloads the scanner plugin and the firmware from Epson, because
-Epson does not allow others to distribute them. By using the app you accept Epson's licence, which
-is then in `config/epson/COPYING.EPSON.en.txt`.
+If a V330 or V33 is connected, the app downloads its plugin and firmware from Epson, because Epson
+does not allow others to distribute them. By using the app with these scanners you accept Epson's
+licence, which is then in `config/epson/COPYING.EPSON.en.txt`.
+
+The app does not search the network. For a network scanner that supports eSCL (AirScan), add its
+address to `environment`:
+
+```yaml
+      SANE_AIRSCAN_DEVICE: "escl:My scanner:http://<address of the scanner>/eSCL"
+```
 
 ## Files
 
@@ -88,27 +106,36 @@ is then in `config/epson/COPYING.EPSON.en.txt`.
 | `foto-0004.tif` | Master, combined from all scans |
 | `foto-0004-1.tif`, `foto-0004-2.tif` | Scans with the paper border and a small margin |
 | `foto-0004-note-1.tif` | Scanned note |
-| `foto-0004.tif.xmp` | Your note, rotation, crop and details of every scan |
+| `foto-0004.tif.xmp` | Your note, the date, rotation, crop and details of every scan |
 
-All images are saved without loss. The scans hold the values of the sensor with an sRGB tone
-curve, nothing else is changed. Deleting something in the app deletes the files.
+All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
+changed.
+
+Deleting something in the app moves the files to the hidden folder `.trash`, so you can undo it.
+Files that have been there for more than 7 days are erased when the app starts.
 
 The XMP file belongs next to the master, also when you copy photos into an external library of
 Immich. Entries that other programs add to it are kept.
 
 ## Good to know
 
-- **Resolution**: 2400 × 1200 dpi is the default. Only the direction in which the carriage moves
-  costs time, so it is scanned with 1200 dpi. Old prints rarely hold more detail than about
-  1000 dpi.
-- **Speed**: a 10 × 7 cm photo takes about 80 seconds. Lay photos with their short side along the
-  scanner, and two small ones next to each other.
+- **Resolution**: 2400 × 1200 dpi is the default, or the closest that your scanner can do. Only the
+  direction in which the carriage moves costs time, so it is scanned with 1200 dpi. Old prints
+  rarely hold more detail than about 1000 dpi.
+- **Speed**: a 10 × 7 cm photo takes about 80 seconds with the V330. With other scanners the app
+  shows the time after the first scan. Lay photos with their short side along the scanner, and two
+  small ones next to each other.
+- **Several scanners**: choose one in the settings. Each keeps its own settings. Document feeders
+  and film units are not supported.
 - **Keep the hatched area clear**, that is where your scanner has streaks. You mark it when you set
   up the scanner.
 - **Recognising photos** compares a scan with the photos of the last two scans. Two prints of the
   same picture count as the same photo.
-- **Stopping** can take up to 20 seconds, because the driver does not listen while the carriage
-  gets ready.
+- **Dates**: if only the year or month is known, other programs get its first day at 12:00.
+- **Sound** needs one click on the page after it was opened, browsers demand that.
+- **V330**: 600 dpi is not offered, because the scanner hung with it.
+- **Stopping** can take up to 20 seconds with the V330, because its driver does not listen while the
+  carriage gets ready.
 - **Orientation** comes from a neural network and is not always right. The app marks photos it is
   not sure about.
 - **Colours** are not calibrated. The app was made for black-and-white prints.
@@ -122,12 +149,15 @@ uv run ruff check
 docker build -t photo-scanner .
 ```
 
-The tests draw their own photos and need no scanner.
+The tests draw their own photos and need no scanner. To run the app with the virtual scanner of
+SANE, set `SANE_CONFIG_DIR=/usr/share/photo-scanner/test-scanner`.
 
 ## Licence and credits
 
 This project is released under the [GPL-3.0](LICENSE). It builds on:
 
+- [SANE](http://www.sane-project.org/) (GPL) and
+  [sane-airscan](https://github.com/alexpevzner/sane-airscan) (GPL with an exception)
 - [iscan](https://support.epson.net/linux/en/iscan_c.html), Epson's driver (GPL). `docker/epkowa.patch`
   contains fixes from the [AUR package](https://aur.archlinux.org/packages/iscan) and from
   [hean01/iscan](https://github.com/hean01/iscan), and makes all buttons work.

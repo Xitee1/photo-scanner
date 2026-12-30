@@ -1,18 +1,24 @@
 """Minimal ctypes binding for the parts of the SANE API that the scanner needs."""
 
 import ctypes
-from collections.abc import Callable
+import re
+import time
+from collections.abc import Callable, Iterator
 from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_void_p
+from dataclasses import dataclass
+from functools import cache
 
-GOOD = 0
-EOF = 5
+import numpy as np
 
-_TYPE_FIXED = 2
-_TYPE_STRING = 3
-_GET_VALUE = 0
-_SET_VALUE = 1
-_FRAME_GRAY = 0
-_CAP_INACTIVE = 32
+_GOOD, _BUSY, _EOF = 0, 3, 5
+_BOOL, _INT, _FIXED, _STRING = range(4)
+_PIXEL = 1
+_SOFT_SELECT, _SOFT_DETECT, _INACTIVE = 1, 4, 32
+_RANGE, _WORD_LIST, _STRING_LIST = 1, 2, 3
+_GET_VALUE, _SET_VALUE = 0, 1
+GRAY, RGB, RED, GREEN, BLUE = range(5)  # formats of a frame
+
+BUSY_SECONDS = 60  # how long the carriage may take to get back
 
 
 class SaneError(RuntimeError):
@@ -23,7 +29,7 @@ class Stopped(SaneError):
     """The scan was stopped on purpose."""
 
 
-class _Option(Structure):
+class _Descriptor(Structure):
     _fields_ = [
         ("name", c_char_p),
         ("title", c_char_p),
@@ -37,7 +43,7 @@ class _Option(Structure):
     ]
 
 
-class _Parameters(Structure):
+class Parameters(Structure):
     _fields_ = [
         ("format", c_int),
         ("last_frame", c_int),
@@ -48,95 +54,228 @@ class _Parameters(Structure):
     ]
 
 
+class _Device(Structure):
+    _fields_ = [(name, c_char_p) for name in ("name", "vendor", "model", "type")]
+
+
+@dataclass(frozen=True)
+class Option:
+    """An option that is active right now."""
+
+    is_text: bool
+    in_pixels: bool
+    readable: bool
+    settable: bool
+    values: tuple[str | float, ...] = ()  # the only ones that are allowed
+    range: tuple[float, float, float] | None = None  # minimum, maximum and step
+
+    @property
+    def maximum(self) -> float | None:
+        return self.range[1] if self.range else max(self.values, default=None)
+
+
+@cache
+def _library() -> ctypes.CDLL:
+    lib = ctypes.CDLL("libsane.so.1")
+    lib.sane_strstatus.restype = c_char_p
+    lib.sane_get_devices.argtypes = [POINTER(POINTER(POINTER(_Device))), c_int]
+    lib.sane_get_option_descriptor.restype = POINTER(_Descriptor)
+    lib.sane_get_option_descriptor.argtypes = [c_void_p, c_int]
+    lib.sane_control_option.argtypes = [c_void_p, c_int, c_int, c_void_p, c_void_p]
+    lib.sane_read.argtypes = [c_void_p, c_void_p, c_int, POINTER(c_int)]
+    lib.sane_get_parameters.argtypes = [c_void_p, POINTER(Parameters)]
+    for call in ("sane_start", "sane_cancel", "sane_close"):
+        getattr(lib, call).argtypes = [c_void_p]
+    version = c_int()
+    _check(lib, lib.sane_init(byref(version), None))
+    return lib
+
+
+def _check(lib: ctypes.CDLL, status: int, what: str = "") -> None:
+    if status != _GOOD:
+        raise SaneError(what + lib.sane_strstatus(status).decode())
+
+
+def find_devices() -> list[dict[str, str]]:
+    """Name, vendor, model and type of all devices."""
+    lib = _library()
+    devices = POINTER(POINTER(_Device))()
+    _check(lib, lib.sane_get_devices(byref(devices), 0))
+    found = []
+    while device := devices[len(found)]:
+        fields = (name for name, _ in _Device._fields_)
+        found.append(
+            {
+                name: (getattr(device.contents, name) or b"").decode(errors="replace")
+                for name in fields
+            }
+        )
+    return found
+
+
+def backend_of(name: str) -> str:
+    """The backend in the name of a device, also if another computer shares the device."""
+    return re.match(r"(?:net:(?:\[.*?\]|[^:]*):)?([^:]*)", name)[1]
+
+
 class Device:
     """An open scanner. Use only one per process."""
 
     def __init__(self, name: str) -> None:
-        self._lib = ctypes.CDLL("libsane.so.1")
-        self._lib.sane_strstatus.restype = c_char_p
-        self._lib.sane_get_option_descriptor.restype = POINTER(_Option)
-        self._lib.sane_get_option_descriptor.argtypes = [c_void_p, c_int]
-        self._lib.sane_control_option.argtypes = [c_void_p, c_int, c_int, c_void_p, c_void_p]
-        self._lib.sane_read.argtypes = [c_void_p, c_void_p, c_int, POINTER(c_int)]
-        for call in ("sane_start", "sane_cancel", "sane_close"):
-            getattr(self._lib, call).argtypes = [c_void_p]
-        self._lib.sane_get_parameters.argtypes = [c_void_p, POINTER(_Parameters)]
-
-        version = c_int()
-        self._check(self._lib.sane_init(byref(version), None))
+        self._lib = _library()
         self._handle = c_void_p()
         self._check(self._lib.sane_open(name.encode(), byref(self._handle)))
-        self._options: dict[str, int] = {}
+        self._index: dict[str, int] = {}
         index = 1
         while option := self._lib.sane_get_option_descriptor(self._handle, index):
             if option.contents.name:
-                self._options[option.contents.name.decode()] = index
+                self._index[option.contents.name.decode()] = index
             index += 1
 
-    def _check(self, status: int) -> None:
-        if status != GOOD:
-            raise SaneError(self._lib.sane_strstatus(status).decode())
+    @property
+    def names(self) -> list[str]:
+        return list(self._index)
 
-    def _descriptor(self, name: str) -> _Option:
-        return self._lib.sane_get_option_descriptor(self._handle, self._options[name]).contents
+    def _check(self, status: int, what: str = "") -> None:
+        _check(self._lib, status, what)
 
-    def is_active(self, name: str) -> bool:
-        return name in self._options and not self._descriptor(name).cap & _CAP_INACTIVE
+    def _descriptor(self, name: str) -> _Descriptor:
+        return self._lib.sane_get_option_descriptor(self._handle, self._index[name]).contents
+
+    def option(self, name: str) -> Option | None:
+        """What is known about an option, None if the scanner does not have it right now."""
+        if name not in self._index:
+            return None
+        option = self._descriptor(name)
+        if option.cap & _INACTIVE or option.type > _STRING:
+            return None
+        values, limits = (), None
+        if option.constraint_type == _RANGE:
+            words = ctypes.cast(option.constraint, POINTER(c_int))
+            limits = tuple(self._number(option, word) for word in words[:3])
+        elif option.constraint_type == _WORD_LIST:
+            words = ctypes.cast(option.constraint, POINTER(c_int))
+            values = tuple(self._number(option, word) for word in words[1 : words[0] + 1])
+        elif option.constraint_type == _STRING_LIST:
+            texts = ctypes.cast(option.constraint, POINTER(c_char_p))
+            while text := texts[len(values)]:
+                values += (text.decode(errors="replace"),)
+        return Option(
+            is_text=option.type == _STRING,
+            in_pixels=option.unit == _PIXEL,
+            readable=bool(option.cap & _SOFT_DETECT),
+            settable=bool(option.cap & _SOFT_SELECT),
+            values=values,
+            range=limits,
+        )
+
+    @staticmethod
+    def _number(option: _Descriptor, word: int) -> float:
+        return word / 65536 if option.type == _FIXED else word
 
     def set(self, name: str, value: str | float) -> None:
         option = self._descriptor(name)
-        if option.type == _TYPE_STRING:
+        if option.type == _STRING:
             data = ctypes.create_string_buffer(str(value).encode(), max(option.size, 1))
         else:
-            data = c_int(round(value * 65536) if option.type == _TYPE_FIXED else int(value))
+            data = c_int(round(value * 65536) if option.type == _FIXED else int(value))
         status = self._lib.sane_control_option(
-            self._handle, self._options[name], _SET_VALUE, byref(data), None
+            self._handle, self._index[name], _SET_VALUE, byref(data), None
         )
-        if status != GOOD:
-            raise SaneError(f"{name}: {self._lib.sane_strstatus(status).decode()}")
+        self._check(status, f"{name}: ")
 
-    def get_int(self, name: str) -> int:
-        value = c_int()
-        self._check(
-            self._lib.sane_control_option(
-                self._handle, self._options[name], _GET_VALUE, byref(value), None
-            )
+    def get(self, name: str) -> str | float:
+        option = self._descriptor(name)
+        text = option.type == _STRING
+        data = ctypes.create_string_buffer(max(option.size, 1)) if text else c_int()
+        status = self._lib.sane_control_option(
+            self._handle, self._index[name], _GET_VALUE, byref(data), None
         )
-        return value.value
+        self._check(status, f"{name}: ")
+        return data.value.decode(errors="replace") if text else self._number(option, data.value)
+
+    def parameters(self) -> Parameters:
+        info = Parameters()
+        self._check(self._lib.sane_get_parameters(self._handle, byref(info)))
+        return info
+
+    def close(self) -> None:
+        self._lib.sane_close(self._handle)
 
     def scan(
         self,
         path: str,
-        on_start: Callable[[int, int, int], None],
+        on_start: Callable[[int, int | None, int, int], None],
         on_progress: Callable[[], None],
         should_stop: Callable[[], bool],
     ) -> None:
-        """Write the raw samples of one scan to ``path``.
+        """Write the samples of one scan to ``path``, line after line without gaps.
 
-        ``on_start`` receives width, height and channels as soon as they are known.
+        ``on_start`` receives width, height, channels and depth as soon as they are known. The
+        height is None if the scanner does not know it before the end.
         """
-        self._check(self._lib.sane_start(self._handle))
+        passes: dict[int, np.ndarray] = {}  # colours that are read one after the other
         try:
-            info = _Parameters()
-            self._check(self._lib.sane_get_parameters(self._handle, byref(info)))
-            on_start(info.pixels_per_line, info.lines, 1 if info.format == _FRAME_GRAY else 3)
-            expected = info.bytes_per_line * info.lines
-            buffer = ctypes.create_string_buffer(1 << 20)
-            view = memoryview(buffer)
-            length = c_int()
-            received = 0
             with open(path, "wb", buffering=0) as file:
                 while True:
-                    if should_stop():
-                        raise Stopped("stopped")  # sane_cancel stops the carriage
-                    status = self._lib.sane_read(self._handle, buffer, len(buffer), byref(length))
-                    if status == EOF:
-                        break
-                    self._check(status)
-                    file.write(view[: length.value])
-                    received += length.value
-                    on_progress()
-            if received != expected:
-                raise SaneError(f"incomplete scan: {received} of {expected} bytes")
+                    self._start(should_stop)
+                    info = self.parameters()
+                    if info.depth not in (8, 16):
+                        raise SaneError(f"unsupported depth: {info.depth}")
+                    if not passes:
+                        height = info.lines if info.lines > 0 else None
+                        channels = 1 if info.format == GRAY else 3
+                        on_start(info.pixels_per_line, height, channels, info.depth)
+                    if info.format in (GRAY, RGB):
+                        for lines in self._read(info, should_stop):
+                            file.write(lines)
+                            on_progress()
+                        return
+                    passes[info.format] = np.concatenate(list(self._read(info, should_stop)))
+                    if info.last_frame:
+                        height = min(len(colour) for colour in passes.values())
+                        colours = [passes[colour][:height] for colour in (RED, GREEN, BLUE)]
+                        file.write(np.stack(colours, axis=2))
+                        on_progress()
+                        return
         finally:
             self._lib.sane_cancel(self._handle)
+
+    def _start(self, should_stop: Callable[[], bool]) -> None:
+        """Start a frame. Some scanners are busy until the carriage is back."""
+        end = time.monotonic() + BUSY_SECONDS
+        while (status := self._lib.sane_start(self._handle)) == _BUSY:
+            if should_stop():
+                raise Stopped("stopped")
+            if time.monotonic() > end:
+                break
+            time.sleep(0.5)
+        self._check(status)
+
+    def _read(self, info: Parameters, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
+        """The lines of a frame as they arrive, without the padding at their ends."""
+        kind = np.dtype(f"uint{info.depth}")
+        used = info.pixels_per_line * (3 if info.format == RGB else 1) * kind.itemsize
+        buffer = ctypes.create_string_buffer(1 << 20)
+        view = memoryview(buffer)
+        length = c_int()
+        rest = b""
+        received = 0
+        while True:
+            if should_stop():
+                raise Stopped("stopped")  # sane_cancel stops the carriage
+            status = self._lib.sane_read(self._handle, buffer, len(buffer), byref(length))
+            if status == _EOF:
+                break
+            self._check(status)
+            data = rest + view[: length.value]
+            count = len(data) // info.bytes_per_line
+            rest = data[count * info.bytes_per_line :]
+            if count:
+                lines = np.frombuffer(data, np.uint8, count * info.bytes_per_line)
+                lines = lines.reshape(count, info.bytes_per_line)[:, :used]
+                yield np.ascontiguousarray(lines).view(kind)
+                received += count
+        # Some backends know the number of lines only roughly.
+        if not received or received < 0.98 * info.lines:
+            raise SaneError(f"incomplete scan: {received} of {info.lines} lines")

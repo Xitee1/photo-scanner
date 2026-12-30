@@ -15,6 +15,7 @@ from pathlib import Path
 from photo_scanner import sidecar
 from photo_scanner.settings import own
 from photo_scanner.sidecar import Sidecar
+from photo_scanner.trash import Trash
 
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 _PART = re.compile(r"^(?P<name>.+?)-(?P<note>note-)?(?P<number>[1-9]\d{0,2})$")
@@ -40,6 +41,7 @@ class Library:
         self.suffix = suffix  # of new files
         folder.mkdir(parents=True, exist_ok=True)
         own(folder)
+        self.trash = Trash(folder)
 
     def photos(self) -> dict[str, Photo]:
         """All photos in the folder, sorted by name."""

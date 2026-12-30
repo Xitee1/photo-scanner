@@ -20,8 +20,16 @@ def picture(photo: np.ndarray, border: float = 4.25) -> np.ndarray:
 
 def test_tone_curve_is_reversible():
     samples = np.linspace(0, 65535, 5000).astype(np.uint16)
-    back = images.decode(images.encode_samples(samples)) * 65535
+    back = images.decode(images.samples_to_srgb(samples, linear=True)) * 65535
     assert np.abs(back - samples).max() < 3
+
+
+@pytest.mark.parametrize("bits", [8, 16])
+def test_samples_with_a_tone_curve_are_not_changed(bits):
+    samples = np.arange(256, dtype=f"uint{bits}") * (257 if bits == 16 else 1)
+    assert np.array_equal(images.samples_to_srgb(samples, linear=False), samples)
+    linear = images.samples_to_linear(samples, linear=False)
+    assert linear[[0, 128, 255]] == pytest.approx([0, 0.2158, 1], abs=1e-3)
 
 
 def test_finds_two_photos_from_left_to_right(photo):

@@ -1,8 +1,6 @@
 import { icon } from './icons.js';
 
-const RESOLUTIONS = [300, 600, 1200, 2400, 4800];
 const ACTIONS = ['auto', 'photo', 'scan', 'note', 'replace', 'none'];
-const GLASS = { width: 215.9, height: 297.18 }; // mm
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector) => document.querySelectorAll(selector);
@@ -33,6 +31,10 @@ const currentPhoto = () => server.photos.find((photo) => photo.name === view.pho
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
 const isRunning = () => ['searching', 'scanning'].includes(server.scanner.phase);
+/** Size in mm, that of A4 as long as no scanner has been connected. */
+const glass = () => server.settings?.capabilities ?? { width: 210, height: 297 };
+/** The right edge of the glass in whole mm. */
+const edge = () => Math.ceil(glass().width);
 
 // --- Texts ------------------------------------------------------------------
 
@@ -72,6 +74,8 @@ async function api(method, path, body) {
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
 const imageUrl = (entry, size) =>
   `api/files/${encodeURIComponent(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
+const fullUrl = (entry) =>
+  `api/files/${encodeURIComponent(entry.file)}/full.jpg?v=${entry.version}`;
 
 function connect() {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -85,11 +89,15 @@ function connect() {
 
 function receive({ type, ...data }) {
   if (type === 'message') {
-    showMessage(t(`message_${data.key}`, data.params));
+    showMessage(t(`message_${data.key}`, data.params), data.undo);
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
+    const ratio = `${Math.round(glass().width)} / ${Math.round(glass().height)}`;
+    document.documentElement.style.setProperty('--glass', ratio);
     render();
   } else if (type === 'scanner') {
+    if (isRunning() && data.phase === 'returning' && !data.stopped)
+      playTone(data.failed ? 'failed' : 'ready');
     server.scanner = data;
     scannerSeen = performance.now();
     followSetup();
@@ -128,17 +136,24 @@ const button = (action, label, style, { iconName, attributes = '' } = {}) =>
   `<button class="button ${style}" data-action="${action}" ${attributes}>
     ${iconName ? icon(iconName) : ''}${label}</button>`;
 
-const select = (name, label, options, value) =>
-  `<label class="field"><span>${label}</span><select name="${name}">${options
+const select = (name, label, options, value, disabled = '', title = '') =>
+  `<label class="field" title="${title}"><span>${label}</span><select name="${name}" ${disabled}>${options
     .map(([key, text]) => `<option value="${key}" ${key == value ? 'selected' : ''}>${text}</option>`)
     .join('')}</select>${icon('dropDown')}</label>`;
+
+/** Stays in its place when there is nothing to choose, and says why when you point at it. */
+function scannerSelect(name, label, options, value, reason) {
+  if (options.length > 1) return select(name, label, options, value);
+  if (options.length) return select(name, label, options, value, 'disabled', reason);
+  return select(name, label, [['', '–']], '', 'disabled', t('message_not_connected'));
+}
 
 const input = (name, label, value) =>
   `<label class="field"><span>${label}</span>
     <input name="${name}" value="${escape(value)}" autocomplete="off" /></label>`;
 
-const toggle = (name, label, on) =>
-  `<button class="switch" role="switch" aria-checked="${on}" data-action="toggle"
+const toggle = (name, label, on, action = 'toggle') =>
+  `<button class="switch" role="switch" aria-checked="${on}" data-action="${action}"
     data-value="${name}"><span>${label}</span><i></i></button>`;
 
 const progressBar = '<div class="progress"><i></i></div>';
@@ -175,6 +190,7 @@ function renderTop() {
     <span>${t('selected', { n: view.selection.size })}</span><span class="spacer"></span>
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
+    ${iconButton('ask-describe', 'editNote', t('describe'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t('merge')) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
@@ -194,11 +210,28 @@ const zoomLevel = () => localStorage.getItem('zoom') ?? 160;
 // --- Scanner ----------------------------------------------------------------
 
 function estimate() {
+  if (!server.settings.estimates) return '';
   const { seconds, bytes } = server.settings.estimates[view.kind];
-  return {
-    time: duration(Math.round(seconds / 5) * 5),
-    mb: number(Math.max(1, bytes / 1e6)),
+  const mb = number(Math.max(1, bytes / 1e6));
+  // The time is not known before the first scan with these settings.
+  if (seconds === null) return t('estimate_size', { mb });
+  return t('estimate', { time: duration(Math.round(seconds / 5) * 5), mb });
+}
+
+function qualitySelects() {
+  const { capabilities, scanner_settings: saved } = server.settings;
+  const quality = saved?.[view.kind] ?? {};
+  const field = (name, values = [], text = String, reason = 'only') => {
+    const options = values.map((value) => [value, text(value)]);
+    const title = t(reason, { what: options[0]?.[1] });
+    return scannerSelect(name, t(name), options, quality[name], title);
   };
+  const { dpi_x: across, dpi_y: along, colors, depths } = capabilities ?? {};
+  const same = along?.length === 0;
+  return `${field('dpi_x', across, String, 'only_dpi')}
+    ${field('dpi_y', same ? [quality.dpi_y] : along, String, same ? 'same_dpi' : 'only_dpi')}
+    ${field('color', colors, (key) => t(`color_${key}`))}
+    ${field('depth', depths, (n) => t('bits', { n }))}`;
 }
 
 function renderSide() {
@@ -206,7 +239,8 @@ function renderSide() {
   const { scanner, settings } = server;
   const options = settings[view.kind];
   const running = isRunning();
-  const streaks = view.dialog?.streaks ?? settings.streaks;
+  const saved = settings.scanner_settings?.streaks;
+  const streaks = view.dialog?.streaks ?? saved;
   const kinds = ['photo', 'note']
     .map(
       (kind) => `<button role="radio" aria-checked="${view.kind === kind}" data-action="kind"
@@ -214,7 +248,6 @@ function renderSide() {
         ${t(kind)}</button>`,
     )
     .join('');
-  const resolutions = RESOLUTIONS.map((dpi) => [dpi, dpi]);
 
   let label = t(settings.scan_button === 'auto' ? 'scan' : 'scan_new');
   if (view.kind === 'note') label = t('scan_note');
@@ -232,21 +265,11 @@ function renderSide() {
   update(
     $('#side'),
     `<div class="controls" data-scroll="controls">
-      <div class="glass ${running ? 'running' : ''}" title="${t(settings.streaks ? 'keep_clear' : 'glass')}">
+      <div class="glass ${running ? 'running' : ''}" title="${t(saved ? 'keep_clear' : 'glass')}">
         <div data-live></div>${hatched(streaks)}<i class="beam" hidden></i></div>
-      ${scanner.light ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
+      ${scanner.light || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
-      <div class="columns">
-        ${select('dpi_x', t('dpi_x'), resolutions, options.dpi_x)}
-        ${select('dpi_y', t('dpi_y'), resolutions, options.dpi_y)}
-        ${select(
-          'color',
-          t('color'),
-          ['color', 'gray'].map((key) => [key, t(`color_${key}`)]),
-          options.color,
-        )}
-        ${select('depth', t('depth'), [8, 16].map((n) => [n, t('bits', { n })]), options.depth)}
-      </div>
+      <div class="columns">${qualitySelects()}</div>
       ${['cut_border', 'turn', 'remove_streaks', 'even_light']
         .map((name) => toggle(name, t(name), options[name]))
         .join('')}
@@ -255,7 +278,7 @@ function renderSide() {
       ${scanner.connected ? '' : `<div class="caption">${t(scanner.driver ? 'disconnected' : 'no_driver')}</div>`}
       ${scanProgress}
       ${running || scanner.queued ? stop : start}
-      <div class="caption">${t('estimate', estimate())}</div>
+      <div class="caption">${estimate()}</div>
     </div>`,
   );
   animateScanner();
@@ -263,23 +286,24 @@ function renderSide() {
 
 function animateScanner() {
   const { phase, total, remaining, kind, photos, queued, stopped, stopping } = server.scanner;
+  const timed = total !== null;
   const status = $('[data-status]');
   if (!status) return;
   const left = Math.max(0, (remaining ?? 0) - (performance.now() - scannerSeen) / 1000);
-  const s = Math.max(1, Math.ceil(left));
+  const time = timed ? t('time_left', { s: Math.max(1, Math.ceil(left)) }) : '';
   const key =
     kind === 'note' ? 'scanning_note' : photos > 1 ? 'scanning_photos' : 'scanning_photo';
   const phases = {
     idle: '',
-    searching: t(kind === 'setup' ? 'scanning_sheet' : 'searching', { s }),
-    scanning: t(key, { s, n: photos }),
+    searching: t(kind === 'setup' ? 'scanning_sheet' : 'searching') + time,
+    scanning: t(key, { n: photos }) + time,
     returning: t(queued ? 'queued' : stopped ? 'stopped' : 'returning'),
   };
   const text = stopping ? t('stopping') : phases[phase];
   for (const element of $$('[data-status]'))
     if (element.textContent !== text) element.textContent = text;
 
-  const done = total ? 1 - left / total : 0;
+  const done = total ? 1 - left / total : (server.scanner.done ?? 0);
   // The search is the first part of the bar, the scan is the rest.
   const share = {
     idle: 0,
@@ -293,7 +317,7 @@ function animateScanner() {
 const hatched = (streaks) =>
   `<div class="hatched" ${streaks ? `style="${between(streaks)}"` : 'hidden'}></div>`;
 const between = ([from, to]) =>
-  `left:${(from / GLASS.width) * 100}%;width:${((to - from) / GLASS.width) * 100}%`;
+  `left:${(from / glass().width) * 100}%;width:${((to - from) / glass().width) * 100}%`;
 
 /** Show what the scanner reads. The next picture is loaded before it replaces the old one. */
 let live = new Image();
@@ -303,7 +327,7 @@ function showLive() {
   const { live: version, position } = server.scanner;
   for (const beam of $$('.beam')) {
     beam.hidden = position === null;
-    beam.style.top = `${(position / GLASS.height) * 98.5}%`;
+    beam.style.top = `${(position / glass().height) * 98.5}%`;
   }
   const place = $('#dialog [data-live]') ?? $('[data-live]');
   if (!version) {
@@ -315,7 +339,7 @@ function showLive() {
   if (liveLoading || liveVersion === version) return;
   liveLoading = true;
   const next = new Image();
-  const height = GLASS.height / GLASS.width;
+  const height = glass().height / glass().width;
   next.onload = () => {
     liveLoading = false;
     next.style.height = `${(next.naturalHeight / next.naturalWidth / height) * 100}%`;
@@ -331,6 +355,10 @@ function showLive() {
 // --- Overview ---------------------------------------------------------------
 
 const busyBox = (text = '') => `<div class="busy">${progressBar}${text}</div>`;
+
+/** A new scan is not upright until the master is ready. */
+const isRaw = ({ busy, scans }, entry) =>
+  busy && scans.includes(entry) && entry.used === undefined;
 
 function gridItem(photo) {
   const { name, master, scans, notes, busy } = photo;
@@ -387,7 +415,8 @@ function viewer(photo) {
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
       aria-current="${!view.slot && (file ?? null) === (entry === master ? null : entry)}"
       title="${title}">
-      <div>${entry ? `<img alt="" src="${imageUrl(entry, 400)}" />` : ''}${overlay}</div>
+      <div>${entry ? `<img alt="" src="${imageUrl(entry, 400)}" />` : ''}
+        ${isRaw(photo, entry) ? busyBox() : overlay}</div>
       <span class="caption">${label}${caption ? `<br />${caption}` : ''}</span></button>`;
   const scanTiles = scans.map((scan) => {
     if (scan.used === false)
@@ -396,7 +425,7 @@ function viewer(photo) {
     return tile(
       scan,
       t('scan_n', { n: scan.number }),
-      deg === null ? '' : `${deg}°`,
+      isRaw(photo, scan) ? t('busy') : deg === null ? '' : `${deg}°`,
       deg === null ? '' : t('angle_tooltip', { deg }),
     );
   });
@@ -407,7 +436,11 @@ function viewer(photo) {
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
-  const picture = `${shown ? `<img alt="" src="${imageUrl(shown, 2000)}" />` : ''}
+  const image = `${
+    shown
+      ? `<img alt="" draggable="false" src="${imageUrl(shown, 2000)}" data-full="${fullUrl(shown)}" />`
+      : ''
+  }
     ${busy && !file ? busyBox(t('master_busy')) : ''}`;
   let title = escape(shown?.file ?? photo.name);
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
@@ -418,7 +451,7 @@ function viewer(photo) {
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
     <div class="stage">
-      ${view.slot ? freePlace(view.slot, master ?? scans[0]) : picture}
+      ${view.slot ? freePlace(view.slot, master ?? scans[0]) : image}
       <button class="icon-button step previous" data-action="step" data-value="-1"
         title="${t('previous')}" aria-label="${t('previous')}">${icon('previous')}</button>
       <button class="icon-button step next" data-action="step" data-value="1"
@@ -470,6 +503,7 @@ function details(photo) {
     <header>${t('details')}<span class="spacer"></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${input('name', t('name'), photo.name)}
+    ${input('taken', t('taken'), photo.taken)}
     <label class="field"><span>${t('note_text')}</span>
       <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>
     <div class="heading">${title}</div><dl>${rows.join('')}</dl>
@@ -566,6 +600,139 @@ function drawCanvas() {
   };
 }
 
+// --- Zoom -------------------------------------------------------------------
+
+const MAX_ZOOM = 4; // screen pixels per pixel of the file
+
+/**
+ * Belongs to the picture with this url. The lengths are in CSS pixels, without a width the whole
+ * picture is shown.
+ */
+const zoom = { url: null, width: null, x: 0, y: 0 };
+
+const picture = () => (view.edit ? null : $('#main .stage > img'));
+
+/** Load the picture with all its pixels. This happens once zooming starts. */
+function loadFull() {
+  const { dataset, naturalWidth, naturalHeight } = picture();
+  if (zoom.url === dataset.full) return zoom.loading;
+  const url = dataset.full;
+  const full = new Image();
+  full.src = url;
+  const loading = full.decode().then(
+    () => {
+      if (zoom.url !== url) return;
+      const { naturalWidth: width, naturalHeight: height } = full;
+      // A scan can be finer in one direction. Its pixels become square, the finer side counts.
+      const isSquare = Math.abs(width / height / zoom.ratio - 1) < 0.02;
+      if (isSquare) zoom.ratio = width / height;
+      Object.assign(zoom, { full, pixels: Math.max(width, height * zoom.ratio) });
+      placePicture();
+    },
+    () => {}, // the smaller picture stays
+  );
+  const ratio = naturalWidth / naturalHeight;
+  Object.assign(zoom, { url, loading, ratio, width: null, full: null, pixels: null });
+  placePicture();
+  return loading;
+}
+
+/** The width with which the whole picture fits, and with one screen pixel per pixel of the file. */
+const fitWidth = ({ clientWidth, clientHeight }) => Math.min(clientWidth, clientHeight * zoom.ratio);
+const realWidth = () => zoom.pixels && zoom.pixels / devicePixelRatio;
+
+/** Put the picture where the zoom says. */
+function placePicture() {
+  const image = picture();
+  if (image?.dataset.full !== zoom.url) Object.assign(zoom, { url: null, full: null });
+  if (!image || !zoom.url) return;
+  const stage = image.parentElement;
+  if (zoom.full && image.src !== zoom.full.src) image.src = zoom.full.src;
+  const width = zoom.width ?? fitWidth(stage);
+  const height = width / zoom.ratio;
+  const place = (space, size, offset) => {
+    const start = size < space ? (space - size) / 2 : Math.min(0, Math.max(space - size, offset));
+    return Math.round(start * devicePixelRatio) / devicePixelRatio; // keeps the pixels sharp
+  };
+  zoom.x = place(stage.clientWidth, width, zoom.x);
+  zoom.y = place(stage.clientHeight, height, zoom.y);
+  const sides = { left: zoom.x, top: zoom.y, width, height };
+  for (const [side, value] of Object.entries(sides)) image.style[side] = `${value}px`;
+  stage.classList.toggle('zoomed', zoom.width !== null);
+}
+
+/** Change the width of the picture, the point under the pointer stays where it is. */
+function zoomTo(width, { clientX, clientY }) {
+  const stage = picture().parentElement;
+  const { left, top } = stage.getBoundingClientRect();
+  const [x, y] = [clientX - left, clientY - top];
+  const factor = (width ?? fitWidth(stage)) / (zoom.width ?? fitWidth(stage));
+  Object.assign(zoom, { width, x: x - (x - zoom.x) * factor, y: y - (y - zoom.y) * factor });
+  placePicture();
+}
+
+function zoomBy(factor, pointer) {
+  if (!picture().naturalWidth) return;
+  loadFull();
+  const fit = fitWidth(picture().parentElement);
+  const width = (zoom.width ?? fit) * factor;
+  const largest = Math.max(fit, zoom.pixels ? realWidth() * MAX_ZOOM : fit * MAX_ZOOM);
+  if (factor < 1 && width <= fit) zoomTo(null, pointer);
+  else zoomTo(Math.min(width, largest), pointer);
+}
+
+const isOnPicture = ({ target }) =>
+  picture() && target.closest('.stage') && !target.closest('button');
+
+$('#main').addEventListener(
+  'wheel',
+  (event) => {
+    if (!isOnPicture(event)) return;
+    event.preventDefault();
+    const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 30 : 1;
+    // Pinching on a touchpad arrives as small steps with the control key.
+    zoomBy(Math.exp(-event.deltaY * lines * (event.ctrlKey ? 0.01 : 0.002)), event);
+  },
+  { passive: false },
+);
+
+$('#main').addEventListener('dblclick', async (event) => {
+  if (!isOnPicture(event) || !picture().naturalWidth) return;
+  if (zoom.width) return zoomTo(null, event);
+  const { full: url } = picture().dataset;
+  picture().parentElement.classList.add('loading');
+  await loadFull();
+  picture()?.parentElement.classList.remove('loading');
+  if (zoom.pixels && picture()?.dataset.full === url) zoomTo(realWidth(), event);
+});
+
+/** One finger or the mouse moves the picture, two fingers zoom it. */
+const pointers = new Map();
+$('#main').addEventListener('pointerdown', (event) => {
+  if (!isOnPicture(event) || event.button) return;
+  event.target.closest('.stage').setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, event);
+});
+$('#main').addEventListener('pointermove', (event) => {
+  const before = pointers.get(event.pointerId);
+  if (!before || !picture()) return;
+  const other = [...pointers.values()].find(({ pointerId }) => pointerId !== event.pointerId);
+  pointers.set(event.pointerId, event);
+  if (other) {
+    const distance = (a) => Math.hypot(a.clientX - other.clientX, a.clientY - other.clientY);
+    zoomBy(distance(event) / Math.max(1, distance(before)), {
+      clientX: (event.clientX + other.clientX) / 2,
+      clientY: (event.clientY + other.clientY) / 2,
+    });
+  } else if (zoom.width) {
+    zoom.x += event.clientX - before.clientX;
+    zoom.y += event.clientY - before.clientY;
+    placePicture();
+  }
+});
+for (const type of ['pointerup', 'pointercancel'])
+  $('#main').addEventListener(type, ({ pointerId }) => pointers.delete(pointerId));
+
 function renderMain() {
   const main = $('#main');
   if (main.contains(document.activeElement) && document.activeElement.matches('input,textarea'))
@@ -585,6 +752,7 @@ function renderMain() {
       `<div class="photo ${showDetails ? 'with-details' : ''}">${viewer(photo)}
         ${showDetails ? details(photo) : ''}</div>`,
     );
+    placePicture();
   }
 }
 
@@ -592,13 +760,25 @@ function renderMain() {
 
 function settingsDialog() {
   const { settings, scanner } = server;
+  const { buttons, streaks } = settings.scanner_settings ?? {};
   const options = (keys, label) => keys.map((key) => [key, label(key)]);
-  const [from, to] = settings.streaks ?? [];
+  const scanners = (scanner.scanners ?? []).map(({ id, label }) => [id, escape(label)]);
+  const isThere = scanners.some(([id]) => id === settings.scanner);
+  const buttonSelects = (settings.capabilities?.buttons ?? []).map((name) =>
+    select(
+      `button-${name}`,
+      t('button_n', { n: name }),
+      options(ACTIONS, (key) => t(`action_${key}`)),
+      buttons[name],
+    ),
+  );
+  const noButtons = scanner.current ? [['none', t('action_none')]] : [];
+  const [from, to] = streaks ?? [];
   const setup = scanner.light
     ? `${t('setup_last', { date: date(scanner.light) })}
-      ${settings.streaks ? t('streaks_from_to', { from, to }) : t('no_streaks')}.`
-    : t('setup_never');
-  return `<div class="dialog" role="dialog" aria-label="${t('settings')}"><h2>${t('settings')}</h2>
+      ${streaks ? t('streaks_from_to', { from, to }) : t('no_streaks')}.`
+    : t(scanner.current ? 'setup_never' : 'message_not_connected');
+  return `<div class="dialog" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
     <div class="heading" style="margin-top:0">${t('folder_and_files')}</div>
     ${input('folder', t('folder', { label: escape(settings.label ?? '') }), settings.folder)}
     <div class="columns">${input('prefix', t('prefix'), settings.prefix)}
@@ -611,22 +791,24 @@ function settingsDialog() {
     )}
     ${select('margin', t('margin'), options([3, 5, 10], (n) => t('mm', { n })), settings.margin)}
     <div class="heading">${t('scanning')}</div>
+    ${scannerSelect(
+      'scanner',
+      t('scanner'),
+      scanners,
+      isThere ? settings.scanner : scanner.current,
+      t('only_scanner'),
+    )}
     ${select(
       'scan_button',
       t('scan_button'),
       options(['auto', 'photo'], (key) => t(`action_${key}`)),
       settings.scan_button,
     )}
-    ${[1, 2, 3]
-      .map((n) =>
-        select(
-          `button-${n}`,
-          t('button_n', { n }),
-          options(ACTIONS, (key) => t(`action_${key}`)),
-          settings.buttons[n],
-        ),
-      )
-      .join('')}
+    ${
+      buttonSelects.join('') ||
+      scannerSelect('button', t('buttons'), noButtons, 'none', t('no_buttons'))
+    }
+    ${toggle('sound', t('sound'), settings.sound, 'toggle-sound')}
     <div class="heading">${t('light_and_streaks')}</div>
     <div class="light"><div class="caption">${setup}</div>
       ${button('setup', t('setup'), 'outlined')}</div>
@@ -643,11 +825,11 @@ function setupDialog({ step: current, measured }) {
     })
     .join('');
   const field = (index, key) =>
-    `<label class="field"><span>${t(key)}</span><input type="number" min="0" max="216"
+    `<label class="field"><span>${t(key)}</span><input type="number" min="0" max="${edge()}"
       data-streak="${index}" /></label>`;
   const handle = (index, key) =>
     `<button class="handle" role="slider" data-handle="${index}" aria-label="${t(key)}"
-      aria-valuemin="0" aria-valuemax="216"></button>`;
+      aria-valuemin="0" aria-valuemax="${edge()}"></button>`;
   const content = {
     1: () => `<div class="place" role="img" aria-label="${t('place_sheet_text')}"><i></i></div>`,
     2: () => `<div class="sheet"><div data-live></div><i class="beam" hidden></i></div>
@@ -655,8 +837,8 @@ function setupDialog({ step: current, measured }) {
     3: () => `<div class="sheet"><img alt="${t('high_contrast')}"
         src="api/setup/sheet.png?v=${encodeURIComponent(measured)}" />
         <div class="marked"></div>${handle(0, 'streaks_from')}${handle(1, 'streaks_to')}</div>
-      <div class="ruler">${[0, 50, 100, 150, 200]
-        .map((mm) => `<span style="left:${(mm / GLASS.width) * 100}%">${mm}</span>`)
+      <div class="ruler">${Array.from({ length: Math.ceil(glass().width / 50) }, (_, n) => n * 50)
+        .map((mm) => `<span style="left:${(mm / glass().width) * 100}%">${mm}</span>`)
         .join('')}</div>
       <div class="columns">${field(0, 'streaks_from')}${field(1, 'streaks_to')}</div>`,
   }[current]();
@@ -695,7 +877,7 @@ function showStreaks() {
   $('.hatched').style = between(streaks);
   for (const handle of $$('[data-handle][role=slider]')) {
     const value = streaks[handle.dataset.handle];
-    handle.style.left = `${(value / GLASS.width) * 100}%`;
+    handle.style.left = `${(value / glass().width) * 100}%`;
     handle.setAttribute('aria-valuenow', value);
   }
   for (const field of $$('[data-streak]'))
@@ -706,7 +888,7 @@ function moveStreak(index, value) {
   const { streaks } = view.dialog;
   const mm = Math.round(value);
   if (index === 0) streaks[0] = Math.max(0, Math.min(streaks[1] - 1, mm));
-  else streaks[1] = Math.min(216, Math.max(streaks[0] + 1, mm));
+  else streaks[1] = Math.min(edge(), Math.max(streaks[0] + 1, mm));
   showStreaks();
 }
 
@@ -716,6 +898,14 @@ const confirmDialog = ({ title, text, action }) =>
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${action === 'merge' ? button(action, t('combine'), 'text') : button(action, t('delete'), 'text danger')}
     </div></div>`;
+
+const describeDialog = () =>
+  `<div class="dialog small" role="dialog" aria-label="${t('describe')}">
+    <h2>${t('describe')}</h2>
+    ${input('taken', t('taken'), '')}
+    <label class="field"><span>${t('note_text')}</span><textarea name="note"></textarea></label>
+    <div class="actions">${button('close-dialog', t('cancel'), 'text')}
+      ${button('describe', t('save'), 'filled')}</div></div>`;
 
 const sidecarDialog = ({ title, text }) =>
   `<div class="dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2>
@@ -728,18 +918,57 @@ function renderDialog() {
     settings: settingsDialog,
     setup: setupDialog,
     confirm: confirmDialog,
+    describe: describeDialog,
     sidecar: sidecarDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
   showStreaks();
 }
 
-let messageTimer;
-function showMessage(text) {
-  $('#snackbar').textContent = text;
-  clearTimeout(messageTimer);
-  messageTimer = setTimeout(() => ($('#snackbar').textContent = ''), 5000);
+/** A new message takes the place of the last one, only those with an undo button stay. */
+function showMessage(text, undo) {
+  const message = document.createElement('div');
+  message.innerHTML = `<span>${escape(text)}</span>
+    ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${undo}"` }) : ''}`;
+  message.dataset.undo = undo ?? '';
+  if (!undo) $('#snackbar [data-undo=""]')?.remove();
+  $('#snackbar').append(message);
+  setTimeout(() => message.remove(), undo ? 10000 : 5000);
 }
+
+// --- Sound ------------------------------------------------------------------
+
+// Frequency in Hz, start and length in seconds
+const TONES = {
+  ready: [
+    [660, 0, 0.14],
+    [880, 0.13, 0.3],
+  ],
+  failed: [
+    [330, 0, 0.3],
+    [220, 0.32, 0.5],
+  ],
+};
+const audio = new AudioContext();
+
+function playTone(name) {
+  // Browsers allow no sound before the first click on the page.
+  if (!server.settings?.sound || audio.state !== 'running') return;
+  for (const [frequency, start, length] of TONES[name]) {
+    const begin = audio.currentTime + start;
+    const tone = new OscillatorNode(audio, { frequency });
+    const volume = new GainNode(audio, { gain: 0 });
+    volume.gain.setValueAtTime(0, begin);
+    volume.gain.linearRampToValueAtTime(0.12, begin + 0.015);
+    volume.gain.exponentialRampToValueAtTime(0.0005, begin + length);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(begin);
+    tone.stop(begin + length);
+  }
+}
+
+for (const type of ['pointerup', 'keydown'])
+  addEventListener(type, () => audio.state === 'suspended' && audio.resume());
 
 function render() {
   if (!server.settings) return;
@@ -776,9 +1005,17 @@ addEventListener('popstate', () => {
 // --- Actions ----------------------------------------------------------------
 
 function saveSettings(change) {
-  const { label, estimates, ...settings } = structuredClone(server.settings);
+  const { label, estimates, capabilities, scanner_settings, ...settings } = structuredClone(
+    server.settings,
+  );
   change(settings);
   return api('PUT', 'settings', settings);
+}
+
+function saveScannerSettings(change) {
+  const settings = structuredClone(server.settings.scanner_settings);
+  change(settings);
+  return api('PUT', 'scanner/settings', settings);
 }
 
 function saveSetup(streaks) {
@@ -821,6 +1058,7 @@ const actions = {
   },
   toggle: (name) =>
     saveSettings((settings) => (settings[view.kind][name] = !settings[view.kind][name])),
+  'toggle-sound': () => saveSettings((settings) => (settings.sound = !settings.sound)),
   setup: () => (view.dialog = { kind: 'setup', step: 1 }),
   async 'scan-sheet'() {
     view.dialog = { kind: 'setup', step: 2 };
@@ -867,6 +1105,20 @@ const actions = {
     };
   },
 
+  'ask-describe': () => (view.dialog = { kind: 'describe', names: [...view.selection] }),
+  async describe() {
+    const { names } = view.dialog;
+    const [taken, note] = ['taken', 'note'].map((name) =>
+      $(`#dialog [name=${name}]`).value.trim(),
+    );
+    if (taken || note) {
+      const done = await api('POST', 'photos/describe', { names, taken, note });
+      if (done === undefined) return; // the message says why
+    }
+    view.dialog = null;
+    view.selection.clear();
+  },
+
   'ask-merge'() {
     const names = [...view.selection].sort();
     const title = t('merge_title', { n: names.length, name: names[0] });
@@ -895,11 +1147,15 @@ const actions = {
     view.dialog = { kind: 'sidecar', title: sidecar, text: await response.text() };
   },
   'ask-delete-photo': () => askDeletePhoto(view.photo),
-  async 'delete-photos'() {
+  'delete-photos'() {
     const { names } = view.dialog;
     view.dialog = null;
     view.selection.clear();
-    for (const name of names) await api('DELETE', photoPath(name));
+    return api('POST', 'photos/delete', { names });
+  },
+  undo(key) {
+    $(`#snackbar [data-undo="${key}"]`)?.remove();
+    return api('POST', `undo/${key}`);
   },
   'ask-delete-file'() {
     const photo = currentPhoto();
@@ -989,7 +1245,7 @@ document.addEventListener('pointerdown', (event) => {
   handle.setPointerCapture(event.pointerId);
   const { left, width } = handle.parentElement.getBoundingClientRect();
   handle.onpointermove = ({ clientX }) =>
-    moveStreak(Number(handle.dataset.handle), ((clientX - left) / width) * GLASS.width);
+    moveStreak(Number(handle.dataset.handle), ((clientX - left) / width) * glass().width);
   handle.onpointerup = () => (handle.onpointermove = null);
 });
 
@@ -1008,16 +1264,20 @@ document.addEventListener('input', ({ target }) => {
 
 document.addEventListener('change', async ({ target }) => {
   const { name, value } = target;
-  if (!name) return;
+  if (!name || view.dialog?.kind === 'describe') return;
   if ($('#side').contains(target)) {
-    await saveSettings(
-      (settings) => (settings[view.kind][name] = name === 'color' ? value : Number(value)),
-    );
-  } else if ($('#dialog').contains(target)) {
-    await saveSettings((settings) => {
-      if (name.startsWith('button-')) settings.buttons[name.slice(7)] = value;
-      else settings[name] = ['digits', 'margin'].includes(name) ? Number(value) : value;
+    await saveScannerSettings((settings) => {
+      const quality = settings[view.kind];
+      quality[name] = name === 'color' ? value : Number(value);
+      if (!server.settings.capabilities.dpi_y.length) quality.dpi_y = quality.dpi_x;
     });
+  } else if ($('#dialog').contains(target)) {
+    if (name.startsWith('button-'))
+      await saveScannerSettings((settings) => (settings.buttons[name.slice(7)] = value));
+    else
+      await saveSettings((settings) => {
+        settings[name] = ['digits', 'margin'].includes(name) ? Number(value) : value;
+      });
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
     const result = await api('PATCH', photoPath(view.photo), { [name]: value.trim() });
@@ -1056,7 +1316,10 @@ document.addEventListener('keydown', (event) => {
   Promise.resolve(actions[action](value)).then(render);
 });
 
-addEventListener('resize', drawCanvas);
+addEventListener('resize', () => {
+  drawCanvas();
+  placePicture();
+});
 
 // --- Start ------------------------------------------------------------------
 

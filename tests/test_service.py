@@ -1,26 +1,54 @@
 """The whole way from the glass to the files, with a drawn glass instead of a scanner."""
 
 import time
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images, orientation, service, settings
+from photo_scanner import images, orientation, settings
+from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.scanner import BED_HEIGHT, BED_WIDTH, ScanStopped
-from photo_scanner.service import Request, Service
+from photo_scanner.scanner import Found, ScanStopped
+from photo_scanner.service import Request, RequestError, Service
 from tests.conftest import DPI, draw_photo, place
 
 PX = DPI / MM_PER_INCH
+LINEAR = Capabilities(
+    width=215.9,
+    height=297.18,
+    dpi_x=[300, 600, 1200],
+    dpi_y=[300, 600, 1200],
+    preview_dpi=100,
+    colors=["color", "gray"],
+    depths=[8, 16],
+    buttons=["1", "2", "3"],
+    linear=True,
+)
+SIMPLE = Capabilities(
+    width=210,
+    height=297,
+    dpi_x=[75, 150, 300],
+    dpi_y=[],
+    preview_dpi=75,
+    colors=["color"],
+    depths=[8],
+    buttons=[],
+    linear=False,
+)
 
 
 class DrawnScanner:
     connected = True
     has_driver = True
+    wanted = None
 
-    def __init__(self) -> None:
-        size = round(BED_HEIGHT * PX), round(BED_WIDTH * PX), 3
+    def __init__(self, capabilities: Capabilities) -> None:
+        self.capabilities = capabilities
+        self.found = [Found("drawn", "Drawn", "drawn:0")]
+        size = round(capabilities.height * PX), round(capabilities.width * PX), 3
         self.glass = np.full(size, images.encode(np.float32(0.88)), np.uint16)
         self.stop_at: float | None = None
         self.stopped = False
@@ -38,13 +66,19 @@ class DrawnScanner:
     def stop(self) -> None:
         self.stopped = True
 
-    def scan(self, area, dpi_x, dpi_y, *, gray=False, on_progress):
+    def scan(self, area, dpi, color, depth, *, on_progress):
         self.stopped = False
+        dpi_x, dpi_y = dpi
         rows = slice(round(area.top * PX), round(area.bottom * PX))
         columns = slice(round(area.left * PX), round(area.right * PX))
         size = round(area.width * dpi_x / MM_PER_INCH), round(area.height * dpi_y / MM_PER_INCH)
         part = cv2.resize(self.glass[rows, columns], size, interpolation=cv2.INTER_AREA)
-        samples = (images.decode(part) * 65535).astype(np.uint16)
+        samples = part
+        if self.capabilities.linear:
+            samples = (images.decode(part) * 65535).astype(np.uint16)
+        samples = images.to_bits(samples, depth)
+        if color == "gray":
+            samples = samples.mean(axis=2, keepdims=True).astype(samples.dtype)
         for lines in np.linspace(0, len(samples), 6, dtype=int)[1:]:
             on_progress(samples[:lines], len(samples))
             self.on_line()
@@ -53,20 +87,27 @@ class DrawnScanner:
         return samples
 
 
+def connect(app: Service, capabilities: Capabilities, name: str = "drawn") -> None:
+    app.scanner = DrawnScanner(capabilities)
+    app._on_scanner(Found(name, name, f"{name}:0"), capabilities)
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch) -> Service:
     monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path)
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
-    monkeypatch.setattr(service, "CONFIG_DIR", tmp_path / "config")
-    monkeypatch.setattr(service, "LIGHT_FILE", tmp_path / "config" / "light.npz")
-    monkeypatch.setattr(service, "RETURN_SECONDS", 0)
     monkeypatch.setattr(orientation, "detect", lambda image: (0, 1.0))
     app = Service(lambda event: app.events.append(event) if event["type"] == "message" else None)
     app.events = []
-    app.scanner = DrawnScanner()
-    options = app.settings.photo.model_copy(update={"dpi_x": 600, "dpi_y": 300})
-    app.update_settings(app.settings.model_copy(update={"photo": options}))
+    connect(app, LINEAR)
+    change_photo(app, dpi_x=600, dpi_y=300)
     return app
+
+
+def change_photo(app: Service, **quality: object) -> None:
+    before = app.profile.settings
+    photo = before.photo.model_copy(update=quality)
+    app.update_scanner_settings(before.model_copy(update={"photo": photo}))
 
 
 def wait(app: Service) -> None:
@@ -224,7 +265,7 @@ def test_live_picture_grows(app):
     scan(app, "photo")
     search, photo = seen[:5], seen[5:]
     assert [height for _, height, _ in search] == sorted({height for _, height, _ in search})
-    assert search[-1][0] == pytest.approx(BED_HEIGHT)
+    assert search[-1][0] == pytest.approx(LINEAR.height)
     assert 40 < photo[0][0] < photo[-1][0] < 140
     assert photo[-1][2] < 60  # the photo has its full strength again
 
@@ -246,6 +287,256 @@ def test_setup_finds_the_streaks(app, area):
         assert found is None
     assert app.setup.picture.startswith(b"\x89PNG")
     app.finish_setup(found)
-    assert settings.load().streaks == found
+    connect(app, LINEAR)
+    assert app.settings_state()["scanner_settings"]["streaks"] == found
     assert app.scanner_state()["light"]
     assert app.scanner_state()["setup"] is None
+
+
+@pytest.mark.parametrize(("color", "depth"), [("color", 8), ("gray", 16)])
+def test_ready_tone_curve_stays_as_it_is(app, color, depth):
+    """Samples with a tone curve look the same as linear ones that got theirs from the app."""
+    masters = []
+    for linear in (True, False):
+        connect(app, replace(LINEAR, linear=linear))
+        app.scanner.lay(draw_photo(), 2)
+        change_photo(app, color=color, depth=depth)
+        scan(app, "photo")
+        photo = app.photos_state()["photos"][-1]
+        assert (photo["scans"][0]["color"], photo["scans"][0]["depth"]) == (color, depth)
+        masters.append(images.read(app.library.folder / photo["master"]["file"]))
+        assert masters[-1].shape[2] == (3 if color == "color" else 1)
+        assert masters[-1].dtype == f"uint{depth}"
+    height, width = (min(sizes) for sizes in zip(*(m.shape[:2] for m in masters), strict=True))
+    first, other = (images.to_float(master[:height, :width]) for master in masters)
+    assert np.abs(first - other).mean() < 0.02
+
+
+def test_scanner_with_few_abilities(app):
+    connect(app, SIMPLE, "simple")
+    assert app.settings_state()["scanner_settings"] == {
+        "photo": {"dpi_x": 300, "dpi_y": 300, "color": "color", "depth": 8},
+        "note": {"dpi_x": 300, "dpi_y": 300, "color": "color", "depth": 8},
+        "buttons": {},
+        "streaks": None,
+    }
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    photo = state(app)
+    assert photo["scans"][0]["dpi"] == [300, 300]
+    assert photo["scans"][0]["scanner"] == "simple"
+    assert photo["master"]["size_mm"] == pytest.approx([91.5, 61.5], abs=1)
+
+
+def test_every_scanner_keeps_its_settings(app):
+    connect(app, SIMPLE, "simple")
+    change_photo(app, dpi_x=150, dpi_y=150)
+    connect(app, LINEAR)
+    assert (app.profile.settings.photo.dpi_x, app.profile.settings.photo.depth) == (600, 16)
+    connect(app, SIMPLE, "simple")
+    assert app.profile.settings.photo.dpi_x == 150
+
+
+def test_time_is_learned(app):
+    change_photo(app, dpi_x=300, dpi_y=300)
+    app.scanner.lay(draw_photo(), 2)
+    seen = []
+    app.scanner.on_line = lambda: seen.append(app.scanner_state())
+    assert app.settings_state()["estimates"]["photo"]["seconds"] is None
+    scan(app, "photo")
+    assert {(entry["total"], entry["remaining"]) for entry in seen} == {(None, None)}
+    assert [entry["done"] for entry in seen[5:]] == pytest.approx([0.2, 0.4, 0.6, 0.8, 1], abs=0.01)
+    connect(app, LINEAR)
+    estimates = app.settings_state()["estimates"]
+    assert estimates["photo"]["seconds"] is not None
+    change_photo(app, dpi_x=1200)
+    assert app.settings_state()["estimates"]["photo"]["seconds"] is None
+
+
+def test_buttons(app):
+    app.scanner.lay(draw_photo(), 2)
+    for name in ("4", "3"):  # not known, nothing to add a note to
+        app._on_button(name)
+        assert app.scanner_state()["phase"] == "idle"
+    assert [event["key"] for event in app.events] == ["no_photo_yet"]
+    app._on_button("1")
+    wait(app)
+    app._on_button("2")
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 2}
+
+
+def test_without_a_scanner(app, monkeypatch):
+    fresh = Service(lambda event: None)
+    assert fresh.settings_state()["capabilities"] is None
+    assert fresh.scanner_state()["current"] is None
+    with pytest.raises(RequestError):
+        fresh.update_scanner_settings(app.profile.settings)
+
+
+def add_photos(app: Service, *names: str) -> None:
+    """Small finished photos without scans."""
+    for name in names:
+        images.write(
+            app.library.folder / f"{name}.tif", np.zeros((9, 9, 3), np.uint8), None, "tiff"
+        )
+
+
+def photos(app: Service) -> dict[str, dict]:
+    return {photo["name"]: photo for photo in app.photos_state()["photos"]}
+
+
+def files(app: Service) -> dict[str, bytes]:
+    folder = app.library.folder
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+
+
+def last_undo(app: Service) -> str:
+    return [event["undo"] for event in app.events if event["undo"]][-1]
+
+
+def test_describes_several_photos(app):
+    add_photos(app, "a", "b", "c")
+    app.update_photo("a", None, "Oma", "1960")
+    app.update_photo("c", None, "Opa", "1970")
+    app.describe(["a", "b"], "07.1965", "Zürich")
+    found = {name: (photo["taken"], photo["note"]) for name, photo in photos(app).items()}
+    assert found == {
+        "a": ("07.1965", "Oma\nZürich"),
+        "b": ("07.1965", "Zürich"),
+        "c": ("1970", "Opa"),
+    }
+    app.describe(["a", "c"], "", "Album 2")
+    assert [photos(app)[name]["taken"] for name in "ac"] == ["07.1965", "1970"]
+    app.describe(["b"], "1966", "")
+    assert (photos(app)["b"]["taken"], photos(app)["b"]["note"]) == ("1966", "Zürich")
+
+
+def test_invalid_date_changes_nothing(app):
+    add_photos(app, "a")
+    for call in (
+        lambda: app.update_photo("a", None, "New", "31.02.1965"),
+        lambda: app.describe(["a"], "summer", "New"),
+    ):
+        with pytest.raises(RequestError, match="invalid_date"):
+            call()
+    assert list(files(app)) == ["a.tif"]
+
+
+def test_undo_deleting_photos(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    app.update_photo("foto-0001", None, "Oma", "1965")
+    add_photos(app, "Käfer")
+    before = files(app)
+    app.delete_photos(["foto-0001", "Käfer"])
+    assert photos(app) == {} and files(app) == {}
+    assert app._next_name() == "foto-0001"
+    app.undo(last_undo(app))
+    assert files(app) == before
+    assert not list(app.library.trash.folder.iterdir())
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(last_undo(app))
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo("../config")
+
+
+def test_undo_takes_the_next_free_name(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", None, "Oma")
+    add_photos(app, "Käfer")
+    app.delete_photos(["foto-0001", "Käfer"])
+    add_photos(app, "foto-0001", "Käfer")
+    app.undo(last_undo(app))
+    found = photos(app)
+    assert list(found) == ["Käfer", "Käfer (2)", "foto-0001", "foto-0002"]
+    assert (found["foto-0001"]["note"], found["foto-0002"]["note"]) == ("", "Oma")
+    assert found["foto-0002"]["master"]["combined_from"] == ["foto-0002-1.tif"]
+    assert found["foto-0002"]["scans"][0]["dpi"] == [600, 300]
+    app.turn("foto-0002", 90)
+    wait(app)
+    assert not [event for event in app.events if event["key"] == "job_failed"]
+
+
+def test_undo_deleting_a_note(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    before = state(app)["notes"]
+    app.delete_file("foto-0001", "foto-0001-note-1.tif")
+    assert state(app)["notes"] == []
+    app.undo(last_undo(app))
+    assert state(app)["notes"] == before
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_undo_deleting_a_scan(app, number):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 91)
+    scan(app, "scan", "foto-0001")
+    app.edit("foto-0001", 90, 1.5, [20, 18, 60, 40])
+    wait(app)
+    before, pictures = state(app), files(app)
+    app.delete_file("foto-0001", f"foto-0001-{number}.tif")
+    wait(app)
+    assert len(state(app)["scans"]) == 1
+    app.undo(last_undo(app))
+    wait(app)
+    after = state(app)
+    for photo in (before, after):
+        for entry in (photo["master"], *photo["scans"]):
+            entry.pop("version")
+    assert after == before
+    now = files(app)
+    for name in ("foto-0001.tif", "foto-0001-1.tif", "foto-0001-2.tif"):
+        assert now[name] == pictures[name]
+
+
+def test_scan_comes_back_as_the_last_one_after_changes(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 91)
+    scan(app, "scan", "foto-0001")
+    app.delete_file("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    app.turn("foto-0001", 90)
+    wait(app)
+    turn = state(app)["master"]["turn"]
+    app.undo(last_undo(app))
+    wait(app)
+    assert [entry["file"] for entry in state(app)["scans"]] == [
+        "foto-0001-2.tif",
+        "foto-0001-3.tif",
+    ]
+    assert state(app)["master"]["turn"] == turn
+    assert len(state(app)["master"]["combined_from"]) == 2
+
+
+def test_old_trash_is_erased(app):
+    add_photos(app, "a", "b")
+    app.delete_photos(["a"])
+    app.delete_photos(["b"])
+    folder = app.library.trash.folder
+    old, new = sorted(folder.iterdir())
+    long_ago = datetime.now() - timedelta(days=7, hours=1)
+    old.rename(folder / long_ago.strftime("%Y%m%d-%H%M%S-%f"))
+    (folder / "not from the app").mkdir()
+    app.library.trash.clean()
+    assert sorted(path.name for path in folder.iterdir()) == [new.name, "not from the app"]
+
+
+def test_tells_how_a_scan_has_ended(app):
+    ended = []
+    app.emit = lambda event: ended.append(event) if event.get("phase") == "returning" else None
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.scanner.glass[:] = app.scanner.glass[0, 0]  # nothing on it
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 2)
+    app.scanner.on_line = app.stop
+    scan(app, "photo")
+    results = [(event["failed"], event["stopped"]) for event in ended if "failed" in event]
+    assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]

@@ -17,13 +17,19 @@ RUN curl -fsSL --retry 3 -o /orientation.onnx \
 FROM python:3.13-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/Xitee1/photo-scanner" \
     org.opencontainers.image.licenses="GPL-3.0-or-later"
+# The cameras among the backends are left out. Looking for network scanners takes long and does
+# not reach beyond the container.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        libarchive-tools libltdl7 libpng16-16t64 libsane1 libusb-1.0-0 libxml2 \
-    && rm -rf /var/lib/apt/lists/*
+        libarchive-tools libltdl7 libpng16-16t64 libsane1 libsane-common libusb-1.0-0 libxml2 \
+        sane-airscan \
+    && rm -rf /var/lib/apt/lists/* \
+    && sed -i -E '/^(qcam|v4l)$/d' /etc/sane.d/dll.conf \
+    && sed -i 's/^net autodiscovery/#&/' /etc/sane.d/*.conf
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY --from=driver /out/ /
 COPY --from=model /orientation.onnx /orientation.LICENSE /usr/share/photo-scanner/
+COPY docker/test-scanner/ /usr/share/photo-scanner/test-scanner/
 
 WORKDIR /app
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never PATH="/app/.venv/bin:$PATH"

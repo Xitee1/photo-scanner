@@ -19,9 +19,10 @@ from watchfiles import awatch
 from photo_scanner import images
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
-from photo_scanner.settings import Settings, Streaks
+from photo_scanner.settings import ScannerSettings, Settings, Streaks
 
 WEB = Path(__file__).parent / "web"
+FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
 
 
@@ -38,6 +39,16 @@ class SetupBody(BaseModel):
 class PhotoBody(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=120)
     note: str | None = None
+    taken: str | None = None
+
+
+class NamesBody(BaseModel):
+    names: list[str] = Field(min_length=1)
+
+
+class DescribeBody(NamesBody):
+    taken: str = ""
+    note: str = ""
 
 
 class TurnBody(BaseModel):
@@ -49,7 +60,7 @@ class SplitBody(BaseModel):
     file: str
 
 
-class MergeBody(BaseModel):
+class MergeBody(NamesBody):
     names: list[str] = Field(min_length=2)
 
 
@@ -120,6 +131,7 @@ async def _events(socket: WebSocket) -> None:
     await socket.accept()
     queue: asyncio.Queue[dict] = asyncio.Queue()
     events.queues.add(queue)
+    service.scanner.set_app_is_open(True)
 
     async def send() -> None:
         await socket.send_json({**service.settings_state(), "label": FOLDER_LABEL})
@@ -136,6 +148,7 @@ async def _events(socket: WebSocket) -> None:
         pass
     finally:
         events.queues.discard(queue)
+        service.scanner.set_app_is_open(bool(events.queues))
         sender.cancel()
         with contextlib.suppress(asyncio.CancelledError, RuntimeError, WebSocketDisconnect):
             await sender
@@ -144,6 +157,12 @@ async def _events(socket: WebSocket) -> None:
 @app.put("/api/settings")
 def _put_settings(body: Settings) -> dict:
     service.update_settings(body)
+    return service.settings_state()
+
+
+@app.put("/api/scanner/settings")
+def _put_scanner_settings(body: ScannerSettings) -> dict:
+    service.update_scanner_settings(body)
     return service.settings_state()
 
 
@@ -176,12 +195,27 @@ def _put_setup(body: SetupBody) -> None:
 
 @app.patch("/api/photos/{name}")
 def _patch_photo(name: str, body: PhotoBody) -> dict:
-    return {"name": service.update_photo(name, body.name, body.note)}
+    return {"name": service.update_photo(name, body.name, body.note, body.taken)}
 
 
 @app.post("/api/photos/{name}/turn", status_code=202)
 def _post_turn(name: str, body: TurnBody) -> None:
     service.turn(name, body.degrees, body.file)
+
+
+@app.post("/api/photos/describe", status_code=204)
+def _post_describe(body: DescribeBody) -> None:
+    service.describe(body.names, body.taken, body.note)
+
+
+@app.post("/api/photos/delete", status_code=204)
+def _post_delete(body: NamesBody) -> None:
+    service.delete_photos(body.names)
+
+
+@app.post("/api/undo/{key}", status_code=202)
+def _post_undo(key: str) -> None:
+    service.undo(key)
 
 
 @app.post("/api/photos/merge", status_code=202)
@@ -197,11 +231,6 @@ def _post_split(name: str, body: SplitBody) -> None:
 @app.put("/api/photos/{name}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
     service.edit(name, body.turn, body.angle, body.crop_mm)
-
-
-@app.delete("/api/photos/{name}", status_code=204)
-def _delete_photo(name: str) -> None:
-    service.delete_photo(name)
 
 
 @app.delete("/api/photos/{name}/files/{file}", status_code=204)
@@ -226,7 +255,13 @@ def _get_preview(file: str, size: int = 400) -> Response:
     path = _path(file)
     size = min((400, 2000), key=lambda known: abs(known - size))
     data = _preview(path, path.stat().st_mtime_ns, size)
-    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=31536000"})
+    return Response(data, media_type="image/jpeg", headers=FOREVER)
+
+
+@app.get("/api/files/{file}/full.jpg")
+def _get_full(file: str) -> Response:
+    data = images.full_size(images.read(_path(file)))
+    return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
 @app.get("/api/files/{file}")

@@ -1,7 +1,7 @@
-"""The sidecar: an XMP file with the note and all the app knows about a photo.
+"""The sidecar: an XMP file with the note, the date and all the app knows about a photo.
 
-Programs like Immich or digiKam read the note as the description of the photo. They may add
-entries of their own to the file, and those are kept.
+Programs like Immich or digiKam read the note as the description of the photo and the date as the
+day when it was taken. They may add entries of their own to the file, and those are kept.
 """
 
 import re
@@ -11,6 +11,7 @@ from typing import TypedDict
 from lxml import etree
 from pydantic import TypeAdapter
 
+from photo_scanner import dates
 from photo_scanner.settings import write_text
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -20,9 +21,18 @@ DESCRIPTIONS = (
     "{http://purl.org/dc/elements/1.1/}description",
     "{http://ns.adobe.com/tiff/1.0/}ImageDescription",
 )
+# Programs only take a full date with a time, so "1965" is written as 1 January at noon. The entry
+# of our own keeps what is really known.
+DATES = (
+    "{http://ns.adobe.com/exif/1.0/}DateTimeOriginal",
+    "{http://ns.adobe.com/photoshop/1.0/}DateCreated",
+)
+TAKEN = f"{{{SCAN}}}Taken"
 _PREFIXES = {
     "dc": "http://purl.org/dc/elements/1.1/",
     "tiff": "http://ns.adobe.com/tiff/1.0/",
+    "exif": "http://ns.adobe.com/exif/1.0/",
+    "photoshop": "http://ns.adobe.com/photoshop/1.0/",
     "scan": SCAN,
 }
 _EMPTY = f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF}"/></x:xmpmeta>'
@@ -55,6 +65,7 @@ class MasterEntry(TypedDict, total=False):
 class ScanEntry(TypedDict, total=False):
     file: str
     scanned: str
+    scanner: str
     dpi: list[int]  # across and along the glass
     color: str
     depth: int
@@ -67,6 +78,7 @@ class ScanEntry(TypedDict, total=False):
 
 class Sidecar(TypedDict, total=False):
     note: str
+    taken: str  # as it was entered, see dates.moment
     master: MasterEntry
     scans: list[ScanEntry]
     note_scans: list[ScanEntry]
@@ -114,6 +126,25 @@ def _read_value(element: etree._Element) -> dict | list | str:
     return _read_entries(element) or element.text or ""
 
 
+def _read_dates(blocks: list[etree._Element]) -> dict[str, str]:
+    """All entries for the date as they are in the file."""
+    found = {}
+    for block in blocks:
+        for tag in (*DATES, TAKEN):
+            if value := block.get(tag) or block.findtext(tag):
+                found[tag] = value
+    return found
+
+
+def _taken(entries: dict[str, str]) -> str | None:
+    """The date as it was entered, or that of another program if it has changed the date."""
+    own = entries.get(TAKEN)
+    known = [dates.from_xmp(entries[tag]) for tag in DATES if tag in entries]
+    known = [date for date in known if date]
+    changed = [text for text, moment in known if not own or moment != dates.moment(own)]
+    return changed[0] if changed else own if known else None
+
+
 def read(path: Path) -> Sidecar:
     blocks = _blocks(_parse(path))
     data: dict = {}
@@ -125,6 +156,9 @@ def read(path: Path) -> Sidecar:
         if texts and texts[0].text:
             data["note"] = texts[0].text
             break
+    data.pop("taken", None)
+    if taken := _taken(_read_dates(blocks)):
+        data["taken"] = taken
     return _sidecar.validate_python(data)
 
 
@@ -145,11 +179,16 @@ def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
     """Write ``data`` and keep what other programs have added to ``old``."""
     root = _parse(old) if old else etree.fromstring(_EMPTY)
     about = ""
+    entries = _read_dates(_blocks(root))
+    if data.get("taken") != _taken(entries):  # otherwise keep the time of another program
+        entries = {}
+        if taken := data.get("taken"):
+            entries = dict.fromkeys(DATES, dates.moment(taken).isoformat()) | {TAKEN: taken}
     for block in _blocks(root):
         about = block.get(_rdf("about"), about)
-        for entry in [e for e in block if _is_own(e.tag) or e.tag in DESCRIPTIONS]:
+        for entry in [e for e in block if _is_own(e.tag) or e.tag in (*DESCRIPTIONS, *DATES)]:
             block.remove(entry)
-        for tag in [tag for tag in block.attrib if _is_own(tag)]:
+        for tag in [tag for tag in block.attrib if _is_own(tag) or tag in DATES]:
             del block.attrib[tag]
         if not len(block) and set(block.attrib) <= {_rdf("about")}:
             block.getparent().remove(block)
@@ -162,6 +201,8 @@ def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
             text = etree.SubElement(text, _rdf("li"))
             text.set(_LANGUAGE, "x-default")
             text.text = note
+    for tag, value in entries.items():
+        etree.SubElement(block, tag).text = value
     for key in ("master", "scans", "note_scans"):
         if data.get(key):
             _fill(etree.SubElement(block, _to_property(key)), data[key])

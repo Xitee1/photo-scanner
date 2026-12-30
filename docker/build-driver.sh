@@ -32,9 +32,9 @@ cp -a backend/.libs/libsane-epkowa.so* "/out$LIBDIR/sane/"
 
 # Epson's plugin and firmware must not be distributed. The app downloads them to this folder.
 PLUGIN_DIR="/config/epson"
-mkdir -p /out/etc/sane.d /out/var/lib/iscan /out/usr/share/doc/iscan
+mkdir -p /out/etc/sane.d/dll.d /out/var/lib/iscan /out/usr/share/doc/iscan
 echo usb > /out/etc/sane.d/epkowa.conf
-echo epkowa > /out/etc/sane.d/dll.conf
+echo epkowa > /out/etc/sane.d/dll.d/epkowa
 echo "interpreter usb 0x04b8 0x0142 $PLUGIN_DIR/libesci-interpreter-perfection-v330 $PLUGIN_DIR/esfwad.bin" \
     > /out/var/lib/iscan/interpreter
 ln -s "$PLUGIN_DIR/iscan-data" /out/usr/share/iscan-data

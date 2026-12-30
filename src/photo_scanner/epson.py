@@ -1,7 +1,7 @@
-"""Gets Epson's plugin and firmware for the scanner.
+"""Gets Epson's plugin and firmware for the Perfection V330 and V33.
 
 Epson does not allow others to distribute them, so they are not part of the image. The app
-downloads them from Epson on the first start and keeps them in the config folder.
+downloads them from Epson when such a scanner is connected and keeps them in the config folder.
 """
 
 import hashlib

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "photo-scanner"
 version = "0.1.0"
-description = "Web app for digitising paper photos with an Epson Perfection V330"
+description = "Web app for digitising paper photos with a flatbed scanner"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.13"

@@ -1,7 +1,8 @@
-"""Child process that owns the scanner.
+"""Child process that talks to SANE.
 
-Epson's closed plugin runs in here. If it crashes, only this process is gone and the
-app starts a new one. Commands arrive as JSON lines on stdin, events leave on stdout.
+Drivers run in here. If one crashes, only this process is gone and the app starts a new one.
+Without arguments it lists all devices. With the name of a device it opens the scanner, takes
+commands as JSON lines from stdin and sends events to stdout.
 """
 
 import json
@@ -11,61 +12,73 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 
-from photo_scanner.sane import Device, SaneError, Stopped
-
-BUTTON_INTERVAL = 0.01  # the scanner does not remember a press, so a short one is easily missed
+from photo_scanner.flatbed import Flatbed
+from photo_scanner.sane import SaneError, Stopped, find_devices
 
 
 def main() -> None:
-    # The driver may print to stdout, so keep the real one for events only.
+    # A driver may print to stdout, so keep the real one for events only.
     events = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
 
     def send(event: str, **data: object) -> None:
         events.write(json.dumps({"event": event, **data}) + "\n")
 
+    try:
+        if len(sys.argv) == 1:
+            send("devices", devices=find_devices())
+        else:
+            _serve(sys.argv[1], send)
+    except SaneError as error:
+        send("unavailable", message=str(error))
+    os._exit(0)
+
+
+def _serve(name: str, send: Callable[..., None]) -> None:
+    """Follow commands until stdin is closed."""
     commands: queue.Queue[dict | None] = queue.Queue()
     stop = threading.Event()
+    interval = 0.1  # between two looks at the buttons in seconds
 
     def read_commands() -> None:
+        nonlocal interval
         for line in sys.stdin:
             command = json.loads(line)
             if command["command"] == "stop":
                 stop.set()
+            elif command["command"] == "watch_buttons":
+                interval = command["interval"]
             else:
                 stop.clear()
                 commands.put(command)
+        stop.set()
         commands.put(None)
 
     threading.Thread(target=read_commands, daemon=True).start()
 
-    try:
-        device = Device("epkowa")
-        device.get_int("monitor-button")  # forget a button pressed before the start
-    except SaneError as error:
-        send("unavailable", message=str(error))
-        sys.exit(1)
-    send("ready")
-    pressed = 0
+    flatbed = Flatbed(name)
+    buttons = flatbed.capabilities.buttons
+    if buttons:
+        flatbed.pressed()  # forget a button pressed before the start
+    send("ready", capabilities=asdict(flatbed.capabilities))
+    before: set[str] = set()
 
     while True:
         try:
-            command = commands.get(timeout=BUTTON_INTERVAL)
+            command = commands.get(timeout=interval if buttons else None)
         except queue.Empty:
-            try:
-                button = device.get_int("monitor-button")
-                if button and button != pressed:  # only once while it is held down
-                    send("button", number=button)
-                pressed = button
-            except SaneError as error:
-                send("unavailable", message=str(error))
-                os._exit(1)
+            pressed = flatbed.pressed()
+            for button in pressed - before:  # only once while it is held down
+                send("button", name=button)
+            before = pressed
             continue
         if command is None:
-            os._exit(0)
+            flatbed.device.close()
+            return
         try:
-            _scan(device, command, send, stop.is_set)
+            _scan(flatbed, command, send, stop.is_set)
         except Stopped:
             send("stopped")
         except SaneError as error:
@@ -73,35 +86,16 @@ def main() -> None:
 
 
 def _scan(
-    device: Device,
+    flatbed: Flatbed,
     command: dict,
     send: Callable[..., None],
     should_stop: Callable[[], bool],
 ) -> None:
-    device.set("mode", "Gray" if command["gray"] else "Color")
-    device.set("depth", command["depth"])
-    device.set("gamma-correction", "User defined (Gamma=1.0)")
-    if device.is_active("cct-1"):  # no colour matrix, keep the values of the sensor
-        for index in range(9):
-            device.set(f"cct-{index + 1}", 1 if index in (0, 4, 8) else 0)
-    device.set("resolution", command["dpi_x"])
-    if command["dpi_x"] != command["dpi_y"]:
-        device.set("x-resolution", command["dpi_x"])
-        device.set("y-resolution", command["dpi_y"])
-    left, top, width, height = command["area"]
-    device.set("tl-x", 0)
-    device.set("tl-y", 0)
-    device.set("br-x", left + width)
-    device.set("br-y", top + height)
-    device.set("tl-x", left)
-    device.set("tl-y", top)
-
-    size: dict[str, int] = {}
+    flatbed.prepare(command["area"], command["dpi"], command["color"], command["depth"])
     last = 0.0
 
-    def started(width: int, height: int, channels: int) -> None:
-        size.update(width=width, height=height, channels=channels)
-        send("started", **size)
+    def started(width: int, height: int | None, channels: int, depth: int) -> None:
+        send("started", width=width, height=height, channels=channels, depth=depth)
 
     def progress() -> None:
         nonlocal last
@@ -109,8 +103,8 @@ def _scan(
             last = time.monotonic()
             send("progress")
 
-    device.scan(command["path"], started, progress, should_stop)
-    send("finished", **size)
+    flatbed.device.scan(command["path"], started, progress, should_stop)
+    send("finished")
 
 
 if __name__ == "__main__":

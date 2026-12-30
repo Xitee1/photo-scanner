@@ -1,0 +1,220 @@
+import json
+import os
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from photo_scanner import backends, scanner, scanner_process, usb
+from photo_scanner.capabilities import Capabilities
+from photo_scanner.scanner import Scanner, _with_ids
+from photo_scanner.settings import Quality, ScannerSettings
+from photo_scanner.times import Times
+
+KNOWN = Capabilities(
+    210, 297, [300, 600, 1200], [300, 600], 75, ["gray"], [8], ["scan", "a", "b", "c"], False
+)
+
+
+def device(name: str, model: str = "Scan 1", kind: str = "flatbed scanner") -> dict[str, str]:
+    return {"name": name, "vendor": "Acme", "model": model, "type": kind}
+
+
+def test_ids_do_not_depend_on_the_usb_port():
+    ids = [_with_ids([device(f"genesys:libusb:001:00{n}")], [])[0].id for n in (4, 9)]
+    assert ids == ["genesys-acme-scan-1"] * 2
+
+
+def test_same_model_twice():
+    first = _with_ids([device("genesys:libusb:001:004")], [])
+    both = _with_ids([device("genesys:libusb:001:004"), device("genesys:libusb:001:005")], first)
+    assert [found.id for found in both] == ["genesys-acme-scan-1", "genesys-acme-scan-1-2"]
+    assert [found.label for found in both] == ["Acme Scan 1", "Acme Scan 1 2"]
+
+
+def test_only_devices_with_a_flatbed():
+    kinds = ["sheetfed scanner", "film scanner", "webcam", "multi-function peripheral", "scanner"]
+    devices = [device(f"a:{kind}", kind, kind) for kind in kinds]
+    assert [found.name for found in _with_ids(devices, [])] == [f"a:{kind}" for kind in kinds[3:]]
+
+
+def test_waits_until_the_scanner_answers():
+    assert not _with_ids([device("epkowa:interpreter:001:007", "(unknown model)")], [])
+
+
+def test_falls_back_to_the_closest():
+    saved = ScannerSettings(buttons={"a": "replace"})
+    used = saved.within(KNOWN)
+    assert used.photo == Quality(dpi_x=1200, dpi_y=600, color="gray", depth=8)
+    assert used.buttons == {"scan": "auto", "a": "replace", "b": "note", "c": "none"}
+    assert saved.photo == Quality(dpi_x=2400, dpi_y=1200, depth=16)
+
+
+def test_one_resolution_for_both_directions():
+    known = Capabilities(210, 297, [300, 1200, 2400], [], 75, ["color"], [8, 16], [], False)
+    assert Quality(dpi_x=2400, dpi_y=1200, depth=16).within(known).dpi_x == 1200
+    assert Quality(dpi_x=2400, dpi_y=2400, depth=16).within(known).dpi_y == 2400
+
+
+def test_learns_how_long_a_scan_takes(tmp_path):
+    times = Times(tmp_path / "times.yaml", {300: (10, 0.01)})
+    assert times.scan((300, 300), 25.4) == pytest.approx(13)
+    assert times.scan((600, 600), 25.4) is None
+    times.learn((600, 600), [(5.0, 100), (15.0, 1100)])
+    times.learn((300, 300), [(8.0, 0), (14.0, 300)])
+    again = Times(tmp_path / "times.yaml", {300: (10, 0.01)})
+    assert again.scan((600, 600), 25.4) == pytest.approx(4 + 6)
+    assert again.scan((300, 300), 25.4) == pytest.approx(9 + 4.5)
+
+
+def test_scan_that_arrives_at_once(tmp_path):
+    times = Times(tmp_path / "times.yaml", {})
+    times.learn((300, 300), [(7.0, 900)])
+    assert times.scan((300, 300), 50) == pytest.approx(7)
+
+
+def test_usb_address():
+    assert usb.address("epkowa:interpreter:001:007") == "001:007"
+    assert usb.address("net:host:genesys:libusb:001:007") is None
+    assert usb.address("airscan:e0:Printer") is None
+
+
+def test_driver_only_for_the_scanner_that_needs_it(monkeypatch):
+    installed = []
+    entry = backends.Backend(usb_ids=("04b8:0142",), install=lambda: installed.append(1))
+    monkeypatch.setattr(backends, "BACKENDS", {"epkowa": entry})
+    backends.install_drivers(["04a9:1909"])
+    assert not installed
+    backends.install_drivers(["04a9:1909", "04b8:0142"])
+    assert installed
+
+
+PROCESS = """
+import json, sys
+if "broken" in sys.argv[1]:
+    print(json.dumps({"event": "unavailable", "message": "no flatbed"}))
+else:
+    print(json.dumps({"event": "ready", "capabilities": json.loads(sys.argv[2])}), flush=True)
+    sys.stdin.read()
+"""
+
+
+class Ports:
+    """USB ports with scanners that only say that they are ready."""
+
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        self.closed = False
+
+    def devices(self) -> dict[str, str]:
+        if self.closed:
+            sys.exit()  # ends the thread
+        return {usb.address(name): "1234:5678" for name in self.names}
+
+    def search(self, known: list) -> list:
+        return _with_ids([device(name, name.split(":")[0]) for name in self.names], known)
+
+
+@pytest.fixture
+def ports(tmp_path, monkeypatch):
+    ports = Ports()
+    script = tmp_path / "process.py"
+    script.write_text(PROCESS.replace("sys.argv[2]", repr(json.dumps(vars(KNOWN)))))
+    monkeypatch.setattr(scanner, "_PROCESS", [sys.executable, str(script)])
+    monkeypatch.setattr(scanner, "USB_SECONDS", 0.05)
+    monkeypatch.setattr(scanner, "RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(usb, "devices", ports.devices)
+    monkeypatch.setattr(Scanner, "_search", lambda self, known: ports.search(known))
+    ports.scanner = Scanner(lambda name: None, lambda *args: None, lambda: None)
+    ports.scanner.start()
+    yield ports
+    ports.closed = True
+    if ports.scanner.connected:
+        ports.scanner.restart()
+    time.sleep(0.3)
+
+
+def wait_for(ports: Ports, used: str | None, count: int) -> None:
+    """Wait until a scanner is in use and as many as given are known."""
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        now = ports.scanner
+        name = now.current.name if now.connected else None
+        if name == used and len(now.found) == count:
+            return
+        time.sleep(0.01)
+    raise AssertionError((name, now.found))
+
+
+ends_threads = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+
+
+@ends_threads
+def test_plugging_in_and_unplugging(ports):
+    wait_for(ports, None, 0)
+    ports.names = ["one:libusb:001:004"]
+    wait_for(ports, "one:libusb:001:004", 1)
+    process = ports.scanner._process
+    ports.names = ["one:libusb:001:004", "two:libusb:001:005"]
+    wait_for(ports, "one:libusb:001:004", 2)
+    ports.names = ["one:libusb:001:004"]
+    wait_for(ports, "one:libusb:001:004", 1)
+    assert ports.scanner._process is process  # another device does not interrupt it
+    ports.names = []
+    wait_for(ports, None, 0)
+    ports.names = ["one:libusb:001:006"]
+    wait_for(ports, "one:libusb:001:006", 1)
+
+
+@ends_threads
+def test_uses_the_chosen_scanner(ports):
+    ports.names = ["one:libusb:001:004", "two:libusb:001:005"]
+    wait_for(ports, "one:libusb:001:004", 2)
+    ports.scanner.wanted = "two-acme-two"
+    ports.scanner.restart()
+    wait_for(ports, "two:libusb:001:005", 2)
+    ports.names = ["one:libusb:001:004"]
+    wait_for(ports, "one:libusb:001:004", 1)
+
+
+@ends_threads
+def test_skips_a_scanner_that_cannot_be_used(ports):
+    ports.names = ["broken:libusb:001:004", "two:libusb:001:005"]
+    wait_for(ports, "two:libusb:001:005", 1)
+
+
+def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
+    """The process follows the interval, the app chooses it."""
+    looks = []
+    device = SimpleNamespace(close=lambda: None)
+    flatbed = SimpleNamespace(
+        capabilities=KNOWN, device=device, pressed=lambda: looks.append(1) or set()
+    )
+    read, write = os.pipe()
+    monkeypatch.setattr(scanner_process, "Flatbed", lambda name: flatbed)
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read))
+    serving = threading.Thread(target=scanner_process._serve, args=("any", lambda *a, **k: None))
+    serving.start()
+
+    app = Scanner(lambda name: None, lambda *args: None, lambda: None)
+    app._process = SimpleNamespace(stdin=os.fdopen(write, "w"))
+    app.connected = True
+
+    def count() -> int:
+        time.sleep(0.15)  # until the change has arrived
+        looks.clear()
+        time.sleep(0.5)
+        return len(looks)
+
+    unused = count()
+    app.set_app_is_open(True)
+    used = count()
+    app.set_app_is_open(False)
+    assert 3 <= unused <= 6
+    assert used > 25
+    assert 3 <= count() <= 6
+    app._process.stdin.close()
+    serving.join(5)
+    assert not serving.is_alive()

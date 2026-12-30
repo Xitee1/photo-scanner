@@ -1,13 +1,13 @@
-"""Settings of the app, kept in one YAML file."""
+"""Settings of the app and of every scanner, kept in YAML files."""
 
 import os
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import yaml
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
-from photo_scanner.scanner import RESOLUTIONS
+from photo_scanner.capabilities import Capabilities, closest
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
 PHOTOS_DIR = Path(os.environ.get("PHOTOS_DIR", "/photos"))
@@ -19,7 +19,7 @@ FORBIDDEN = set('/\\:*?"<>|')
 
 
 def _in_order(streaks: tuple[int, int]) -> tuple[int, int]:
-    if not 0 <= streaks[0] < streaks[1] <= 216:
+    if not 0 <= streaks[0] < streaks[1]:
         raise ValueError("not an area on the glass")
     return streaks
 
@@ -28,24 +28,65 @@ def _in_order(streaks: tuple[int, int]) -> tuple[int, int]:
 Streaks = Annotated[tuple[int, int], AfterValidator(_in_order)]
 
 
-class ScanSettings(BaseModel):
-    """What can be set separately for photos and notes."""
+class Finish(BaseModel):
+    """What happens to a scan, separate for photos and notes."""
 
-    dpi_x: int
-    dpi_y: int
-    color: Literal["color", "gray"] = "color"
-    depth: Literal[8, 16]
     cut_border: bool
     turn: bool = True
     remove_streaks: bool = True
     even_light: bool = True
 
-    @field_validator("dpi_x", "dpi_y")
-    @classmethod
-    def _known_resolution(cls, value: int) -> int:
-        if value not in RESOLUTIONS:
-            raise ValueError("unsupported resolution")
-        return value
+
+class Quality(BaseModel):
+    """What the scanner has to do, separate for photos and notes."""
+
+    dpi_x: int = Field(gt=0)
+    dpi_y: int = Field(gt=0)
+    color: Literal["color", "gray"] = "color"
+    depth: Literal[8, 16]
+
+    def within(self, scanner: Capabilities) -> Self:
+        """The closest that the scanner can do."""
+        dpi_x, dpi_y = closest(self.dpi_x, scanner.dpi_x), self.dpi_y
+        if scanner.dpi_y:
+            dpi_y = closest(dpi_y, scanner.dpi_y)
+        else:  # the finer direction alone would not show more detail
+            dpi_x = dpi_y = closest(min(self.dpi_x, dpi_y), scanner.dpi_x)
+        return self.model_copy(
+            update={
+                "dpi_x": dpi_x,
+                "dpi_y": dpi_y,
+                "color": self.color if self.color in scanner.colors else scanner.colors[0],
+                "depth": closest(self.depth, scanner.depths),
+            }
+        )
+
+
+class ScanSettings(Finish, Quality):
+    """Everything that applies to one scan."""
+
+
+class ScannerSettings(BaseModel):
+    """Settings that belong to one scanner."""
+
+    photo: Quality = Quality(dpi_x=2400, dpi_y=1200, depth=16)
+    note: Quality = Quality(dpi_x=300, dpi_y=300, depth=8)
+    buttons: dict[str, ButtonAction] = {}
+    streaks: Streaks | None = None
+
+    def within(self, scanner: Capabilities) -> Self:
+        """The closest that the scanner can do, with an action for each of its buttons."""
+        standard = dict(zip(scanner.buttons, ("auto", "scan", "note"), strict=False))
+        return self.model_copy(
+            update={
+                "photo": self.photo.within(scanner),
+                "note": self.note.within(scanner),
+                "buttons": {
+                    name: self.buttons.get(name, standard.get(name, "none"))
+                    for name in scanner.buttons
+                },
+            }
+        )
 
 
 class Settings(BaseModel):
@@ -55,10 +96,10 @@ class Settings(BaseModel):
     file_format: FileFormat = "tiff-zlib"
     margin: Literal[3, 5, 10] = 3
     scan_button: Literal["auto", "photo"] = "auto"  # in the overview
-    buttons: dict[int, ButtonAction] = {1: "auto", 2: "scan", 3: "note"}
-    photo: ScanSettings = ScanSettings(dpi_x=2400, dpi_y=1200, depth=16, cut_border=True)
-    note: ScanSettings = ScanSettings(dpi_x=300, dpi_y=300, depth=8, cut_border=False)
-    streaks: Streaks | None = None
+    photo: Finish = Finish(cut_border=True)
+    note: Finish = Finish(cut_border=False)
+    scanner: str | None = None  # id of the chosen one, None takes the first
+    sound: bool = True  # when a scan has ended
 
     @field_validator("prefix")
     @classmethod
@@ -91,6 +132,13 @@ def own(path: Path) -> None:
         os.chown(path, int(uid), int(gid or uid))
 
 
+def make_folder(path: Path) -> None:
+    if not path.exists():
+        make_folder(path.parent)
+        path.mkdir(exist_ok=True)
+        own(path)
+
+
 def write_text(path: Path, text: str) -> None:
     temporary = path.with_name(f".{path.name}.part")
     temporary.write_text(text, encoding="utf-8")
@@ -98,13 +146,12 @@ def write_text(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
-def load() -> Settings:
-    path = CONFIG_DIR / "settings.yaml"
+def load[Model: BaseModel](path: Path, model: type[Model]) -> Model:
     if not path.exists():
-        return Settings()
-    return Settings.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        return model()
+    return model.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
 
 
-def save(settings: Settings) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    write_text(CONFIG_DIR / "settings.yaml", yaml.safe_dump(settings.model_dump(), sort_keys=False))
+def save(path: Path, settings: BaseModel) -> None:
+    make_folder(path.parent)
+    write_text(path, yaml.safe_dump(settings.model_dump(), sort_keys=False))

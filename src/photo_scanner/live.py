@@ -5,7 +5,7 @@ import numpy as np
 
 from photo_scanner import images
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.scanner import BED_HEIGHT, BED_WIDTH, FULL_BED, Area
+from photo_scanner.scanner import Area
 
 PX = 50 / MM_PER_INCH  # pixels per mm
 WAITING = 0.28  # strength of photos that are not scanned yet
@@ -13,12 +13,13 @@ WAITING = 0.28  # strength of photos that are not scanned yet
 
 class LiveView:
     def __init__(self) -> None:
-        self.clear()
+        self.clear(Area(0, 0, 1, 1))
 
-    def clear(self) -> None:
+    def clear(self, glass: Area) -> None:
         self.version: int | None = None  # None as long as there is nothing to show
         self.position: float | None = None  # of the carriage in mm, None while it moves back
-        self._image = np.full((round(BED_HEIGHT * PX), round(BED_WIDTH * PX), 3), 255, np.uint8)
+        self._glass = glass
+        self._image = np.full((round(glass.height * PX), round(glass.width * PX), 3), 255, np.uint8)
         self._shown = 0
         self._area: Area | None = None
         self._done = 0
@@ -31,7 +32,7 @@ class LiveView:
         self._area = None
         self.version += 1
 
-    def add(self, area: Area, samples: np.ndarray, total: int) -> None:
+    def add(self, area: Area, samples: np.ndarray, total: int, linear: bool) -> None:
         """Draw the lines of ``area`` that have arrived, ``total`` are expected."""
         rows, columns = self._part(area)
         height, width = rows.stop - rows.start, columns.stop - columns.start
@@ -42,10 +43,10 @@ class LiveView:
             return
         lines = slice(round(first / height * total), round(done / height * total))
         small = images.resize(np.array(samples[lines]), width, done - first)
-        small = images.to_bits(images.encode_samples(small), 8)
+        small = images.to_bits(images.samples_to_srgb(small, linear), 8)
         self._image[rows.start + first : rows.start + done, columns] = small
         self._area, self._done = area, done
-        if area == FULL_BED:
+        if area == self._glass:
             self._shown = max(self._shown, done)
         self.version = (self.version or 0) + 1
 

@@ -24,9 +24,14 @@ _DECODE = _srgb_to_linear(_CODES).astype(np.float32)
 _ENCODE = np.round(_linear_to_srgb(_CODES) * 65535).astype(np.uint16)
 
 
+def _wide(image: np.ndarray) -> np.ndarray:
+    """8 or 16-bit samples to 16 bit."""
+    return image if image.dtype == np.uint16 else image.astype(np.uint16) * 257
+
+
 def decode(image: np.ndarray) -> np.ndarray:
     """sRGB samples (8 or 16 bit) to linear floats from 0 to 1."""
-    return _DECODE[image if image.dtype == np.uint16 else image.astype(np.uint16) * 257]
+    return _DECODE[_wide(image)]
 
 
 def encode(linear: np.ndarray) -> np.ndarray:
@@ -34,9 +39,14 @@ def encode(linear: np.ndarray) -> np.ndarray:
     return _ENCODE[(np.clip(linear, 0, 1) * 65535 + 0.5).astype(np.uint16)]
 
 
-def encode_samples(samples: np.ndarray) -> np.ndarray:
-    """Linear 16-bit samples from the scanner to 16-bit sRGB samples."""
-    return _ENCODE[samples]
+def samples_to_srgb(samples: np.ndarray, linear: bool) -> np.ndarray:
+    """Samples from the scanner to sRGB. Without a linear scale they are sRGB already."""
+    return _ENCODE[_wide(samples)] if linear else samples
+
+
+def samples_to_linear(samples: np.ndarray, linear: bool) -> np.ndarray:
+    """Samples from the scanner to linear floats from 0 to 1."""
+    return to_float(samples) if linear else decode(samples)
 
 
 def to_float(image: np.ndarray) -> np.ndarray:
@@ -124,6 +134,16 @@ def read_dpi(path: Path) -> tuple[float, float] | None:
             if unit == 1:
                 return x * MM_PER_INCH / 1000, y * MM_PER_INCH / 1000
     return None
+
+
+def full_size(image: np.ndarray) -> bytes:
+    """A JPEG with every pixel of the image and hardly any loss."""
+    pixels = to_bits(image, 8)
+    if pixels.shape[2] == 3:
+        pixels = pixels[..., ::-1]
+    options = [cv2.IMWRITE_JPEG_QUALITY, 95]
+    options += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
+    return cv2.imencode(".jpg", pixels, options)[1].tobytes()
 
 
 def preview(image: np.ndarray, dpi: tuple[float, float] | None, size: int) -> bytes:
