@@ -196,6 +196,7 @@ class Scan:
     top: float = 0.0
     streaks: np.ndarray | None = field(default=None, repr=False)
     light: LightField | None = field(default=None, repr=False)
+    matrix: np.ndarray | None = field(default=None, repr=False)  # from the sensor to sRGB, 3 x 3
 
     @property
     def width(self) -> float:
@@ -210,7 +211,7 @@ class Scan:
         return self.image.shape[2]
 
     def linear(self, x0: int, x1: int, y0: int, y1: int) -> np.ndarray:
-        """Corrected linear values of a part of the scan."""
+        """Corrected linear values of a part of the scan, still in the colours of the sensor."""
         part = images.decode(self.image[y0:y1, x0:x1])
         if self.streaks is not None:
             part = part / self.streaks[None, x0:x1]
@@ -221,14 +222,20 @@ class Scan:
             part = part / (light if self.channels == 3 else light.mean(axis=2, keepdims=True))
         return part
 
-    def overview(self, dpi: int) -> np.ndarray:
-        """Small corrected version with square pixels and display values from 0 to 1."""
+    def overview(self, dpi: int, *, true_colors: bool = False) -> np.ndarray:
+        """Small corrected version with square pixels and display values from 0 to 1.
+
+        With ``true_colors`` it can be compared with a master.
+        """
         size = round(self.width / MM_PER_INCH * dpi), round(self.height / MM_PER_INCH * dpi)
         small = Scan(images.resize(self.image, *size), (dpi, dpi), self.left, self.top)
         small.light = self.light
         if self.streaks is not None:
             small.streaks = images.resize(self.streaks[None], size[0], 1)[0]
-        return images.to_float(images.encode(small.linear(0, size[0], 0, size[1])))
+        linear = small.linear(0, size[0], 0, size[1])
+        if true_colors:
+            linear = images.apply_matrix(linear, self.matrix)
+        return images.to_float(images.encode(linear))
 
     def measure_streaks(self) -> None:
         """Measure streaks on the lid above and below the photo.
@@ -517,8 +524,8 @@ def _features(image: np.ndarray) -> tuple:
 
 def align(first: Scan, other: Scan) -> Alignment:
     """Find out how ``other`` lies compared to ``first``, whatever its rotation."""
-    points_a, features_a = _features(first.overview(ANALYSIS_DPI))
-    points_b, features_b = _features(other.overview(ANALYSIS_DPI))
+    points_a, features_a = _features(first.overview(ANALYSIS_DPI, true_colors=True))
+    points_b, features_b = _features(other.overview(ANALYSIS_DPI, true_colors=True))
     if features_a is None or features_b is None:
         raise NoMatchError("no features")
     pairs = cv2.BFMatcher().knnMatch(features_a, features_b, k=2)
@@ -536,7 +543,7 @@ def align(first: Scan, other: Scan) -> Alignment:
         raise NoMatchError("different photo")
 
     # The carriage does not move perfectly evenly, so follow the remaining shift.
-    a, b = (scan.overview(ALIGN_DPI).mean(axis=2) for scan in (first, other))
+    a, b = (scan.overview(ALIGN_DPI, true_colors=True).mean(axis=2) for scan in (first, other))
     px = ALIGN_DPI / MM_PER_INCH
     to_other = np.vstack([matrix, [0, 0, 1]])
     pixels = np.diag([px, px, 1]) @ to_other @ np.diag([1 / px, 1 / px, 1])
@@ -561,7 +568,10 @@ def similarity(first: Scan, other: Scan, alignment: Alignment) -> float:
     has moved, so the picture is compared in small blocks.
     """
     px = COMPARE_DPI / MM_PER_INCH
-    a, b = (scan.overview(COMPARE_DPI).mean(axis=2).astype(np.float32) for scan in (first, other))
+    a, b = (
+        scan.overview(COMPARE_DPI, true_colors=True).mean(axis=2).astype(np.float32)
+        for scan in (first, other)
+    )
     y, x = (np.mgrid[: a.shape[0], : a.shape[1]].astype(np.float32) + 0.5) / px
     u, v = (position * px - 0.5 for position in alignment(x, y))
     b = cv2.remap(b, u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR, borderValue=-1)
@@ -609,7 +619,12 @@ def normalised(geometry: Geometry, scan: Scan) -> tuple[Geometry, int]:
 
 
 def _resample(
-    scan: Scan, frame: Scan, geometry: Geometry, dpi: int, alignment: Alignment | None
+    scan: Scan,
+    frame: Scan,
+    geometry: Geometry,
+    dpi: int,
+    alignment: Alignment | None,
+    matrix: np.ndarray | None,
 ) -> np.ndarray:
     """One scan on the grid of the master, as square roots of linear values in 16 bit."""
     left, top, width, height = geometry.crop
@@ -645,17 +660,21 @@ def _resample(
                 cv2.INTER_LANCZOS4,
                 borderMode=cv2.BORDER_REPLICATE,
             )
-            tile = images.resize(tile, x1 - x0, y1 - y0)
+            tile = images.apply_matrix(images.resize(tile, x1 - x0, y1 - y0), matrix)
             result[y0:y1, x0:x1] = np.sqrt(np.clip(tile, 0, 1)) * 65535 + 0.5
     return result
 
 
-def _combine(layers: list[np.ndarray], dpi: int) -> np.ndarray:
+def _combine(layers: list[np.ndarray], dpi: int, matrix: np.ndarray | None) -> np.ndarray:
     """Average the layers and leave out scratches and dust that only some of them show."""
-    if len(layers) == 1:
-        return images.encode((layers[0].astype(np.float32) / 65535) ** 2)
-    scale = dpi / 1200
     height = layers[0].shape[0]
+    if len(layers) == 1:
+        result = np.empty_like(layers[0])
+        for y0 in range(0, height, TILE):
+            linear = (layers[0][y0 : y0 + TILE].astype(np.float32) / 65535) ** 2
+            result[y0 : y0 + TILE] = images.encode(images.apply_matrix(linear, matrix))
+        return result
+    scale = dpi / 1200
     nearby = 0.4 * dpi / MM_PER_INCH  # larger than dust, smaller than most of the picture
     overlap = round(8 * nearby)
     result = np.empty_like(layers[0])
@@ -684,7 +703,8 @@ def _combine(layers: list[np.ndarray], dpi: int) -> np.ndarray:
         mixed = (
             sum(w[..., None] * p for w, p in zip(weights, parts, strict=True)) / total[..., None]
         )
-        result[y0:y1] = images.encode(np.clip(mixed[y0 - top : y1 - top], 0, 1) ** 2)
+        linear = np.clip(mixed[y0 - top : y1 - top], 0, 1) ** 2
+        result[y0:y1] = images.encode(images.apply_matrix(linear, matrix))
     return result
 
 
@@ -698,10 +718,15 @@ def build_master(
     """Combine scans of one photo, returns 16-bit sRGB samples and the resolution."""
     dpi = master_dpi(scans)
     channels = min(scan.channels for scan in scans)
+    # The colours come last, so that nothing is cut off before. Only if the scans need different
+    # matrices, for example because one of them is grey, each has to get its own before.
+    matrix = scans[0].matrix
+    is_shared = all(np.array_equal(scan.matrix, matrix) for scan in scans)
     layers = []
     for scan, alignment in zip(scans, alignments, strict=True):
-        layer = _resample(scan, scans[0], geometry, dpi, alignment)
+        own = None if is_shared else scan.matrix
+        layer = _resample(scan, scans[0], geometry, dpi, alignment, own)
         if layer.shape[2] > channels:
             layer = layer.mean(axis=2, keepdims=True).astype(np.uint16)
         layers.append(layer)
-    return _combine(layers, dpi), dpi
+    return _combine(layers, dpi, matrix if is_shared else None), dpi

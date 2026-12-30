@@ -8,15 +8,26 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
+from urllib.parse import quote
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from watchfiles import awatch
 
 from photo_scanner import images
+from photo_scanner.export import zip_file
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
 from photo_scanner.settings import ScannerSettings, Settings, Streaks
@@ -40,6 +51,7 @@ class PhotoBody(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=120)
     note: str | None = None
     taken: str | None = None
+    tags: list[str] | None = None
 
 
 class NamesBody(BaseModel):
@@ -49,6 +61,7 @@ class NamesBody(BaseModel):
 class DescribeBody(NamesBody):
     taken: str = ""
     note: str = ""
+    tags: list[str] = []
 
 
 class TurnBody(BaseModel):
@@ -116,6 +129,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     watcher = asyncio.create_task(_watch_folder())
     yield
     watcher.cancel()
+    # When this process is gone, the container kills all others at once.
+    await asyncio.to_thread(service.close)
 
 
 app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)
@@ -195,7 +210,32 @@ def _put_setup(body: SetupBody) -> None:
 
 @app.patch("/api/photos/{name}")
 def _patch_photo(name: str, body: PhotoBody) -> dict:
-    return {"name": service.update_photo(name, body.name, body.note, body.taken)}
+    new_name = service.update_photo(name, body.name, body.note, body.taken, body.tags)
+    return {"name": new_name}
+
+
+@app.get("/api/date")
+def _get_date(text: str) -> dict:
+    """What a typed date means."""
+    return {"date": service.parse_date(text)}
+
+
+@app.get("/api/download")
+def _get_download(name: Annotated[list[str], Query()]) -> Response:
+    """One photo as a JPG file, several in a ZIP file."""
+    files = service.jpgs(name)
+    if len(name) == 1:
+        file = next(files, None)
+        if not file:
+            raise HTTPException(404)
+        return Response(file[1], media_type="image/jpeg", headers=_attachment(file[0]))
+    title = service.library.folder.name
+    content = zip_file(files)
+    return StreamingResponse(content, 200, _attachment(f"{title}.zip"), "application/zip")
+
+
+def _attachment(name: str) -> dict[str, str]:
+    return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
 
 
 @app.post("/api/photos/{name}/turn", status_code=202)
@@ -205,7 +245,7 @@ def _post_turn(name: str, body: TurnBody) -> None:
 
 @app.post("/api/photos/describe", status_code=204)
 def _post_describe(body: DescribeBody) -> None:
-    service.describe(body.names, body.taken, body.note)
+    service.describe(body.names, body.taken, body.note, body.tags)
 
 
 @app.post("/api/photos/delete", status_code=204)
@@ -278,4 +318,5 @@ app.mount("/", StaticFiles(directory=WEB, html=True))
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
-    uvicorn.run(app, host="0.0.0.0", port=8330, log_level="warning")
+    # Downloads and windows that are still open get one second when the app ends.
+    uvicorn.run(app, host="0.0.0.0", port=8330, log_level="warning", timeout_graceful_shutdown=1)

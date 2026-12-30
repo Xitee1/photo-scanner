@@ -39,6 +39,11 @@ def encode(linear: np.ndarray) -> np.ndarray:
     return _ENCODE[(np.clip(linear, 0, 1) * 65535 + 0.5).astype(np.uint16)]
 
 
+def apply_matrix(linear: np.ndarray, matrix: np.ndarray | None) -> np.ndarray:
+    """Colours of a sensor to those of sRGB. Values below 0 and above 1 are kept."""
+    return linear if matrix is None else linear @ matrix.T
+
+
 def samples_to_srgb(samples: np.ndarray, linear: bool) -> np.ndarray:
     """Samples from the scanner to sRGB. Without a linear scale they are sRGB already."""
     return _ENCODE[_wide(samples)] if linear else samples
@@ -146,7 +151,9 @@ def full_size(image: np.ndarray) -> bytes:
     return cv2.imencode(".jpg", pixels, options)[1].tobytes()
 
 
-def preview(image: np.ndarray, dpi: tuple[float, float] | None, size: int) -> bytes:
+def preview(
+    image: np.ndarray, dpi: tuple[float, float] | None, size: int, quality: int = 88
+) -> bytes:
     """A JPEG with square pixels that fits into ``size``."""
     dpi = dpi or (1.0, 1.0)
     width, height = image.shape[1] / dpi[0], image.shape[0] / dpi[1]
@@ -154,4 +161,4 @@ def preview(image: np.ndarray, dpi: tuple[float, float] | None, size: int) -> by
     small = to_bits(resize(image, round(width * scale), round(height * scale)), 8)
     if small.shape[2] == 3:
         small = small[..., ::-1]
-    return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
+    return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()

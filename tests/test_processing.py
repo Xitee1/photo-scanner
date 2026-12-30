@@ -146,3 +146,74 @@ def test_light_field_evens_out_the_glass():
     scan = processing.Scan(image, (100, 100), light=light)
     corrected = scan.linear(50, 800, 50, 1100)
     assert corrected.max() / corrected.min() < 1.02
+
+
+MATRIX = np.float32(
+    [[1.2663, -0.2157, -0.0506], [-0.1412, 1.2428, -0.1016], [-0.0028, -0.3303, 1.3331]]
+)
+WHOLE = processing.Geometry(0, (0, 0, 20, 20))
+
+
+def patch(*color: float, matrix: np.ndarray | None = MATRIX) -> Scan:
+    """A scan of 2 x 2 cm with one linear colour."""
+    side = round(20 / 25.4 * DPI)
+    linear = np.broadcast_to(np.float32(color), (side, side, len(color)))
+    return Scan(images.encode(linear), (DPI, DPI), matrix=matrix)
+
+
+def colour(scans: list[Scan]) -> np.ndarray:
+    """The linear colour in the middle of the master."""
+    alignment = processing.Alignment(np.float32([[1, 0, 0], [0, 1, 0]]), np.zeros((9, 9, 2), "f4"))
+    alignments = [None, *[alignment] * (len(scans) - 1)]
+    master, _ = processing.build_master(scans, alignments, WHOLE)
+    return images.decode(master[50:-50, 50:-50]).mean(axis=(0, 1))
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_matrix_keeps_greys(count):
+    for value in (0.02, 0.2, 0.9):
+        plain = colour([patch(*[value] * 3, matrix=None)] * count)
+        assert colour([patch(*[value] * 3)] * count) == pytest.approx(plain, abs=2e-4)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_matrix_changes_colours(count):
+    sensor = np.float32([0.5, 0.3, 0.2])
+    expected = [0.55833, 0.28192, 0.16613]
+    assert colour([patch(*sensor)] * count) == pytest.approx(expected, abs=5e-4)
+    # Values beyond the range are cut off at the end, the others stay right.
+    assert colour([patch(0.9, 0.05, 0.05)] * count) == pytest.approx([1, 0, 0.04762], abs=5e-4)
+
+
+def test_matrix_comes_after_streaks_and_light():
+    seen = np.float32([0.5, 0.3, 0.2])
+    streak, light = np.float32([0.85, 1.0, 1.2]), np.float32([0.9, 1.0, 1.1])
+    scan = patch(*seen)
+    scan.streaks = np.tile(streak, (scan.image.shape[1], 1))
+    scan.light = processing.LightField(np.tile(light, (12, 12, 1)), 2.0)
+    expected = MATRIX @ (seen / streak / light)
+    wrong = (MATRIX @ seen) / streak / light
+    assert np.abs(expected - wrong).max() > 0.01
+    assert colour([scan]) == pytest.approx(expected, abs=5e-4)
+
+
+def test_combines_scans_with_and_without_a_matrix():
+    grey = patch(0.3, matrix=None)
+    sensor = np.float32([0.5, 0.3, 0.2])
+    master, _ = processing.build_master([grey], [None], WHOLE)
+    assert master.shape[2] == 1
+    assert colour([patch(*sensor), grey]).shape == (1,)
+    expected = np.sqrt(np.clip(np.stack([MATRIX @ sensor, sensor]), 0, 1))
+    mixed = colour([patch(*sensor), patch(*sensor, matrix=None)])
+    offset = expected[1].mean() - expected[0].mean()  # the second one gets the first brightness
+    assert mixed == pytest.approx(((expected[0] + expected[1] - offset) / 2) ** 2, abs=2e-3)
+
+
+def test_same_coloured_photo_is_recognised(photo):
+    """The master has the true colours, the next scan those of the sensor."""
+    tinted = np.clip(photo * np.float32([1.0, 0.75, 0.5]), 0, 1)
+    scans = [place(tinted, angle, seed=seed) for angle, seed in ((1, 0), (92, 1))]
+    for scan in scans:
+        scan.matrix = MATRIX
+    first = finished(scans[0])
+    assert processing.similarity(first, scans[1], processing.align(first, scans[1])) > 0.97

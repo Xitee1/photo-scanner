@@ -15,6 +15,8 @@ class Capabilities:
     depths: list[int]  # 8 and 16
     buttons: list[str]
     linear: bool  # the samples have no tone curve
+    # From the colours of the sensor to sRGB, three rows for linear values, None if not known
+    matrix: list[float] | None = None
 
 
 def closest(wanted: float, values: Sequence[int]) -> int:

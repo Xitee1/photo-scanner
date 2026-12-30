@@ -90,7 +90,10 @@ Then open <http://localhost:8330>.
 
 If a V330 or V33 is connected, the app downloads its plugin and firmware from Epson, because Epson
 does not allow others to distribute them. By using the app with these scanners you accept Epson's
-licence, which is then in `config/epson/COPYING.EPSON.en.txt`.
+licence, which is then in `config/epson/COPYING.EPSON.en.txt`. To archive them for yourself, keep
+the folder `config/epson` or download
+[the package from Epson](https://download2.ebz.epson.net/iscan/plugin/perfection-v330/rpm/x64/iscan-perfection-v330-bundle-2.30.4.x64.rpm.tar.gz).
+A copied folder works without a download.
 
 The app does not search the network. For a network scanner that supports eSCL (AirScan), add its
 address to `environment`:
@@ -138,7 +141,8 @@ Immich. Entries that other programs add to it are kept.
   carriage gets ready.
 - **Orientation** comes from a neural network and is not always right. The app marks photos it is
   not sure about.
-- **Colours** are not calibrated. The app was made for black-and-white prints.
+- **Colours**: the app uses the colour correction that the scanner's driver provides. It is not
+  calibrated with a colour target.
 
 ## Development
 

@@ -23,6 +23,9 @@ const view = {
   selection: new Set(),
   kind: 'photo',
   dialog: null,
+  picker: null, // the open calendar for the date
+  search: '',
+  missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
 };
 let scannerSeen = 0;
 let loaded = false; // the photos have arrived
@@ -107,7 +110,10 @@ function receive({ type, ...data }) {
     showLive();
   } else if (type === 'photos') {
     const before = currentPhoto();
+    const known = new Set(server.photos.map(({ name }) => name));
     Object.assign(server, data);
+    if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
+      clearSearch();
     if (before) showNewFile(before);
     if (!loaded) followAddress();
     loaded = true;
@@ -160,10 +166,27 @@ const progressBar = '<div class="progress"><i></i></div>';
 const scanProgress = `<div class="caption" data-status></div>
   <div class="progress" data-progress><i></i></div>`;
 
+/** While the mouse button is down nothing is replaced, or the click would get lost. */
+const press = { until: 0, postponed: false };
+addEventListener('pointerdown', () => (press.until = performance.now() + 600), true);
+addEventListener('pointerup', () =>
+  setTimeout(() => {
+    press.until = 0;
+    if (press.postponed) render();
+  }),
+);
+
 /** Replace the content only if it changed, so images do not flicker. */
 function update(element, html) {
   if (element.source === html) return false;
+  if (performance.now() < press.until) {
+    if (!press.postponed) setTimeout(render, 650);
+    press.postponed = true;
+    return false;
+  }
+  press.postponed = false;
   element.source = html;
+  const focused = rememberFocus(element);
   const scrolled = [...element.querySelectorAll('[data-scroll]')].map((e) => [
     e.dataset.scroll,
     e.scrollTop,
@@ -174,7 +197,28 @@ function update(element, html) {
     const area = $(`[data-scroll="${name}"]`, element);
     if (area) Object.assign(area, { scrollTop: top, scrollLeft: left });
   }
+  focused?.();
   return true;
+}
+
+/** Returns what brings the focus back after the content was replaced. */
+function rememberFocus(element) {
+  const active = document.activeElement;
+  if (!element.contains(active)) return null;
+  const { name, value, selectionStart, selectionEnd, dataset } = active;
+  if (active.matches('input,textarea'))
+    return () => {
+      const input = $(`[name="${name}"]`, element);
+      if (!input) return;
+      input.value = value;
+      input.focus();
+      input.setSelectionRange(selectionStart, selectionEnd);
+    };
+  if (!active.matches(':focus-visible')) return null; // the mouse was used
+  return () =>
+    [...element.querySelectorAll(`[data-action="${dataset.action}"]`)]
+      .find((other) => other.dataset.value === dataset.value)
+      ?.focus();
 }
 
 // --- App bar ----------------------------------------------------------------
@@ -191,6 +235,7 @@ function renderTop() {
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
+    ${iconButton('download-selection', 'download', t('download'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t('merge')) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
@@ -198,12 +243,27 @@ function renderTop() {
     `<h1>${t('title')}</h1>
     <div class="folder" title="${t('folder_tooltip')}">${icon('folder')}
       <span>${escape(path)}</span></div>
-    <span class="spacer"></span>${view.photo ? '' : zoom}
+    <span class="spacer"></span>${view.photo ? '' : searchBar() + zoom}
     ${iconButton('theme', 'theme', t('theme'))}
     ${iconButton('settings', 'settings', t('settings'))}
     ${view.selection.size && !view.photo ? selection : ''}`,
   );
+  const field = $('#search');
+  if (field && field !== document.activeElement) field.value = view.search;
 }
+
+const searchBar = () =>
+  `<label class="search">${icon('search')}
+    <input id="search" name="search" placeholder="${t('search')}" aria-label="${t('search')}"
+      autocomplete="off" />
+    ${iconButton('clear-search', 'close', t('clear_search'))}</label>
+  ${['taken', 'tags']
+    .map(
+      (what) => `<button class="chip filter" data-action="toggle-missing" data-value="${what}"
+        aria-pressed="${view.missing.has(what)}">${view.missing.has(what) ? icon('check') : ''}
+        ${t(`without_${what}`)}</button>`,
+    )
+    .join('')}`;
 
 const zoomLevel = () => localStorage.getItem('zoom') ?? 160;
 
@@ -390,8 +450,38 @@ const pendingItem = () =>
 
 const overview = () =>
   `<div class="grid ${view.selection.size ? 'selecting' : ''}" data-scroll="grid">
-    ${[...server.photos.map(gridItem), ...Array(server.pending).fill(pendingItem())].join('') ||
-    `<div class="empty">${t('empty')}</div>`}</div>`;
+    ${[
+      ...server.photos.filter(isFound).map(gridItem),
+      ...Array(server.pending).fill(pendingItem()),
+    ].join('') || `<div class="empty">${t(server.photos.length ? 'not_found' : 'empty')}</div>`}</div>`;
+
+// --- Search -----------------------------------------------------------------
+
+/** A photo is found if it has all words of the search and lacks what is missing. */
+function isFound(photo) {
+  if ([...view.missing].some((what) => photo[what].length)) return false;
+  const { name, note, tags, taken } = photo;
+  const text = [name, note, ...tags, dateText(taken), dateDigits(taken)].join('\n').toLowerCase();
+  const [first, last = first] = taken.split('/').map((day) => day.slice(0, 4));
+  return view.search
+    .toLowerCase()
+    .split(/\s+/)
+    .every(
+      (word) =>
+        text.includes(word) || (/^\d{4}$/.test(word) && taken && first <= word && word <= last),
+    );
+}
+
+function clearSearch() {
+  view.search = '';
+  view.missing.clear();
+  if ($('#search')) $('#search').value = '';
+}
+
+/** Photos that are not shown any more must not be changed or deleted with the others. */
+function searchChanged() {
+  for (const photo of server.photos) if (!isFound(photo)) view.selection.delete(photo.name);
+}
 
 // --- One photo --------------------------------------------------------------
 
@@ -448,6 +538,7 @@ function viewer(photo) {
   return `<div class="viewer">
     <div class="toolbar">${iconButton('home', 'back', t('back'))}
       <b>${title}</b><span class="spacer"></span>${view.slot ? '' : tools}
+      ${view.slot ? '' : iconButton('download', 'download', t('download'))}
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
     <div class="stage">
@@ -503,7 +594,8 @@ function details(photo) {
     <header>${t('details')}<span class="spacer"></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${input('name', t('name'), photo.name)}
-    ${input('taken', t('taken'), photo.taken)}
+    ${dateField('details', dateText(photo.taken))}
+    ${tagField(photo.tags)}
     <label class="field"><span>${t('note_text')}</span>
       <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>
     <div class="heading">${title}</div><dl>${rows.join('')}</dl>
@@ -733,10 +825,358 @@ $('#main').addEventListener('pointermove', (event) => {
 for (const type of ['pointerup', 'pointercancel'])
   $('#main').addEventListener(type, ({ pointerId }) => pointers.delete(pointerId));
 
+// --- Dates ------------------------------------------------------------------
+
+// A date is "1965", "1965-07" or "1965-07-14", a period has two of them: "1960/1965".
+
+const locale = language === 'de' ? 'de-DE' : 'en-GB';
+const monthName = (month, style = 'long') =>
+  new Date(2000, month - 1, 1).toLocaleDateString(locale, { month: style });
+
+/** A date the way people write it. The server understands it as well. */
+function dateText(date) {
+  const texts = date
+    .split('/')
+    .filter(Boolean)
+    .map((day) => {
+      const [year, month, number] = day.split('-').map(Number);
+      if (!month) return String(year);
+      const start = number ? (language === 'de' ? `${number}. ` : `${number} `) : '';
+      return `${start}${monthName(month)} ${year}`;
+    });
+  return texts.join(texts.every((text) => text.length === 4) ? '–' : ' – ');
+}
+const dateDigits = (date) =>
+  date.replace(/(\d{4})-(\d\d)(?:-(\d\d))?/g, (_, year, month, day) =>
+    [day, month, year].filter(Boolean).join('.'),
+  );
+
+const FIRST_YEAR = 1800;
+const LAST_YEAR = 2099;
+const PRECISIONS = ['day', 'month', 'year'];
+/** What the calendar shows, from coarse to fine, and how many of them are in a row. */
+const LEVELS = { decades: 4, years: 5, months: 3, days: 7 };
+const FINEST = { day: 'days', month: 'months', year: 'years' };
+const YEARS = 20; // on one page
+const lastPicked = { mode: 'year', year: 1960 }; // the next photo is probably similar
+
+const pad = (value) => String(value).padStart(2, '0');
+const precisionOf = (date) => ['year', 'month', 'day'][date.split('-').length - 1];
+const lastDay = (date) => date + '-12-31'.slice(3 * (date.split('-').length - 1));
+
+const dateField = (place, value) => `<div class="field date">
+    <label><span>${t('taken')}</span>
+      <input name="taken" value="${escape(value)}" placeholder=" " autocomplete="off" /></label>
+    ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}"`)}
+    ${iconButton('picker', 'calendar', t('choose_date'), `data-value="${place}"
+      aria-expanded="${view.picker?.place === place}"`)}
+    ${view.picker?.place === place ? picker() : ''}</div>`;
+
+const pickerPrecision = ({ mode, side, precision }) => (mode === 'period' ? precision[side] : mode);
+
+/** Show the page of the calendar that belongs to a date, or one to start with. */
+function turnTo(date) {
+  const { picker: open } = view;
+  const [year, month] = date.split('-').map(Number);
+  open.year = year || open.year;
+  open.month = month || open.month || 1;
+  open.level = date ? FINEST[pickerPrecision(open)] : 'years';
+  open.focus = null;
+}
+
+function openPicker(place, date) {
+  const [start = '', end = ''] = date.split('/');
+  const mode = end ? 'period' : start ? precisionOf(start) : lastPicked.mode;
+  const precision = { start: precisionOf(start || '1'), end: precisionOf(end || start || '1') };
+  view.picker = { place, mode, side: 'start', precision, start, end, year: lastPicked.year };
+  turnTo(start);
+}
+
+/** The cells of the page: value, text and what the screen reader says. */
+function pickerCells({ level, year, month }) {
+  const range = (length, cell) => Array.from({ length }, (_, n) => cell(n));
+  if (level === 'decades') {
+    const first = year - ((year - FIRST_YEAR) % 120);
+    return range(12, (n) => [String(first + 10 * n), t('decade', { year: first + 10 * n })]);
+  }
+  if (level === 'years') return range(YEARS, (n) => [year - (year % YEARS) + n].map(String));
+  if (level === 'months')
+    return range(12, (n) => [`${year}-${pad(n + 1)}`, monthName(n + 1, 'short'), monthName(n + 1)]);
+  return range(new Date(year, month, 0).getDate(), (n) => {
+    const day = `${year}-${pad(month)}-${pad(n + 1)}`;
+    return [day, String(n + 1), dateText(day)];
+  });
+}
+
+/** An end before the start cannot be chosen. */
+const isPossible = (value, level) => {
+  const { mode, side, start } = view.picker;
+  if (value.slice(0, 4) > LAST_YEAR || value.slice(0, 4) < FIRST_YEAR) return false;
+  const last = level === 'decades' ? `${Number(value) + 9}-12-31` : lastDay(value);
+  return mode !== 'period' || side === 'start' || !start || last >= start;
+};
+
+function picker() {
+  const { mode, side, level, year, month, focus, precision, ...dates } = view.picker;
+  const segments = (action, names, chosen, label = (name) => t(`precision_${name}`)) =>
+    `<div class="segments" role="radiogroup" style="--n:${names.length}">${names
+      .map(
+        (name) => `<button role="radio" data-action="${action}" data-value="${name}"
+          aria-checked="${name === chosen}">${label(name)}</button>`,
+      )
+      .join('')}</div>`;
+  const sides = ['start', 'end']
+    .map(
+      (name) => `<button role="tab" class="side" data-action="picker-side" data-value="${name}"
+        aria-selected="${name === side}"><span>${t(`period_${name}`)}</span>
+        ${dateText(dates[name]) || '–'}</button>`,
+    )
+    .join('');
+  const value = dates[mode === 'period' ? side : 'start'];
+  const cells = pickerCells(view.picker);
+  const possible = cells.filter(([cell]) => isPossible(cell, level));
+  const isChosen = (cell) =>
+    level === 'decades' ? value.slice(0, 3) === cell.slice(0, 3) : value.startsWith(cell);
+  // One cell can be reached with the tab key, the arrow keys lead to the others.
+  const [reachable] =
+    possible.find(([cell]) => cell === focus) ??
+    possible.find(([cell]) => value && isChosen(cell)) ??
+    possible[0] ??
+    [];
+  const title = {
+    decades: () => `${cells[0][0]}–${Number(cells.at(-1)[0]) + 9}`,
+    years: () => `${cells[0][0]}–${cells.at(-1)[0]}`,
+    months: () => year,
+    days: () => `${monthName(month)} ${year}`,
+  }[level]();
+  const weekdays = Array.from({ length: 7 }, (_, n) =>
+    new Date(2001, 0, n + 1).toLocaleDateString(locale, { weekday: 'short' }).slice(0, 2),
+  );
+  const blank = level === 'days' ? (new Date(year, month - 1, 1).getDay() + 6) % 7 : 0;
+  return `<div class="picker" role="group" aria-label="${t('choose_date')}">
+    ${segments('picker-mode', [...PRECISIONS, 'period'], mode)}
+    ${
+      mode === 'period'
+        ? `<div class="sides" role="tablist">${sides}</div>
+          ${segments('picker-precision', PRECISIONS, precision[side])}`
+        : ''
+    }
+    <div class="page">
+      ${iconButton('picker-page', 'previous', t('page_back'), 'data-value="-1"')}
+      <button class="button text" data-action="picker-up" ${level === 'decades' ? 'disabled' : ''}>
+        ${title}${level === 'decades' ? '' : icon('dropDown')}</button>
+      ${iconButton('picker-page', 'next', t('page_next'), 'data-value="1"')}</div>
+    <div class="cells ${level}" style="--columns:${LEVELS[level]}">
+      ${level === 'days' ? weekdays.map((name) => `<span>${name}</span>`).join('') : ''}
+      ${'<i></i>'.repeat(blank)}
+      ${cells
+        .map(
+          ([cell, text = cell, spoken = text]) => `<button class="cell" data-action="picker-choose"
+            data-value="${cell}" aria-label="${spoken}" aria-pressed="${Boolean(value) && isChosen(cell)}"
+            tabindex="${cell === reachable ? 0 : -1}" ${isPossible(cell, level) ? '' : 'disabled'}
+            >${text}</button>`,
+        )
+        .join('')}</div></div>`;
+}
+
+/** The date that is a number of cells further. */
+function movedDate(level, value, count) {
+  const [year, month = 1, day = 1] = value.split('-').map(Number);
+  if (level === 'decades') return String(year + 10 * count);
+  if (level === 'years') return String(year + count);
+  const moved = level === 'months' ? new Date(year, month - 1 + count, 1) : new Date(year, month - 1, day + count);
+  const text = `${moved.getFullYear()}-${pad(moved.getMonth() + 1)}`;
+  return level === 'months' ? text : `${text}-${pad(moved.getDate())}`;
+}
+
+function turnPage(direction) {
+  const { picker: open } = view;
+  const [year, month] = {
+    decades: [open.year + 120 * direction, open.month],
+    years: [open.year + YEARS * direction, open.month],
+    months: [open.year + direction, open.month],
+    days: movedDate('months', `${open.year}-${open.month}`, direction).split('-').map(Number),
+  }[open.level];
+  if (year >= FIRST_YEAR && year <= LAST_YEAR) Object.assign(open, { year, month, focus: null });
+}
+
+function chooseCell(value) {
+  const { picker: open } = view;
+  const levels = Object.keys(LEVELS);
+  [open.year, open.month = 1] = value.split('-').map(Number);
+  open.focus = null;
+  if (open.level !== FINEST[pickerPrecision(open)]) {
+    open.level = levels[levels.indexOf(open.level) + 1];
+    return;
+  }
+  Object.assign(lastPicked, { mode: open.mode, year: open.year });
+  if (open.mode !== 'period') {
+    open.grab = false;
+    return setDate(open.place, value, true);
+  }
+  open[open.side] = value;
+  if (open.side === 'start' && open.end && lastDay(open.end) < value) open.end = '';
+  const { place, start, end, side } = open;
+  const isDone = Boolean(start && end);
+  if (side === 'start' || !start) {
+    open.side = side === 'start' ? 'end' : 'start';
+    turnTo(open[open.side]);
+    if (!open[open.side]) open.level = 'years';
+  }
+  if (isDone) return setDate(place, `${start}/${end}`, side === 'end');
+}
+
+async function setDate(place, date, close) {
+  if (close) closePicker();
+  if (place === 'dialog') {
+    view.dialog.taken = dateText(date);
+    return;
+  }
+  const photo = currentPhoto();
+  await api('PATCH', photoPath(photo.name), { taken: date });
+}
+
+function closePicker() {
+  const { place } = view.picker;
+  view.picker = null;
+  // The keyboard goes on where the picker was opened.
+  if (document.activeElement.matches(':focus-visible') && document.activeElement.closest('.picker'))
+    view.returnFocus = `[data-action=picker][data-value=${place}]`;
+}
+
+/** Move the keyboard into the picker, or back to its button. */
+function focusPicker() {
+  if (view.returnFocus) $(view.returnFocus)?.focus();
+  view.returnFocus = null;
+  if (!view.picker?.grab) return;
+  view.picker.grab = false;
+  $('.picker .cell[tabindex="0"]')?.focus();
+}
+
+function pickerKey(event) {
+  const { picker: open } = view;
+  const { key, target } = event;
+  if (key === 'Escape') {
+    event.preventDefault();
+    closePicker();
+    return render();
+  }
+  if (!target.matches('.cell')) return;
+  const row = LEVELS[open.level];
+  const page = { decades: 12, years: YEARS, months: 12, days: 28 }[open.level];
+  const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row };
+  Object.assign(steps, { PageUp: -page, PageDown: page });
+  if (!steps[key]) return;
+  event.preventDefault();
+  const moved = movedDate(open.level, target.dataset.value, steps[key]);
+  if (!isPossible(moved, open.level)) return;
+  [open.year, open.month = 1] = moved.split('-').map(Number);
+  open.focus = moved;
+  open.grab = true;
+  render();
+}
+
+// --- Tags -------------------------------------------------------------------
+
+const tagField = (tags) => `<div class="field tags"><span id="tags-label">${t('tags')}</span>
+  <div class="chips">${tags
+    .map(
+      (tag) => `<span class="chip">${escape(tag)}<button data-action="remove-tag"
+        data-value="${escape(tag)}" title="${escape(t('remove_tag', { tag }))}"
+        aria-label="${escape(t('remove_tag', { tag }))}">${icon('close')}</button></span>`,
+    )
+    .join('')}<input name="tag" aria-labelledby="tags-label" autocomplete="off" /></div>
+  <div class="suggestions" role="listbox" hidden></div></div>`;
+
+const chosenTags = () => (view.dialog ?? currentPhoto()).tags;
+const sameTag = (a) => (b) => a.toLowerCase() === b.toLowerCase();
+
+let savingTags = Promise.resolve();
+function setTags(tags) {
+  if (view.dialog) {
+    view.dialog.tags = tags;
+    return render();
+  }
+  const photo = currentPhoto();
+  const before = photo.tags;
+  photo.tags = tags; // shown at once, saved one after the other
+  render();
+  savingTags = savingTags.then(async () => {
+    const saved = await api('PATCH', photoPath(photo.name), { tags });
+    if (saved === undefined) photo.tags = before;
+    render();
+  });
+}
+
+/** Turn what was typed into tags, up to the last comma or everything. */
+function finishTags(input, everything = false) {
+  const typed = input.value.split(',');
+  const rest = everything ? '' : typed.pop();
+  if (!typed.length) return;
+  const all = server.photos.flatMap((photo) => photo.tags);
+  const tags = [...chosenTags()];
+  for (const text of typed.map((part) => part.trim().replace(/\s+/g, ' ')).filter(Boolean))
+    if (!tags.some(sameTag(text))) tags.push(all.find(sameTag(text)) ?? text);
+  input.value = rest.trimStart();
+  suggestTags(input);
+  if (tags.length > chosenTags().length) setTags(tags);
+}
+
+/** Offer the tags of other photos, those that begin with the typed text come first. */
+function suggestTags(input) {
+  const list = $('.suggestions', input.closest('.tags'));
+  const typed = input.value.trim().toLowerCase();
+  const others = [...new Set(server.photos.flatMap((photo) => photo.tags))]
+    .filter((tag) => typed && tag.toLowerCase().includes(typed) && !chosenTags().includes(tag))
+    .sort((a, b) => a.localeCompare(b, language))
+    .sort((a, b) => b.toLowerCase().startsWith(typed) - a.toLowerCase().startsWith(typed))
+    .slice(0, 6);
+  list.hidden = !others.length;
+  list.innerHTML = others
+    .map((tag) => `<button role="option" tabindex="-1" data-tag="${escape(tag)}">${escape(tag)}</button>`)
+    .join('');
+}
+
+function tagKey(event) {
+  const { target: input, key } = event;
+  const options = [...$$('.suggestions:not([hidden]) button')];
+  const current = options.findIndex((option) => option.ariaSelected === 'true');
+  if (key === 'Enter') {
+    if (current >= 0) input.value = options[current].dataset.tag;
+    finishTags(input, true);
+  } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (!options.length) return;
+    const step = key === 'ArrowDown' ? 1 : -1;
+    const next = current < 0 && step < 0 ? options.length - 1 : current + step;
+    options.forEach((option, n) => (option.ariaSelected = String(n === next)));
+  } else if (key === 'Escape') {
+    if (!options.length) return;
+    input.value = '';
+    suggestTags(input);
+  } else if (key === 'Backspace' && !input.value && chosenTags().length) {
+    setTags(chosenTags().slice(0, -1));
+  } else return;
+  event.preventDefault();
+}
+
+// The field keeps the focus, so that the next tag can be typed.
+document.addEventListener('mousedown', (event) => {
+  const option = event.target.closest('.suggestions button');
+  if (!option) return;
+  event.preventDefault();
+  const input = $('[name=tag]', option.closest('.tags'));
+  input.value = option.dataset.tag;
+  finishTags(input, true);
+});
+
+/** Typing is not disturbed, focusout renders again. New tags show at once. */
+const isTyping = (element) =>
+  element.contains(document.activeElement) &&
+  document.activeElement.matches('input:not([name=tag]),textarea');
+
 function renderMain() {
   const main = $('#main');
-  if (main.contains(document.activeElement) && document.activeElement.matches('input,textarea'))
-    return; // do not disturb typing, focusout renders again
+  if (isTyping(main)) return;
   const photo = currentPhoto();
   if (!photo) Object.assign(view, { photo: null, file: null, edit: null });
   if (photo && view.file && !findFile(photo, view.file)) view.file = null;
@@ -871,7 +1311,7 @@ function followSetup() {
 /** Show the marked area in the dialog and on the glass. */
 function showStreaks() {
   const { step: current, streaks } = view.dialog ?? {};
-  if (current !== 3) return;
+  if (current !== 3 || !$('.marked')) return;
   $('.marked').style = between(streaks);
   $('.hatched').hidden = false;
   $('.hatched').style = between(streaks);
@@ -902,7 +1342,8 @@ const confirmDialog = ({ title, text, action }) =>
 const describeDialog = () =>
   `<div class="dialog small" role="dialog" aria-label="${t('describe')}">
     <h2>${t('describe')}</h2>
-    ${input('taken', t('taken'), '')}
+    ${dateField('dialog', '')}
+    ${tagField(view.dialog.tags)}
     <label class="field"><span>${t('note_text')}</span><textarea name="note"></textarea></label>
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${button('describe', t('save'), 'filled')}</div></div>`;
@@ -914,6 +1355,7 @@ const sidecarDialog = ({ title, text }) =>
 
 function renderDialog() {
   const { dialog } = view;
+  if (dialog?.kind === 'describe' && isTyping($('#dialog'))) return;
   const kinds = {
     settings: settingsDialog,
     setup: setupDialog,
@@ -922,6 +1364,11 @@ function renderDialog() {
     sidecar: sidecarDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
+  if (dialog?.kind === 'describe')
+    for (const name of ['taken', 'note']) {
+      const field = $(`#dialog [name=${name}]`);
+      if (field && field !== document.activeElement) field.value = dialog[name];
+    }
   showStreaks();
 }
 
@@ -977,24 +1424,34 @@ function render() {
   renderMain();
   renderDialog();
   showLive();
+  focusPicker();
   if (loaded) updateAddress();
 }
 
 // --- Address ----------------------------------------------------------------
 
-/** Open what the address says, for example #foto-0001/foto-0001-2.tif. */
+/** Open what the address says, for example ?search=oma&without=tags#foto-0001/foto-0001-2.tif. */
 function followAddress() {
+  const query = new URLSearchParams(location.search);
+  view.search = query.get('search') ?? '';
+  const missing = (query.get('without') ?? '').split(',');
+  view.missing = new Set(missing.filter((what) => ['taken', 'tags'].includes(what)));
+  if ($('#search')) $('#search').value = view.search;
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
   open(name || null, file ?? null);
 }
 
 function updateAddress() {
   const { photo, file } = view;
-  const address = photo ? `#${[photo, file].filter(Boolean).map(encodeURIComponent).join('/')}` : '';
-  if (address === location.hash) return;
+  const hash = photo ? `#${[photo, file].filter(Boolean).map(encodeURIComponent).join('/')}` : '';
+  const query = new URLSearchParams();
+  if (view.search.trim()) query.set('search', view.search.trim());
+  if (view.missing.size) query.set('without', [...view.missing].join());
+  const search = query.size ? `?${query}` : '';
+  if (hash === location.hash && search === location.search) return;
   // The back button leads from a photo to the overview, not through all photos seen before.
-  const change = Boolean(address) === Boolean(location.hash) ? 'replaceState' : 'pushState';
-  history[change](null, '', address || location.pathname);
+  const change = Boolean(hash) === Boolean(location.hash) ? 'replaceState' : 'pushState';
+  history[change](null, '', location.pathname + search + hash);
 }
 
 addEventListener('popstate', () => {
@@ -1031,13 +1488,30 @@ function chooseSlot(slot) {
 
 function open(name, file = null) {
   chooseSlot(null);
-  Object.assign(view, { photo: name, file, edit: null });
+  Object.assign(view, { photo: name, file, edit: null, picker: null });
 }
 
+/** Go to the next photo that is found, also if the open one does not match any more. */
 function step(offset) {
-  const index = server.photos.findIndex((photo) => photo.name === view.photo);
-  const { length } = server.photos;
-  if (length) open(server.photos[(index + offset + length) % length].name);
+  const { photos } = server;
+  const from = photos.findIndex((photo) => photo.name === view.photo);
+  for (let n = 1; n <= photos.length; n++) {
+    const photo = photos[(from + n * offset + n * photos.length) % photos.length];
+    if (isFound(photo)) return open(photo.name);
+  }
+}
+
+/** Download the photos as JPG files, the browser asks where to save them if it is set so. */
+function download(names) {
+  const photos = server.photos.filter(({ name }) => names.includes(name));
+  const isReady = ({ master, busy }) => master || !busy;
+  const missing = photos.filter((photo) => !isReady(photo)).map(({ name }) => name);
+  if (missing.length) showMessage(t('not_downloaded', { names: missing.join(', ') }));
+  const ready = photos.filter(isReady).map(({ name }) => ['name', name]);
+  if (!ready.length) return;
+  const link = document.createElement('a');
+  Object.assign(link, { href: `api/download?${new URLSearchParams(ready)}`, download: '' });
+  link.click();
 }
 
 const actions = {
@@ -1049,7 +1523,7 @@ const actions = {
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
     const { kind, step: current } = view.dialog;
-    view.dialog = null;
+    Object.assign(view, { dialog: null, picker: null });
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -1088,6 +1562,17 @@ const actions = {
     if (!view.selection.delete(name)) view.selection.add(name);
   },
   'clear-selection': () => view.selection.clear(),
+  'clear-search'() {
+    clearSearch();
+    $('#search')?.focus();
+  },
+  'toggle-missing'(what) {
+    if (!view.missing.delete(what)) view.missing.add(what);
+    searchChanged();
+  },
+  escape: () => (view.selection.size ? view.selection.clear() : clearSearch()),
+  download: () => download([view.photo]),
+  'download-selection': () => download([...view.selection]),
   'turn-selection': (degrees) =>
     Promise.all(
       [...view.selection].map((name) =>
@@ -1105,19 +1590,62 @@ const actions = {
     };
   },
 
-  'ask-describe': () => (view.dialog = { kind: 'describe', names: [...view.selection] }),
+  'ask-describe'() {
+    const names = [...view.selection];
+    view.dialog = { kind: 'describe', names, taken: '', note: '', tags: [] };
+  },
   async describe() {
-    const { names } = view.dialog;
-    const [taken, note] = ['taken', 'note'].map((name) =>
-      $(`#dialog [name=${name}]`).value.trim(),
-    );
-    if (taken || note) {
-      const done = await api('POST', 'photos/describe', { names, taken, note });
+    finishTags($('#dialog [name=tag]'), true);
+    const { names, taken, note, tags } = view.dialog;
+    if (taken.trim() || note.trim() || tags.length) {
+      const body = { names, taken, note: note.trim(), tags };
+      const done = await api('POST', 'photos/describe', body);
       if (done === undefined) return; // the message says why
     }
-    view.dialog = null;
+    Object.assign(view, { dialog: null, picker: null });
     view.selection.clear();
   },
+
+  async picker(place) {
+    if (view.picker?.place === place) return closePicker();
+    const byKey = document.activeElement.matches(':focus-visible');
+    const text = $(place === 'dialog' ? '#dialog [name=taken]' : '#main [name=taken]').value;
+    const known = await api('GET', `date?${new URLSearchParams({ text })}`);
+    openPicker(place, known?.date ?? '');
+    view.picker.grab = byKey && !document.activeElement.matches('input');
+  },
+  'clear-date'(place) {
+    view.picker = null;
+    return setDate(place, '');
+  },
+  'picker-mode'(mode) {
+    const { picker: open } = view;
+    if (mode === 'period') {
+      if (open.mode !== 'period') open.precision = { start: open.mode, end: open.mode };
+    }
+    Object.assign(open, { mode, side: 'start' });
+    turnTo(open.start);
+  },
+  'picker-precision'(precision) {
+    const { picker: open } = view;
+    open.precision[open.side] = precision;
+    turnTo(open[open.side]);
+  },
+  'picker-side'(side) {
+    view.picker.side = side;
+    turnTo(view.picker[side]);
+  },
+  'picker-page': (direction) => turnPage(Number(direction)),
+  'picker-up'() {
+    const levels = Object.keys(LEVELS);
+    view.picker.level = levels[levels.indexOf(view.picker.level) - 1];
+    view.picker.focus = null;
+  },
+  'picker-choose'(value) {
+    view.picker.grab = document.activeElement.matches('.cell:focus-visible');
+    return chooseCell(value);
+  },
+  'remove-tag': (tag) => setTags(chosenTags().filter((other) => other !== tag)),
 
   'ask-merge'() {
     const names = [...view.selection].sort();
@@ -1231,6 +1759,7 @@ function setTheme(theme) {
 }
 
 document.addEventListener('click', async (event) => {
+  if (event.target.matches('.chips')) $('input', event.target).focus();
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled) return;
   await actions[target.dataset.action](target.dataset.value);
@@ -1255,6 +1784,15 @@ document.addEventListener('input', ({ target }) => {
   } else if (target.id === 'zoom') {
     localStorage.setItem('zoom', target.value);
     document.documentElement.style.setProperty('--zoom', `${target.value}px`);
+  } else if (target.id === 'search') {
+    view.search = target.value;
+    searchChanged();
+    render();
+  } else if (target.name === 'tag') {
+    finishTags(target);
+    suggestTags(target);
+  } else if (view.dialog?.kind === 'describe') {
+    view.dialog[target.name] = target.value;
   } else if (target.id === 'fine') {
     view.edit.fine = Number(target.value);
     $('.edit output').textContent = `${number(view.edit.fine, 1)}°`;
@@ -1264,7 +1802,8 @@ document.addEventListener('input', ({ target }) => {
 
 document.addEventListener('change', async ({ target }) => {
   const { name, value } = target;
-  if (!name || view.dialog?.kind === 'describe') return;
+  if (name === 'tag') return finishTags(target, true);
+  if (!name || name === 'search' || view.dialog?.kind === 'describe') return;
   if ($('#side').contains(target)) {
     await saveScannerSettings((settings) => {
       const quality = settings[view.kind];
@@ -1280,8 +1819,10 @@ document.addEventListener('change', async ({ target }) => {
       });
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
-    const result = await api('PATCH', photoPath(view.photo), { [name]: value.trim() });
-    if (result) open(result.name, view.file?.replace(view.photo, result.name) ?? null);
+    const { photo } = view;
+    const result = await api('PATCH', photoPath(photo), { [name]: value.trim() });
+    if (result && result.name !== photo && view.photo === photo)
+      open(result.name, view.file?.replace(photo, result.name) ?? null);
     $('#main').source = null;
   }
   render();
@@ -1290,11 +1831,18 @@ document.addEventListener('change', async ({ target }) => {
 document.addEventListener('focusout', () =>
   setTimeout(() => {
     renderMain();
-    showStreaks();
+    renderDialog();
   }),
 );
 
 document.addEventListener('keydown', (event) => {
+  if (view.picker && event.key === 'Escape') return pickerKey(event);
+  if (event.target.closest('.picker')) return pickerKey(event);
+  if (event.target.name === 'tag') return tagKey(event);
+  if (event.target.id === 'search' && event.key === 'Escape') {
+    clearSearch();
+    return render();
+  }
   if (event.target.matches('input:not([type=range]),textarea,select')) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const { handle } = event.target.dataset;
@@ -1303,7 +1851,7 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     return moveStreak(Number(handle), view.dialog.streaks[handle] + direction);
   }
-  let keys = { Escape: 'clear-selection' };
+  let keys = { Escape: 'escape' };
   if (view.dialog) keys = { Escape: 'close-dialog' };
   else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
   else if (view.photo) {

@@ -218,3 +218,150 @@ def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
     app._process.stdin.close()
     serving.join(5)
     assert not serving.is_alive()
+
+
+# Behaves like the process of a scanner. Every step is written to a file.
+STEPS = """
+import json, pathlib, sys, time
+folder = pathlib.Path(sys.argv[0]).parent
+def note(text):
+    with (folder / "steps").open("a") as file: file.write(text + "\\n")
+stuck = (folder / "stuck").exists()
+if len(sys.argv) == 1:
+    note("search")
+    if stuck and "search" in (folder / "stuck").read_text(): time.sleep(60)
+    if (folder / "slow").exists(): time.sleep(0.8)
+    device = {"name": "epkowa:interpreter:001:007", "vendor": "Acme", "model": "Scan", "type": ""}
+    print(json.dumps({"event": "devices", "devices": [device]}))
+    note("search done")
+else:
+    note("open")
+    if stuck: time.sleep(60)
+    print(json.dumps({"event": "ready", "capabilities": CAPABILITIES}), flush=True)
+    sys.stdin.read()
+    time.sleep(0.3)
+    if (folder / "endless").exists(): time.sleep(60)
+    note("closed")
+"""
+
+
+@pytest.fixture
+def steps(tmp_path, monkeypatch):
+    """The app with a process that notes what it does, and a scanner that can be stuck."""
+    script = tmp_path / "process.py"
+    script.write_text(STEPS.replace("CAPABILITIES", f"json.loads({json.dumps(vars(KNOWN))!r})"))
+    monkeypatch.setattr(scanner, "_PROCESS", [sys.executable, str(script)])
+    monkeypatch.setattr(scanner, "ANSWER_SECONDS", 1.0)
+    monkeypatch.setattr(scanner, "RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(usb, "devices", lambda: {"001:007": "04b8:0142", "001:002": "1234:5678"})
+    monkeypatch.setattr(backends, "install_drivers", lambda usb_ids: None)
+    app = Scanner(lambda name: None, lambda *args: None, lambda: None)
+
+    def read() -> list[str]:
+        path = tmp_path / "steps"
+        return path.read_text().splitlines() if path.exists() else []
+
+    yield SimpleNamespace(app=app, folder=tmp_path, read=read)
+    for process in app._processes:
+        process.kill()
+
+
+def wait_until(condition) -> None:
+    end = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+def test_ends_after_the_scanner_is_closed(steps):
+    steps.app.start()
+    wait_until(lambda: steps.app.connected)
+    steps.app.close()
+    assert steps.read() == ["search", "search done", "open", "closed"]
+    time.sleep(0.5)
+    assert len(steps.read()) == 4  # nothing is started any more
+
+
+def test_ends_after_a_search_is_done(steps):
+    (steps.folder / "slow").touch()
+    steps.app.start()
+    wait_until(steps.read)
+    steps.app.close()
+    assert steps.read() == ["search", "search done"]
+
+
+def test_does_not_wait_forever_at_the_end(steps, monkeypatch):
+    monkeypatch.setattr(scanner, "ENDING_SECONDS", 0.6)
+    (steps.folder / "endless").touch()
+    steps.app.start()
+    wait_until(lambda: steps.app.connected)
+    begin = time.monotonic()
+    steps.app.close()
+    assert 0.5 < time.monotonic() - begin < 1.5
+
+
+@pytest.mark.parametrize("where", ["search", "open"])
+def test_frees_a_stuck_scanner(steps, monkeypatch, where):
+    freed = []
+
+    def drain(address: str, endpoint: int) -> int:
+        assert all(process.poll() is not None for process in steps.app._processes)
+        freed.append((address, endpoint))
+        (steps.folder / "stuck").unlink()
+        return 0
+
+    monkeypatch.setattr(usb, "drain", drain)
+    (steps.folder / "stuck").write_text(where)
+    steps.app.start()
+    wait_until(lambda: steps.app.connected)
+    assert freed == [("001:007", 0x81)]
+    steps.app.close()
+
+
+def test_tries_only_once_to_free_a_scanner(steps, monkeypatch):
+    freed = []
+    monkeypatch.setattr(usb, "drain", lambda *args: freed.append(args) or 0)
+    (steps.folder / "stuck").write_text("search")
+    steps.app.start()
+    wait_until(lambda: steps.read().count("search") >= 3)
+    assert len(freed) == 1
+
+
+class FakePort:
+    """Answers the requests of ``drain`` like usbfs."""
+
+    def __init__(self, monkeypatch, tmp_path, *answers: int) -> None:
+        self.calls: list[object] = []
+        self.answers = list(answers)
+        (tmp_path / "001").mkdir()
+        (tmp_path / "001" / "007").touch()
+        monkeypatch.setattr(usb, "PORTS", tmp_path)
+        monkeypatch.setattr(usb, "ioctl", self.ioctl)
+
+    def ioctl(self, port: int, request: int, data: object) -> int:
+        # The numbers of linux/usbdevice_fs.h on x86-64
+        name = {0x8004550F: "claim", 0x80045510: "release", 0xC0185502: "read"}[request]
+        self.calls.append(name)
+        if name == "claim" and self.answers == [-1]:
+            raise OSError(16, "busy")
+        if name == "read":
+            assert (data.endpoint, data.timeout) == (0x81, 400)
+            if not self.answers:
+                raise TimeoutError(110, "timed out")
+            return self.answers.pop(0)
+        return 0
+
+
+def test_drain_reads_until_the_device_is_silent(monkeypatch, tmp_path):
+    port = FakePort(monkeypatch, tmp_path, 512, 20)
+    assert usb.drain("001:007", 0x81) == 532
+    assert port.calls == ["claim", "read", "read", "read", "release"]
+
+
+def test_drain_leaves_a_device_in_use_alone(monkeypatch, tmp_path):
+    port = FakePort(monkeypatch, tmp_path, -1)
+    with pytest.raises(OSError, match="busy"):
+        usb.drain("001:007", 0x81)
+    assert port.calls == ["claim"]
+    assert backends.free_stuck_scanners({"001:007": "04b8:0142"})  # only a warning
+    assert not backends.free_stuck_scanners({"001:007": "1234:5678"})

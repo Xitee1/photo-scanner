@@ -125,7 +125,15 @@ class Flatbed:
             depths=sorted(depth for color, depth in self._formats if color == colors[0]),
             buttons=self._buttons(),
             linear=self._special.linear,
+            matrix=self._read_matrix(),
         )
+
+    def _read_matrix(self) -> list[float] | None:
+        """The matrix that the driver offers, before the first scan sets it to neutral."""
+        names = self._special.matrix
+        if not names or not all(self._option(name) for name in names):
+            return None
+        return [round(self.device.get(name), 4) for name in names]
 
     def _axes(self) -> tuple[str, str | None]:
         """The options for the resolution across the glass and, if there is one, along it."""
@@ -167,6 +175,9 @@ class Flatbed:
         for name, value in self._special.options.items():
             if self._option(name):
                 self.device.set(name, value)
+        for index, name in enumerate(self._special.matrix):
+            if self._option(name):
+                self.device.set(name, int(index % 4 == 0))
         self._set_resolution(*dpi)
         left, top, width, height = area
         x, y = 1.0, 1.0

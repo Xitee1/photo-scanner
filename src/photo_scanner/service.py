@@ -4,7 +4,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from photo_scanner import dates, images, orientation, processing, settings
+from photo_scanner import dates, export, images, orientation, processing, settings
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.library import Library, Photo
@@ -23,7 +23,7 @@ from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
 from photo_scanner.settings import ScannerSettings, ScanSettings, Settings, own
-from photo_scanner.sidecar import ScanEntry, Sidecar
+from photo_scanner.sidecar import ScanEntry, Sidecar, clean_tags
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +96,9 @@ class Service:
     def start(self) -> None:
         self.library.trash.clean()
         self.scanner.start()
+
+    def close(self) -> None:
+        self.scanner.close()
 
     # --- State for the browser ---------------------------------------------------------
 
@@ -180,6 +183,7 @@ class Service:
             "name": photo.name,
             "note": sidecar.get("note", ""),
             "taken": sidecar.get("taken", ""),
+            "tags": sidecar.get("tags", []),
             "busy": photo.name in self._busy,
             "master": master,
             "scans": [file_state(path, number) for number, path in photo.scans.items()],
@@ -405,6 +409,8 @@ class Service:
                     "depth": min(options.depth, samples.itemsize * 8),
                     "position_mm": [round(wanted.left, 2), round(wanted.top, 2)],
                 }
+                if entry["color"] == "color" and self.profile.capabilities.matrix:
+                    entry["matrix"] = self.profile.capabilities.matrix
                 if not request.photo:
                     self._hold(None)  # until it is clear which photo it is
                 names = (request.photo,) if request.photo else ()
@@ -612,7 +618,8 @@ class Service:
         path = self.library.folder / f"{name}-note-{number}{self.settings.suffix}"
         self._write(path, images.to_bits(result, entry["depth"]), (dpi, dpi))
         sidecar = self.library.read_sidecar(self.library.photo(name))
-        entry = {k: v for k, v in entry.items() if k != "position_mm"} | {"dpi": [dpi, dpi]}
+        applied = ("position_mm", "matrix")
+        entry = {k: v for k, v in entry.items() if k not in applied} | {"dpi": [dpi, dpi]}
         sidecar.setdefault("note_scans", []).append({"file": path.name, **entry})
         self.library.write_sidecar(name, sidecar)
         self._message("saved", file=path.name)
@@ -624,6 +631,8 @@ class Service:
             scan.light = measured[0]
         if streaks:
             scan.measure_streaks()
+        if entry.get("matrix") and scan.channels == 3:
+            scan.matrix = np.float32(entry["matrix"]).reshape(3, 3)
         return scan
 
     def _load_scans(self, name: str) -> tuple[Photo, Sidecar, list[tuple[Path, Scan]]]:
@@ -763,14 +772,21 @@ class Service:
         self.emit(self.settings_state())
 
     def update_photo(
-        self, name: str, new_name: str | None, note: str | None, taken: str | None = None
+        self,
+        name: str,
+        new_name: str | None = None,
+        note: str | None = None,
+        taken: str | None = None,
+        tags: list[str] | None = None,
     ) -> str:
         photo = self._photo(name)
         sidecar = self.library.read_sidecar(photo)
         if note is not None:
             sidecar["note"] = note
         if taken is not None:
-            sidecar["taken"] = self._valid_date(taken)
+            sidecar["taken"] = self.parse_date(taken)
+        if tags is not None:
+            sidecar["tags"] = clean_tags(tags)
         if new_name and new_name != name:
             if settings.FORBIDDEN & set(new_name) or new_name.startswith("."):
                 raise RequestError("invalid_name")
@@ -794,21 +810,24 @@ class Service:
             ]
 
     @staticmethod
-    def _valid_date(text: str) -> str:
-        """Check a date, an empty one removes it."""
-        if text and not dates.moment(text):
+    def parse_date(text: str) -> str:
+        """The date or period that was typed, an empty text stands for none."""
+        date = dates.parse(text)
+        if text.strip() and not date:
             raise RequestError("invalid_date")
-        return text
+        return date or ""
 
-    def describe(self, names: list[str], taken: str, note: str) -> None:
-        """Set the date of several photos and add a note, both only if given."""
-        self._valid_date(taken)
+    def describe(self, names: list[str], taken: str, note: str, tags: list[str]) -> None:
+        """Set the date of several photos and add a note and tags, all only if given."""
+        taken = self.parse_date(taken)
         sidecars = {name: self.library.read_sidecar(self._photo(name)) for name in names}
         for name, sidecar in sidecars.items():
             if taken:
                 sidecar["taken"] = taken
             if note:
                 sidecar["note"] = "\n".join(filter(None, [sidecar.get("note"), note]))
+            if tags:
+                sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *tags])
             self.library.write_sidecar(name, sidecar)
         self._message("described")
         self.emit(self.photos_state())
@@ -846,6 +865,19 @@ class Service:
         master.update(turn=turn % 360, check_turn=False, angle=angle, crop_mm=crop, edited=edited)
         self.library.write_sidecar(name, sidecar)
         self._submit((name,), self._rebuild, name)
+
+    def jpgs(self, names: list[str]) -> Iterator[tuple[str, bytes]]:
+        """Pictures to send to others, without photos whose master is not there yet."""
+        for name in dict.fromkeys(names):
+            photo = self.library.photo(name)
+            sidecar = self.library.read_sidecar(photo)
+            path, matrix = photo.master, None
+            if not path and name not in self._busy:  # somebody has removed the master
+                path = next(iter(photo.scans.values()), None)
+                entries = [scan for scan in sidecar.get("scans", []) if path.name == scan["file"]]
+                matrix = entries[0].get("matrix") if entries else None
+            if path:
+                yield f"{name}.jpg", export.jpg(path, sidecar, matrix)
 
     # --- Deleting and undoing it -------------------------------------------------------
 
@@ -1010,7 +1042,8 @@ class Service:
         self._submit((name,), self._split, name, path)
 
     def _split(self, name: str, path: Path) -> None:
-        master = self.library.read_sidecar(self.library.photo(name)).get("master", {})
+        before = self.library.read_sidecar(self.library.photo(name))
+        master, tags = before.get("master", {}), before.get("tags", [])
         entry = self._take_out(name, path)
         with self._lock:
             new_name = self._next_name()
@@ -1022,7 +1055,8 @@ class Service:
             new_master |= {"turn": entry.get("turn", 0), "check_turn": False}
         scans = [{**entry, "file": new_path.name}] if entry else []
         try:
-            self.library.write_sidecar(new_name, {"master": new_master, "scans": scans})
+            new_sidecar = {"tags": tags, "master": new_master, "scans": scans}
+            self.library.write_sidecar(new_name, new_sidecar)
             path.rename(new_path)
             self._rebuild(name)
             self._rebuild(new_name)
@@ -1042,11 +1076,13 @@ class Service:
         photos = self.library.photos()
         sidecar = self.library.read_sidecar(photos[target])
         texts, taken = [sidecar.get("note", "")], [sidecar.get("taken")]
+        tags = sidecar.get("tags", [])
         moves: list[tuple[Path, Path]] = []
         for photo in (photos[name] for name in others):
             other = self.library.read_sidecar(photo)
             texts.append(other.get("note", ""))
             taken.append(other.get("taken"))
+            tags = [*tags, *other.get("tags", [])]
             for group, key, infix in (("scans", "scans", ""), ("notes", "note_scans", "note-")):
                 own_files = getattr(photos[target], group)
                 entries = {entry["file"]: entry for entry in other.get(key, [])}
@@ -1060,6 +1096,7 @@ class Service:
                         sidecar.setdefault(key, []).append(entry)
         sidecar["note"] = "\n".join(text for text in texts if text)
         sidecar["taken"] = next(filter(None, taken), "")
+        sidecar["tags"] = clean_tags(tags)
         self.library.write_sidecar(target, sidecar)
         for path, new_path in moves:
             path.rename(new_path)

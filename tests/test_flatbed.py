@@ -25,6 +25,8 @@ def limits(low: float, high: float, step: float = 0, in_pixels: bool = False) ->
 
 
 SENSOR = Option(False, False, True, False)
+MATRIX = (1.2663, -0.2157, -0.0506, -0.1412, 1.2428, -0.1016, -0.0028, -0.3303, 1.3331)
+CCT = {f"cct-{number}": value for number, value in enumerate(MATRIX, 1)}
 
 
 class FakeDevice:
@@ -88,7 +90,9 @@ def test_epkowa_offers_what_it_always_did(open_flatbed):
             "source": choice("Flatbed", "Transparency Unit"),
             "monitor-button": SENSOR,
             "wait-for-button": Option(False, False, True, True),
-        }
+            **dict.fromkeys(CCT, limits(-2, 2)),
+        },
+        **CCT,
     )
     scanner = open_flatbed(device, "epkowa:interpreter:001:007")
     known = scanner.capabilities
@@ -96,6 +100,7 @@ def test_epkowa_offers_what_it_always_did(open_flatbed):
     assert (known.preview_dpi, known.colors, known.depths) == (100, ["color", "gray"], [8, 16])
     assert (known.width, known.height, known.linear) == (216, 297, True)
     assert known.buttons == ["1", "2", "3"]
+    assert known.matrix == list(CCT.values())
     for value, pressed in ((0, set()), (1, set()), (2, {"1"}), (4, {"3"})):
         device.values["monitor-button"] = value
         assert scanner.pressed() == pressed
@@ -106,6 +111,7 @@ def test_epkowa_offers_what_it_always_did(open_flatbed):
         ("mode", "Color"),
         ("depth", 16),
         ("gamma-correction", "User defined (Gamma=1.0)"),
+        *((name, int(name in ("cct-1", "cct-5", "cct-9"))) for name in CCT),
         ("resolution", 2400),
         ("x-resolution", 2400),
         ("y-resolution", 1200),
@@ -137,7 +143,7 @@ def test_only_grey_with_8_bit(open_flatbed):
     modes = choice("Lineart", "Halftone", "True Gray", "Gray[Error Diffusion]")
     known = open_flatbed(FakeDevice({"mode": modes, "resolution": choice(75, 300)})).capabilities
     assert (known.colors, known.depths, known.dpi_y, known.buttons) == (["gray"], [8], [], [])
-    assert (known.preview_dpi, known.linear) == (75, False)
+    assert (known.preview_dpi, known.linear, known.matrix) == (75, False, None)
 
 
 @pytest.mark.parametrize(

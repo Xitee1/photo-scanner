@@ -1,10 +1,11 @@
-"""The sidecar: an XMP file with the note, the date and all the app knows about a photo.
+"""The sidecar: an XMP file with the note, date, tags and all the app knows about a photo.
 
 Programs like Immich or digiKam read the note as the description of the photo and the date as the
 day when it was taken. They may add entries of their own to the file, and those are kept.
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TypedDict
 
@@ -28,11 +29,16 @@ DATES = (
     "{http://ns.adobe.com/photoshop/1.0/}DateCreated",
 )
 TAKEN = f"{{{SCAN}}}Taken"
+# The first one holds whole paths like "Family/Oma", the second one only the last part of each.
+TAGS_LIST = "{http://www.digikam.org/ns/1.0/}TagsList"
+SUBJECT = "{http://purl.org/dc/elements/1.1/}subject"
+_STANDARD = (*DESCRIPTIONS, *DATES, TAGS_LIST, SUBJECT)
 _PREFIXES = {
     "dc": "http://purl.org/dc/elements/1.1/",
     "tiff": "http://ns.adobe.com/tiff/1.0/",
     "exif": "http://ns.adobe.com/exif/1.0/",
     "photoshop": "http://ns.adobe.com/photoshop/1.0/",
+    "digiKam": "http://www.digikam.org/ns/1.0/",
     "scan": SCAN,
 }
 _EMPTY = f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF}"/></x:xmpmeta>'
@@ -69,6 +75,7 @@ class ScanEntry(TypedDict, total=False):
     dpi: list[int]  # across and along the glass
     color: str
     depth: int
+    matrix: list[float]  # for the colours, not applied yet, see Capabilities
     position_mm: list[float]
     turn: int  # quarter turns clockwise since the scan, they lose nothing
     used: bool
@@ -78,7 +85,8 @@ class ScanEntry(TypedDict, total=False):
 
 class Sidecar(TypedDict, total=False):
     note: str
-    taken: str  # as it was entered, see dates.moment
+    taken: str  # see dates
+    tags: list[str]
     master: MasterEntry
     scans: list[ScanEntry]
     note_scans: list[ScanEntry]
@@ -138,11 +146,43 @@ def _read_dates(blocks: list[etree._Element]) -> dict[str, str]:
 
 def _taken(entries: dict[str, str]) -> str | None:
     """The date as it was entered, or that of another program if it has changed the date."""
-    own = entries.get(TAKEN)
+    own = dates.parse(entries.get(TAKEN, ""))
     known = [dates.from_xmp(entries[tag]) for tag in DATES if tag in entries]
     known = [date for date in known if date]
-    changed = [text for text, moment in known if not own or moment != dates.moment(own)]
+    changed = [date for date, moment in known if not own or moment != dates.moment(own)]
     return changed[0] if changed else own if known else None
+
+
+def clean_tags(tags: Iterable[str]) -> list[str]:
+    """Without empty and double ones. "/" stands between the parts of a path."""
+    cleaned: dict[str, str] = {}
+    for tag in tags:
+        parts = (" ".join(part.split()) for part in tag.replace(",", " ").split("/"))
+        if tag := "/".join(filter(None, parts)):
+            cleaned.setdefault(tag.casefold(), tag)
+    return list(cleaned.values())
+
+
+def _leaf(tag: str) -> str:
+    return tag.rpartition("/")[2]
+
+
+def _read_tags(blocks: list[etree._Element], own: list[str]) -> list[str]:
+    """The tags after all changes of other programs, ``own`` are those that the app has written.
+
+    Many programs change only one of the two lists, so a tag is gone if it is missing in one, and
+    new if it was added to one.
+    """
+
+    def items(tag: str) -> list[str]:
+        found = [item for block in blocks for item in block.findall(f"{tag}//{_rdf('li')}")]
+        return clean_tags(item.text or "" for item in found)
+
+    listed, subjects = items(TAGS_LIST), items(SUBJECT)
+    kept = [tag for tag in own if tag in listed and _leaf(tag) in subjects]
+    known = {_leaf(tag) for tag in (*own, *listed)}
+    new = [tag for tag in listed if tag not in own]
+    return clean_tags([*kept, *new, *(tag for tag in subjects if tag not in known)])
 
 
 def read(path: Path) -> Sidecar:
@@ -159,6 +199,8 @@ def read(path: Path) -> Sidecar:
     data.pop("taken", None)
     if taken := _taken(_read_dates(blocks)):
         data["taken"] = taken
+    if tags := _read_tags(blocks, data.pop("tags", None) or []):
+        data["tags"] = tags
     return _sidecar.validate_python(data)
 
 
@@ -175,35 +217,67 @@ def _fill(element: etree._Element, value: object) -> None:
         element.text = str(value)
 
 
-def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
-    """Write ``data`` and keep what other programs have added to ``old``."""
-    root = _parse(old) if old else etree.fromstring(_EMPTY)
-    about = ""
-    entries = _read_dates(_blocks(root))
-    if data.get("taken") != _taken(entries):  # otherwise keep the time of another program
-        entries = {}
-        if taken := data.get("taken"):
-            entries = dict.fromkeys(DATES, dates.moment(taken).isoformat()) | {TAKEN: taken}
-    for block in _blocks(root):
-        about = block.get(_rdf("about"), about)
-        for entry in [e for e in block if _is_own(e.tag) or e.tag in (*DESCRIPTIONS, *DATES)]:
-            block.remove(entry)
-        for tag in [tag for tag in block.attrib if _is_own(tag) or tag in DATES]:
-            del block.attrib[tag]
-        if not len(block) and set(block.attrib) <= {_rdf("about")}:
-            block.getparent().remove(block)
-
-    block = etree.Element(_rdf("Description"), nsmap=_PREFIXES)
-    block.set(_rdf("about"), about)
+def _fill_standard(block: etree._Element, data: Sidecar, moments: dict[str, str]) -> None:
+    """Write what other programs read."""
     if note := data.get("note"):
         for tag in DESCRIPTIONS:
             text = etree.SubElement(etree.SubElement(block, tag), _rdf("Alt"))
             text = etree.SubElement(text, _rdf("li"))
             text.set(_LANGUAGE, "x-default")
             text.text = note
-    for tag, value in entries.items():
+    for tag, value in moments.items():
         etree.SubElement(block, tag).text = value
-    for key in ("master", "scans", "note_scans"):
+    if tags := data.get("tags"):
+        leaves = dict.fromkeys(_leaf(tag) for tag in tags)
+        for name, kind, items in ((TAGS_LIST, "Seq", tags), (SUBJECT, "Bag", leaves)):
+            group = etree.SubElement(etree.SubElement(block, name), _rdf(kind))
+            for item in items:
+                etree.SubElement(group, _rdf("li")).text = item
+
+
+def _moments(taken: str | None) -> dict[str, str]:
+    return dict.fromkeys(DATES, dates.moment(taken).isoformat()) if taken else {}
+
+
+def _new_block(about: str = "") -> etree._Element:
+    block = etree.Element(_rdf("Description"), nsmap=_PREFIXES)
+    block.set(_rdf("about"), about)
+    return block
+
+
+def packet(data: Sidecar) -> bytes:
+    """Note, date and tags to be put into an image file."""
+    root = etree.fromstring(_EMPTY)
+    block = _new_block()
+    _fill_standard(block, data, _moments(data.get("taken")))
+    root[0].append(block)
+    etree.cleanup_namespaces(root)
+    begin, end = '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>', '<?xpacket end="w"?>'
+    return f"{begin}{etree.tostring(root, encoding='unicode')}{end}".encode()
+
+
+def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
+    """Write ``data`` and keep what other programs have added to ``old``."""
+    root = _parse(old) if old else etree.fromstring(_EMPTY)
+    about = ""
+    entries = _read_dates(_blocks(root))
+    if data.get("taken") != _taken(entries):  # otherwise keep the time of another program
+        entries = _moments(data.get("taken"))
+        if entries:
+            # ExifTool takes "1960/1965" for a fraction.
+            entries[TAKEN] = data["taken"].replace("/", " - ")
+    for block in _blocks(root):
+        about = block.get(_rdf("about"), about)
+        for entry in [e for e in block if _is_own(e.tag) or e.tag in _STANDARD]:
+            block.remove(entry)
+        for tag in [tag for tag in block.attrib if _is_own(tag) or tag in DATES]:
+            del block.attrib[tag]
+        if not len(block) and set(block.attrib) <= {_rdf("about")}:
+            block.getparent().remove(block)
+
+    block = _new_block(about)
+    _fill_standard(block, data, entries)
+    for key in ("tags", "master", "scans", "note_scans"):
         if data.get(key):
             _fill(etree.SubElement(block, _to_property(key)), data[key])
     root.find(f"{_rdf('RDF')}" if root.tag != _rdf("RDF") else ".").insert(0, block)

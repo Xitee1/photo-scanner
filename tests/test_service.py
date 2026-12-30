@@ -210,7 +210,7 @@ def test_recognises_two_photos_side_by_side(app):
 def test_split_and_merge(app):
     app.scanner.lay(draw_photo(), 1)
     scan(app, "photo")
-    app.update_photo("foto-0001", None, "Oma")
+    app.update_photo("foto-0001", None, "Oma", tags=["Oma", "Album 3"])
     app.scanner.lay(draw_photo(), 181)
     scan(app, "scan", "foto-0001")
     pixels = images.read(app.library.folder / "foto-0001-1.tif")
@@ -221,12 +221,14 @@ def test_split_and_merge(app):
     sizes = [photo["master"]["size_mm"] for photo in app.photos_state()["photos"]]
     assert sizes[0] == pytest.approx(sizes[1], abs=0.5)
     scan(app, "note", "foto-0002")
-    app.update_photo("foto-0002", None, "Opa")
+    assert [photo["tags"] for photo in photos(app).values()] == [["Oma", "Album 3"]] * 2
+    app.update_photo("foto-0002", None, "Opa", tags=["Opa", "Oma"])
     app.merge(["foto-0002", "foto-0001"])
     wait(app)
     photo = state(app)
     assert names_and_scans(app) == {"foto-0001": 2}
     assert photo["note"] == "Oma\nOpa"
+    assert photo["tags"] == ["Oma", "Album 3", "Opa"]
     assert [note["file"] for note in photo["notes"]] == ["foto-0001-note-1.tif"]
     assert len(photo["master"]["combined_from"]) == 2
     files = sorted(path.name for path in app.library.folder.iterdir())
@@ -397,26 +399,33 @@ def last_undo(app: Service) -> str:
 
 def test_describes_several_photos(app):
     add_photos(app, "a", "b", "c")
-    app.update_photo("a", None, "Oma", "1960")
+    app.update_photo("a", None, "Oma", "1960", ["Oma"])
     app.update_photo("c", None, "Opa", "1970")
-    app.describe(["a", "b"], "07.1965", "Zürich")
+    app.describe(["a", "b"], "07.1965", "Zürich", ["Album 3", "oma"])
     found = {name: (photo["taken"], photo["note"]) for name, photo in photos(app).items()}
     assert found == {
-        "a": ("07.1965", "Oma\nZürich"),
-        "b": ("07.1965", "Zürich"),
+        "a": ("1965-07", "Oma\nZürich"),
+        "b": ("1965-07", "Zürich"),
         "c": ("1970", "Opa"),
     }
-    app.describe(["a", "c"], "", "Album 2")
-    assert [photos(app)[name]["taken"] for name in "ac"] == ["07.1965", "1970"]
-    app.describe(["b"], "1966", "")
-    assert (photos(app)["b"]["taken"], photos(app)["b"]["note"]) == ("1966", "Zürich")
+    assert [photos(app)[name]["tags"] for name in "abc"] == [
+        ["Oma", "Album 3"],
+        ["Album 3", "oma"],
+        [],
+    ]
+    app.describe(["a", "c"], "", "Album 2", [])
+    assert [photos(app)[name]["taken"] for name in "ac"] == ["1965-07", "1970"]
+    app.describe(["b"], "1960 – 1966", "", [])
+    assert (photos(app)["b"]["taken"], photos(app)["b"]["note"]) == ("1960/1966", "Zürich")
+    app.update_photo("a", tags=[])
+    assert photos(app)["a"]["tags"] == []
 
 
 def test_invalid_date_changes_nothing(app):
     add_photos(app, "a")
     for call in (
         lambda: app.update_photo("a", None, "New", "31.02.1965"),
-        lambda: app.describe(["a"], "summer", "New"),
+        lambda: app.describe(["a"], "1965-1960", "New", ["Oma"]),
     ):
         with pytest.raises(RequestError, match="invalid_date"):
             call()
@@ -540,3 +549,36 @@ def test_tells_how_a_scan_has_ended(app):
     scan(app, "photo")
     results = [(event["failed"], event["stopped"]) for event in ended if "failed" in event]
     assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]
+
+
+def test_colour_matrix_is_kept_with_the_scans(app):
+    matrix = [1.2663, -0.2157, -0.0506, -0.1412, 1.2428, -0.1016, -0.0028, -0.3303, 1.3331]
+    tinted = draw_photo() * np.float32([1.0, 0.7, 0.5])
+    masters = {}
+    for name, known in (("pale", None), ("true", matrix)):
+        connect(app, replace(LINEAR, matrix=known))
+        app.scanner.lay(tinted, 2)
+        scan(app, "photo")
+        photo = app.photos_state()["photos"][-1]
+        assert photo["scans"][0].get("matrix") == known
+        masters[name] = images.to_float(images.read(app.library.folder / photo["master"]["file"]))
+    pale, true = (master.mean(axis=(0, 1)) for master in masters.values())
+    assert true[0] - true[2] > pale[0] - pale[2] + 0.03  # more colour
+    # The master can be made again without the scanner, the note has its colours already.
+    app.scanner.connected, app.profile = False, None
+    app.turn("foto-0002", 90)
+    wait(app)
+    again = images.to_float(images.read(app.library.folder / "foto-0002.tif"))
+    assert again.mean(axis=(0, 1)) == pytest.approx(true, abs=1e-3)
+    connect(app, replace(LINEAR, matrix=matrix))
+    app.scanner.lay(tinted, 2)
+    scan(app, "note", "foto-0002")
+    assert "matrix" not in photos(app)["foto-0002"]["notes"][0]
+    change_photo(app, color="gray")
+    scan(app, "photo")
+    assert "matrix" not in app.photos_state()["photos"][-1]["scans"][0]
+    (app.library.folder / "foto-0002.tif").unlink()  # the JPG is made from the scan then
+    picture = next(app.jpgs(["foto-0002"]))[1]
+    pixels = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)[..., ::-1] / 255
+    centre = pixels[pixels.shape[0] // 3 : -pixels.shape[0] // 3].mean(axis=(0, 1))
+    assert centre[0] - centre[2] > 0.1

@@ -32,8 +32,11 @@ RETRY_SECONDS = 3
 # After this time without a new USB device, the search for a scanner takes longer breaks.
 SETTLING_SECONDS = 30
 BREAK_SECONDS = 30
-SEARCH_LIMIT = 60
+# For a search or for opening a scanner. Loading the firmware after switching on takes about 20.
+ANSWER_SECONDS = 40
 CLOSING_SECONDS = 5
+# When the app ends. Docker kills everything after 10 seconds.
+ENDING_SECONDS = 6
 # Types that SANE names, but that have no flatbed
 _OTHER_TYPES = re.compile(r"camera|webcam|film|slide|sheetfed|handheld|frame grabber", re.I)
 _PROCESS = [sys.executable, "-m", "photo_scanner.scanner_process"]
@@ -120,7 +123,12 @@ class Scanner:
         self._on_scanner = on_scanner
         self._on_change = on_change
         self._events: queue.Queue[dict] = queue.Queue()
-        self._process: subprocess.Popen[str] | None = None
+        self._process: subprocess.Popen[str] | None = None  # of the scanner in use
+        self._processes: list[subprocess.Popen[str]] = []  # all that may talk to a scanner
+        self._starting = threading.Lock()
+        self._is_closing = False
+        self._is_silent = False  # a scanner has not answered in time
+        self._was_freed = False  # tried since a scanner was last in use
         self._lock = threading.Lock()
         self._sending = threading.Lock()
         self._wake = threading.Event()
@@ -130,20 +138,71 @@ class Scanner:
         threading.Thread(target=self._run, daemon=True, name="scanner").start()
         threading.Thread(target=self._watch_usb, daemon=True, name="usb").start()
 
+    def close(self) -> None:
+        """End everything that talks to a scanner, without cutting off a query.
+
+        A scanner may not answer any more after that. A running scan is stopped, but if this takes
+        too long, it is left to its fate.
+        """
+        end = time.monotonic() + ENDING_SECONDS
+        with self._starting:
+            self._is_closing = True
+        self._wake.set()
+        for process in self._processes:
+            if process.stdin:
+                with self._sending, contextlib.suppress(OSError):
+                    process.stdin.close()  # stops a scan and closes the scanner
+        try:
+            for process in self._processes:
+                process.wait(max(0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            log.warning("the scanner was not closed in time")
+        else:
+            log.info("all scanners closed")
+
+    def _start_process(self, *arguments: str, stdin: int) -> subprocess.Popen[str] | None:
+        """None if the app is about to end."""
+        with self._starting:
+            if self._is_closing:
+                return None
+            process = subprocess.Popen(
+                [*_PROCESS, *arguments],
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                text=True,
+                start_new_session=True,  # Ctrl+C is only for the app
+            )
+            running = [other for other in self._processes if other.poll() is None]
+            self._processes = [*running, process]
+            return process
+
     # --- Finding the scanner -----------------------------------------------------------
 
     def _run(self) -> None:
-        while True:
+        while not self._is_closing:
             self._wake.clear()
+            self._is_silent = False
             self._get_drivers()
             self.found = self._search([])
+            if self._free_silent():
+                continue
             for found in sorted(self.found, key=lambda found: found.id != self.wanted):
                 if self._use(found):
                     break
                 self.found.remove(found)
+                if self._free_silent():
+                    self._wake.set()  # search again
+                    break
             else:
                 self._on_change()  # nothing is left in the list
             self._wake.wait(self._pause())
+
+    def _free_silent(self) -> bool:
+        """Try once to get a scanner back that has not answered. True if it is worth a search."""
+        if not self._is_silent or self._was_freed or self._is_closing:
+            return False
+        self._was_freed = True
+        return backends.free_stuck_scanners(usb.devices())
 
     def _pause(self) -> float:
         settled = time.monotonic() - self._usb_changed > SETTLING_SECONDS
@@ -162,15 +221,21 @@ class Scanner:
         if had_driver != self.has_driver:
             self._on_change()
 
-    @staticmethod
-    def _search(known: list[Found]) -> list[Found]:
+    def _search(self, known: list[Found]) -> list[Found]:
         """Look for scanners in a process of its own, because some drivers open them for that."""
+        process = self._start_process(stdin=subprocess.DEVNULL)
+        if not process:
+            return known
         try:
-            result = subprocess.run(
-                _PROCESS, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=SEARCH_LIMIT
-            )
-            devices = json.loads(result.stdout)["devices"]
-        except (subprocess.TimeoutExpired, ValueError, KeyError) as error:
+            output, _ = process.communicate(timeout=ANSWER_SECONDS)
+            devices = json.loads(output)["devices"]
+        except subprocess.TimeoutExpired:
+            log.warning("the search for scanners took too long")
+            self._is_silent = True
+            process.kill()
+            process.communicate()
+            return known
+        except (ValueError, KeyError) as error:
             log.warning("the search for scanners failed: %r", error)
             return known
         return _with_ids(devices, known)
@@ -185,6 +250,7 @@ class Scanner:
             removed, added = before.keys() - now.keys(), now.keys() - before.keys()
             before = now
             self._usb_changed = time.monotonic()
+            self._was_freed = False
             if not self.connected:
                 self._wake.set()
             elif removed and usb.address(self.current.name) in (None, *removed):
@@ -210,14 +276,26 @@ class Scanner:
     def _use(self, found: Found) -> bool:
         """Work with a scanner until it is gone. False if it cannot be used."""
         used = False
-        self._process = subprocess.Popen(
-            [*_PROCESS, found.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
-        for line in self._process.stdout:
+        process = self._start_process(found.name, stdin=subprocess.PIPE)
+        if not process:
+            return False
+        self._process = process
+
+        def give_up() -> None:
+            log.warning("%s does not answer", found.label)
+            self._is_silent = True
+            process.kill()
+
+        limit = threading.Timer(ANSWER_SECONDS, give_up)
+        limit.daemon = True
+        limit.start()
+        for line in process.stdout:
             event = json.loads(line)
             match event["event"]:
                 case "ready":
+                    limit.cancel()
                     used = True
+                    self._was_freed = False
                     self.current = found
                     self.capabilities = Capabilities(**event["capabilities"])
                     self._on_scanner(found, self.capabilities)
@@ -235,7 +313,8 @@ class Scanner:
                     )
                 case _:
                     self._events.put(event)
-        self._process.wait()
+        process.wait()
+        limit.cancel()
         self._set_connected(False)
         self._events.put({"event": "failed", "message": "scanner disconnected"})
         return used

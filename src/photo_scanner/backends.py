@@ -1,10 +1,13 @@
 """What is special about single SANE backends. All others work without an entry."""
 
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from photo_scanner import epson
+from photo_scanner import epson, usb
 from photo_scanner.sane import backend_of
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -12,6 +15,10 @@ class Backend:
     # Options that are set before every scan
     options: dict[str, str | float] = field(default_factory=dict)
     linear: bool = False  # with these options the samples have no tone curve
+    # Options with the colour matrix of the scanner, row by row: how much red, green and blue of
+    # the sensor make up red, then green, then blue. The driver gets a neutral one, so that the
+    # scans hold the values of the sensor. The app applies the matrix after its own corrections.
+    matrix: tuple[str, ...] = ()
     resolutions: tuple[int, ...] = ()  # to choose from, everything the scanner has if empty
     # One option that holds the pressed button, and the names of the buttons for its values
     button_option: str | None = None
@@ -20,19 +27,18 @@ class Backend:
     times: dict[int, tuple[float, float]] = field(default_factory=dict)
     silent_model: str | None = None  # listed as this as long as the scanner does not answer
     return_seconds: float = 0  # of the carriage, the driver does not listen before
-    # Files that the driver needs for some scanners, given by their USB ids
-    usb_ids: tuple[str, ...] = ()
-    install: Callable[[], None] = lambda: None
+    usb_ids: tuple[str, ...] = ()  # of the scanners that need one of the following
+    install: Callable[[], None] = lambda: None  # gets files that the driver needs
+    # Bulk endpoint to read from when a scanner is stuck. If a query was cut off, for example
+    # because its process was killed, the scanner may not answer any more until this is done.
+    drain_endpoint: int | None = None
 
 
 BACKENDS = {
     "epkowa": Backend(
-        options={
-            "gamma-correction": "User defined (Gamma=1.0)",
-            # No colour matrix, keep the values of the sensor
-            **{f"cct-{index + 1}": int(index in (0, 4, 8)) for index in range(9)},
-        },
+        options={"gamma-correction": "User defined (Gamma=1.0)"},
         linear=True,
+        matrix=tuple(f"cct-{number}" for number in range(1, 10)),
         # Without 600 dpi: a scan of 600 x 300 dpi has failed with "Invalid argument" and the
         # scanner hung until it was switched off. The reason is not known yet.
         resolutions=(300, 1200, 2400, 4800),
@@ -51,6 +57,7 @@ BACKENDS = {
         return_seconds=10,
         usb_ids=("04b8:0142",),
         install=epson.install,
+        drain_endpoint=0x81,
     ),
     "hp5590": Backend(
         button_option="button-pressed",
@@ -70,3 +77,25 @@ def install_drivers(usb_ids: Iterable[str]) -> None:
     for backend in BACKENDS.values():
         if connected.intersection(backend.usb_ids):
             backend.install()
+
+
+def free_stuck_scanners(devices: dict[str, str]) -> bool:
+    """Try to get scanners back that do not answer. False if there is nothing to try.
+
+    ``devices`` holds the USB ids by their addresses.
+    """
+    tried = False
+    for backend in BACKENDS.values():
+        if backend.drain_endpoint is None:
+            continue
+        for address in [
+            address for address, usb_id in devices.items() if usb_id in backend.usb_ids
+        ]:
+            tried = True
+            try:
+                received = usb.drain(address, backend.drain_endpoint)
+            except OSError as error:
+                log.warning("cannot free the stuck scanner at %s: %s", address, error)
+            else:
+                log.warning("freed the stuck scanner at %s, %d bytes were left", address, received)
+    return tried
