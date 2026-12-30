@@ -3,10 +3,11 @@ name: Image
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
