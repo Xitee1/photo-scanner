@@ -28,9 +28,14 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
   starts a new entry. Scans can also be split off and photos combined by hand.
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
-  it, with separate settings. Enter when it was taken, a year like `1965` or a month like `07.1965`
-  is enough. Both can be added to several photos at once. Immich and other programs read the text as
-  the description and sort the photo by its date.
+  it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
+  a year or a period like `1960–1965`. Immich and other programs read the text as the description
+  and sort the photo by its date.
+- **Tags** tell for example albums apart. Immich and digiKam read them as well. Date, tags and notes
+  can be added to several photos at once.
+- **Search** over names, notes, tags and dates. Two filters show the photos that still lack a date
+  or tags.
+- **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
 - **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, and stop it if something is wrong.
 - **Sound**: a short tone tells when you can place the next photo, another one that a scan has
@@ -109,7 +114,7 @@ address to `environment`:
 | `foto-0004.tif` | Master, combined from all scans |
 | `foto-0004-1.tif`, `foto-0004-2.tif` | Scans with the paper border and a small margin |
 | `foto-0004-note-1.tif` | Scanned note |
-| `foto-0004.tif.xmp` | Your note, the date, rotation, crop and details of every scan |
+| `foto-0004.tif.xmp` | Your note, date, tags, rotation, crop and details of every scan |
 
 All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
 changed.
@@ -134,7 +139,7 @@ Immich. Entries that other programs add to it are kept.
   up the scanner.
 - **Recognising photos** compares a scan with the photos of the last two scans. Two prints of the
   same picture count as the same photo.
-- **Dates**: if only the year or month is known, other programs get its first day at 12:00.
+- **Dates**: other programs get the first day of a month, year or period, at 12:00.
 - **Sound** needs one click on the page after it was opened, browsers demand that.
 - **V330**: 600 dpi is not offered, because the scanner hung with it.
 - **Stopping** can take up to 20 seconds with the V330, because its driver does not listen while the
