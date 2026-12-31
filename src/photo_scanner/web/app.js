@@ -144,6 +144,41 @@ const WORK = {
 const REPEATED = ['toggle', 'toggle-sound', 'freshen-step'];
 const downloads = new Map(); // how far they are, and what ends them, by their marks
 
+let current = null; // what the requests that begin right now belong to
+/** Begin something under the name that its button or field has. */
+function named(name, begin) {
+  current = name;
+  try {
+    return begin();
+  } finally {
+    current = null;
+  }
+}
+/** Several places have a button that only says "Save". */
+const NAMES = { 'edit-save': 'crop', 'freshen-save': 'freshen', describe: 'describe' };
+const nameOf = (action, button) =>
+  NAMES[action]
+    ? t(NAMES[action])
+    : (button?.ariaLabel ?? button?.textContent.trim().replace(/\s+/g, ' '));
+
+/** Actions that did not reach the app. They are told once the connection is there again. */
+const lost = new Set();
+/** It is seen anyway whether another place has opened. */
+const PLACES = ['folder', 'browse', 'picker'];
+
+function noteLost(name) {
+  if (!name) return;
+  lost.add(name);
+  setTimeout(tellLost, 3000); // if only this request was lost, nothing connects again
+}
+
+function tellLost() {
+  if (!lost.size || !connection.isOpen) return;
+  const names = [...lost].map((name) => t('quoted', { name })).join(', ');
+  lost.clear();
+  showMessage(t('lost', { names }), { isError: true });
+}
+
 const isSame = (action, value) => (task) => task.action === action && task.value === value;
 const taskOf = (name) => [...tasks].findLast(({ open }) => open.includes(name));
 
@@ -153,7 +188,9 @@ async function run(action, value, event) {
   const task = { action, value, names: [], begun: performance.now(), seen: new Set() };
   Object.assign(task, WORK[action]?.());
   task.open = task.names; // those that are not ready yet
-  const answer = actions[action](value, event);
+  const button = event?.target.closest('[data-action]') ?? buttonOf(task);
+  const name = PLACES.includes(action) ? null : nameOf(action, button);
+  const answer = named(name, () => actions[action](value, event));
   if (!(answer instanceof Promise)) return render();
   tasks.add(task);
   render();
@@ -187,7 +224,10 @@ function endTasks() {
 /** The app may have started again and counts from the beginning. */
 function startCounting() {
   Object.assign(count, { asked: 0, shown: 0 });
-  for (const { end } of downloads.values()) end();
+  for (const { end } of downloads.values()) {
+    noteLost(t('download'));
+    end();
+  }
   for (const task of tasks) if (task.isAnswered) task.asked = 0;
 }
 
@@ -324,18 +364,25 @@ function setConnected(isOpen) {
   if (isOpen) {
     $('#offline')?.remove();
     for (const go of connection.waiting.splice(0)) go();
+    tellLost();
   } else if (!$('#offline')) showOffline();
   render();
 }
 
+const UNREACHED = [403, 502, 503, 504]; // it has started again with another key, or a proxy answers
+
 /** Returns nothing if the server refuses, ``onError`` gets the reason instead of a message. */
 async function api(method, path, body, onError = (text) => showMessage(text, { isError: true })) {
+  const name = current;
   const response = await fetch(`api/${path}`, {
     method,
     headers: { 'Scanner-Key': key, ...(body && { 'Content-Type': 'application/json' }) },
     body: body ? JSON.stringify(body) : undefined,
   }).catch(() => null);
-  if (!response) return undefined; // a message tells it as long as there is no connection
+  if (!response || UNREACHED.includes(response.status)) {
+    noteLost(name); // until then a message tells that there is no connection
+    return undefined;
+  }
   if (response.ok) {
     count.asked = Math.max(count.asked, Number(response.headers.get('Photos-Asked')));
     return response.status === 200 ? response.json() : null;
@@ -524,7 +571,9 @@ let isOutdated = false; // the app was updated and has other ones
 function followUpdate() {
   const isEntering = document.activeElement.matches('input:not([type=range]),textarea');
   const isWaiting = unsaved.length || turns.size || Object.keys(view.wrong).length;
-  if (!isOutdated || isEntering || isWaiting || view.dialog || view.edit || view.picker) return;
+  const isReading = $('#snackbar [data-kind=error]');
+  if (!isOutdated || isEntering || isWaiting || isReading) return;
+  if (view.dialog || view.edit || view.picker) return;
   isOutdated = false;
   location.reload();
 }
@@ -1309,7 +1358,10 @@ async function sendTurns() {
       continue;
     }
     Object.assign(entry, { isSending: true, sent: open, open: 0 });
-    const done = await api('POST', `${photoPath(name)}/turn`, { degrees: open, file });
+    const label = t(`turn_${file ? 'note' : 'photo'}_${(open + 360) % 360 === 270 ? 'left' : 'right'}`);
+    const done = await named(label, () =>
+      api('POST', `${photoPath(name)}/turn`, { degrees: open, file }),
+    );
     entry.isSending = false;
     if (done === undefined) turns.delete(turnKey(entry.name, entry.file));
   }
@@ -3713,8 +3765,11 @@ function showMessage(text, { undo, isError = false } = {}) {
   Object.assign(message.dataset, { undo: undo ?? '', kind });
   if (!undo) $(`#snackbar [data-undo=""][data-kind=${kind}]`)?.remove();
   $('#snackbar').append(message);
-  const leave = () =>
-    message.matches(':hover, :focus-within') ? setTimeout(leave, 1000) : message.remove();
+  const leave = () => {
+    if (message.matches(':hover, :focus-within')) return setTimeout(leave, 1000);
+    message.remove();
+    followUpdate();
+  };
   setTimeout(leave, Math.max(undo || isError ? 10000 : 5000, text.length * READING));
 }
 
@@ -4568,6 +4623,7 @@ document.addEventListener('input', ({ target }) => {
 document.addEventListener('change', async ({ target }) => {
   if (isReplacing) return;
   const { name, value } = target;
+  const save = (begin) => named($('span', target.closest('.field'))?.textContent, begin);
   if (target.dataset.area) return joinAreas();
   if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
   if (target.dataset.freshen) return finishSlider();
@@ -4575,20 +4631,26 @@ document.addEventListener('change', async ({ target }) => {
   if (!name || ['search', 'address', 'title'].includes(name) || view.dialog?.kind === 'describe')
     return;
   if (name === 'scanner') {
-    await saveSettings((settings) => (settings.scanner = value));
+    await save(() => saveSettings((settings) => (settings.scanner = value)));
   } else if ($('#side').contains(target)) {
-    await saveScannerSettings((settings) => {
-      const quality = settings[view.kind];
-      quality[name] = name === 'color' ? value : Number(value);
-      if (!server.settings.capabilities.dpi_y.length) quality.dpi_y = quality.dpi_x;
-    });
+    await save(() =>
+      saveScannerSettings((settings) => {
+        const quality = settings[view.kind];
+        quality[name] = name === 'color' ? value : Number(value);
+        if (!server.settings.capabilities.dpi_y.length) quality.dpi_y = quality.dpi_x;
+      }),
+    );
   } else if ($('#dialog').contains(target)) {
     if (name.startsWith('button-'))
-      await saveScannerSettings((settings) => (settings.buttons[name.slice(7)] = value));
+      await save(() =>
+        saveScannerSettings((settings) => (settings.buttons[name.slice(7)] = value)),
+      );
     else
-      await saveSettings((settings) => {
-        settings[name] = ['digits', 'margin'].includes(name) ? Number(value) : value;
-      });
+      await save(() =>
+        saveSettings((settings) => {
+          settings[name] = ['digits', 'margin'].includes(name) ? Number(value) : value;
+        }),
+      );
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
     const { photo } = view;

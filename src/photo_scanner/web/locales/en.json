@@ -382,6 +382,8 @@
   "download_failed": "The download did not work.",
   "reading_back": "Reading the back",
   "deleting_raws": "Deleting raw scans",
+  "quoted": "“{name}”",
+  "lost": "The connection to the app was lost. This may not have worked: {names}",
   "waits": "Waiting for the network drive",
   "stop": "Stop",
   "stopping": "Stopping",

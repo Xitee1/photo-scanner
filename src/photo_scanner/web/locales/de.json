@@ -382,6 +382,8 @@
   "download_failed": "Der Download hat nicht geklappt.",
   "reading_back": "Rückseite wird gelesen",
   "deleting_raws": "Rohscans werden gelöscht",
+  "quoted": "„{name}“",
+  "lost": "Die Verbindung zur App war unterbrochen. Vielleicht hat das nicht geklappt: {names}",
   "waits": "Wartet auf das Netzlaufwerk",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",

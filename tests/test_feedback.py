@@ -179,3 +179,17 @@ def test_an_editor_opens_again_if_nothing_was_saved(app, page, monkeypatch, edit
     page.get_by_role("button", name="Save").click()
     expect(slider).to_have_count(0)
     until(lambda: {"edited", "freshen"} & photos(app)["foto-0001"]["master"].keys())
+
+
+def test_an_action_that_was_lost_is_named(app, page):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.route("**/turn", lambda route: route.abort())
+    page.get_by_role("button", name="Turn photo right").click()
+    expect(page.locator("#snackbar")).to_contain_text("“Turn photo right”")
+    page.keyboard.press("Delete")
+    page.route("**/photos/delete", lambda route: route.fulfill(status=502))
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    expect(page.locator("#snackbar")).to_contain_text("“Delete”")
+    assert "foto-0001" in photos(app)
