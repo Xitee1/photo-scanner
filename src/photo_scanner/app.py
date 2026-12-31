@@ -281,7 +281,9 @@ def _get_key(response: Response) -> dict:
 async def _disk_error(_: Request, error: OSError) -> JSONResponse:
     """A folder cannot be reached or a disk is full. Then nothing was changed."""
     log.warning("cannot change the files: %s", error)
-    key = "unsettled" if isinstance(error, Unsettled) else "not_changed"
+    is_full = await asyncio.to_thread(service.library.is_full)
+    key = "drive_full" if is_full else "not_changed"
+    key = "unsettled" if isinstance(error, Unsettled) else key
     return JSONResponse({"key": key, "params": {}}, status_code=409)
 
 

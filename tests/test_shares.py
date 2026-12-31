@@ -3,6 +3,7 @@
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -238,3 +239,28 @@ def test_app_ended_while_a_scan_was_kept(app, monkeypatch, end):
         assert again.open_library() and troubles(again) == expected and not again._late()
     assert not [path for path in shelf.iterdir() if path.is_file()]
     assert list((shelf / "broken").iterdir())
+
+
+def test_drive_is_full(app, monkeypatch):
+    """With SSHFS the error itself only says that writing has failed."""
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    write, info = images.write, os.statvfs(app.library.folder)
+    assert not app.library.is_full()
+
+    def fail(*args: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    space = SimpleNamespace(f_bavail=100, f_frsize=info.f_frsize)
+    monkeypatch.setattr(os, "statvfs", lambda path: space)
+    monkeypatch.setattr(changes, "write_safely", fail)
+    with pytest.raises(RequestError, match="drive_full"):
+        app.delete_photos(["foto-0001"])
+    monkeypatch.setattr(images, "write", fail)
+    scan(app, "photo")
+    assert troubles(app) == ["scan_needs_space"]
+    monkeypatch.undo()
+    assert images.write is write
+    app.try_again()
+    wait(app)
+    assert not troubles(app) and len(app.library.photos()) == 2

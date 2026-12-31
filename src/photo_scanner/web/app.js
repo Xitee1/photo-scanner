@@ -45,6 +45,21 @@ const view = {
   seen: null, // the photo that was open last, the overview goes on there
 };
 let loaded = false; // the photos of the folder have arrived
+let isSlow = false; // the drive has not answered for some seconds, a NAS may be waking up
+const SLOW = 3000; // ms
+
+/** Say that the drive does not answer, unless the function that this returns is called in time. */
+function waitForDrive() {
+  const timer = setTimeout(() => {
+    isSlow = true;
+    render();
+  }, SLOW);
+  return () => {
+    clearTimeout(timer);
+    isSlow = false;
+  };
+}
+let stopWaiting = () => {}; // for the photos of a folder
 
 /** A name in a sentence, a new line must not begin after its hyphen. */
 const whole = (name) => name.replaceAll('-', '\u2011');
@@ -118,7 +133,7 @@ async function api(method, path, body, onError = (text) => showMessage(text)) {
   if (!response) return undefined; // a message tells it as long as there is no connection
   if (response.ok) return response.status === 200 ? response.json() : null;
   const error = response.status === 409 ? await response.json() : { key: 'invalid' };
-  onError(messageText(error));
+  onError(messageText(error), error.key);
   return undefined;
 }
 
@@ -137,15 +152,16 @@ function messageText({ key, params = {} }) {
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
 /** One change after the other, so that an older one never wins. */
 let saving = Promise.resolve();
-let unsaved = 0; // changes that the app does not have yet
+const unsaved = []; // changes that the app does not have yet
 const savePhoto = (name, change, onError) => {
-  unsaved += 1;
+  const entry = { name, change };
+  unsaved.push(entry);
   const known = entered.get(name) ?? { open: 0 };
   known.open += 1;
   for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
   entered.set(name, known);
   showEntered();
-  saving = saving.catch(() => {}).then(() => sendChange(name, change, onError));
+  saving = saving.catch(() => {}).then(() => sendChange(entry, onError));
   return saving
     .then((saved) => {
       if (saved !== undefined) return saved;
@@ -153,7 +169,7 @@ const savePhoto = (name, change, onError) => {
     })
     .finally(() => {
       known.open -= 1;
-      unsaved -= 1;
+      unsaved.splice(unsaved.indexOf(entry), 1);
     });
 };
 
@@ -169,21 +185,35 @@ function showEntered() {
   }
 }
 
-/** Nothing that was typed gets lost while the app cannot be reached. */
-async function sendChange(name, change, onError) {
+const DRIVE_TROUBLE = ['drive_full', 'not_changed', 'unsettled'];
+
+/** Nothing that was typed gets lost while the app or the drive cannot be reached. */
+async function sendChange(entry, onError) {
+  const { name, change } = entry;
   for (;;) {
     await whenConnected();
     let isRefused = false;
-    const refused = (reason) => {
+    let pause = 500; // that the connection is lost is noticed a moment later
+    const refused = (reason, key) => {
+      if (DRIVE_TROUBLE.includes(key) && !change.name) {
+        if (!entry.reason) showMessage(reason);
+        entry.reason = `${t('not_yet')} ${reason}`;
+        if (view.photo === name && 'taken' in change) refuse('taken', change.taken)(entry.reason);
+        pause = 5000;
+        return render();
+      }
       isRefused = true;
       (onError ?? showMessage)(reason);
     };
     const saved = await api('PATCH', photoPath(name), change, refused);
-    if (saved !== undefined || isRefused) return saved;
-    await new Promise((go) => setTimeout(go, 500)); // that it is lost is noticed a moment later
+    if (saved !== undefined || isRefused) {
+      if (entry.reason && view.photo === name && !isRefused) delete view.wrong.taken;
+      return saved;
+    }
+    await new Promise((go) => setTimeout(go, pause));
   }
 }
-addEventListener('beforeunload', (event) => unsaved && event.preventDefault());
+addEventListener('beforeunload', (event) => unsaved.length && event.preventDefault());
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
   `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
@@ -276,6 +306,7 @@ function receive({ type, ...data }) {
     if (!loaded) followAddress();
     else noteArrival(known, hadPending);
     loaded = true;
+    stopWaiting();
     if (view.trash) loadTrash();
     render();
     if (view.edit?.hasFailed) {
@@ -590,7 +621,7 @@ function renderSide() {
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible ? '' : 'disabled'}
+        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible && !view.isAsking ? '' : 'disabled'}
       ${reason ? `title="${reason}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
@@ -618,6 +649,7 @@ function renderSide() {
       ${canScan || isConnecting ? '' : troubleBox(notReady())}
       ${canScan && running && scanner.stuck ? troubleBox(t('stuck')) : ''}
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
+      ${view.isAsking && isSlow ? troubleBox(t('drive_slow')) : ''}
       ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
@@ -1109,8 +1141,8 @@ function scrollToTop() {
 }
 
 function overview() {
-  if (!loaded) {
-    const html = `<div class="overview">${openPath()}<div class="loading">${endlessBar}</div></div>`;
+  if (!loaded || view.isOpening) {
+    const html = `<div class="overview">${openPath()}<div class="loading">${endlessBar}${isSlow ? t('drive_slow') : ''}</div></div>`;
     return { html, items: [] };
   }
   if (view.review) return reviewed();
@@ -1247,6 +1279,8 @@ const tops = new Map(); // how far the folders were scrolled when they were left
 function show(folder, isBack = false) {
   tops.set(view.folder, view.top);
   loaded = false;
+  stopWaiting();
+  stopWaiting = waitForDrive();
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
@@ -1257,7 +1291,18 @@ function show(folder, isBack = false) {
 
 /** Go to a folder. New scans go there from now on, one that is running keeps its folder. */
 async function goTo(folder) {
-  if (folder !== server.scanner.destination && !(await scanTo(folder))) return;
+  if (folder !== server.scanner.destination) {
+    const stop = waitForDrive();
+    const timer = setTimeout(() => {
+      view.isOpening = true;
+      render();
+    }, 400); // mostly the answer is there before
+    const isThere = await scanTo(folder);
+    stop();
+    clearTimeout(timer);
+    view.isOpening = false;
+    if (!isThere) return;
+  }
   if (folder === view.folder) return;
   const path = folderPath(view.folder);
   const isBack = path.includes(folder);
@@ -1688,6 +1733,7 @@ function details(photo) {
     if (shown.size_mm) add('size', millimetres(shown.size_mm));
     add('file', megabytes(shown.bytes));
   }
+  const unsent = unsaved.find((entry) => entry.name === photo.name && entry.reason)?.reason;
   let title = t('master');
   if (file) title = t(notes.includes(file) ? 'note_n' : 'scan_n', { n: file.number });
   const row = (entry, name) =>
@@ -1696,6 +1742,7 @@ function details(photo) {
   return `<div class="details" data-scroll="details">
     <header>${t('details')}<span class="spacer"></span>
       ${iconButton('details', 'close', t('close'))}</header>
+    ${unsent ? troubleBox(escape(unsent)) : ''}
     ${input('name', t('name'), titleOf(photo.name))}
     ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
@@ -3312,12 +3359,18 @@ const actions = {
     view.dialog.streaks = view.dialog.streaks.filter((_, other) => other !== Number(index));
   },
   'note-for': (photo) => api('PUT', 'scans/note', { photo }),
-  scan() {
+  async scan() {
     const { photo, folder } = view;
-    if (view.kind === 'note')
-      return api('POST', 'scans', { kind: 'note', photo: photo ?? server.noted, folder });
-    if (photo) return api('POST', 'scans', { kind: 'scan', photo, folder });
-    return api('POST', 'scans', { kind: server.settings.scan_button, folder });
+    const request = { kind: server.settings.scan_button, folder };
+    if (photo) Object.assign(request, { kind: 'scan', photo });
+    if (view.kind === 'note') Object.assign(request, { kind: 'note', photo: photo ?? server.noted });
+    view.isAsking = true;
+    render();
+    const stop = waitForDrive();
+    await api('POST', 'scans', request);
+    stop();
+    view.isAsking = false;
+    render();
   },
   stop: () => api('DELETE', 'scans'),
   slot(kind) {

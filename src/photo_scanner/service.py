@@ -87,8 +87,8 @@ CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 # What the scan before the next one has met with, it stays visible until then
 LASTING = {"scan_broken", "too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
-# As long as there are such scans
-WAITING = {"not_saved", "not_safe", "scan_waits", "scan_elsewhere"}
+HERE = {"not_saved", "scan_needs_space", "scan_waits"}
+WAITING = {*HERE, "not_safe", "scan_elsewhere"}  # as long as there are such scans
 # Parts of what the drivers say, and what helps then
 FAULTS = {
     "disconnected": "scanner_gone",
@@ -750,7 +750,8 @@ class Service:
                 raise
             if isinstance(error, Unsettled):
                 raise RequestError("unsettled") from error
-            raise RequestError(key, **params) from error
+            is_full = self.library.is_full()
+            raise RequestError("drive_full" if is_full else key, **params) from error
         for old, new in change.moves:
             for mark, (path, capture) in self._being_read.items():
                 if path == old:
@@ -1225,7 +1226,7 @@ class Service:
             if self.is_open:  # before that nobody knows what lies on the disk of the computer
                 are_from_here = {self._is_from_here(scan) for scan in scans}
                 over |= {"scan_elsewhere"} if False not in are_from_here else set()
-                over |= {"not_saved", "scan_waits"} if True not in are_from_here else set()
+                over |= HERE if True not in are_from_here else set()
             self._troubles = [one for one in self._troubles if one["key"] not in over]
 
     def _ask(self, keys: list[str], request: Request, seen: Seen) -> None:
@@ -2054,6 +2055,8 @@ class Service:
             self._warn("scan_waits", folder=scan.place)
         elif isinstance(error, RequestError):
             self._tell(error)
+        elif self.library.is_full(scan.image.nbytes):
+            self._warn("scan_needs_space")
         else:
             self._warn("not_saved")
 
@@ -2638,9 +2641,10 @@ class Service:
                 self._rebuild(name)
         except RequestError as error:
             self._tell_once(name, error)
-        except Exception:
+        except Exception as error:
             log.exception("cannot make the master of %s", name)
-            self._tell_once(name, RequestError("job_failed"))
+            is_full = isinstance(error, OSError) and self.library.is_full()
+            self._tell_once(name, RequestError("drive_full" if is_full else "job_failed"))
         self._emit_all()
 
     def _tell_once(self, name: str, error: RequestError) -> None:

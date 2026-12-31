@@ -49,6 +49,7 @@ from photo_scanner.workers import at_once
 log = logging.getLogger(__name__)
 
 UNFINISHED = "unfinished.json"
+LEAST_SPACE = 20_000_000  # bytes, below that not even the lists of the app may fit
 LONGEST = 255  # bytes in the name of a file
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 _GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
@@ -196,6 +197,14 @@ class Library:
                 return True
         except OSError:
             return False
+
+    def is_full(self, need: int = 0) -> bool:
+        """Whether there is too little space. Many shares only say that writing has failed."""
+        try:
+            info = os.statvfs(self.folder)
+        except OSError:
+            return False
+        return info.f_bavail * info.f_frsize < max(need, LEAST_SPACE)
 
     def nearest(self, folder: str) -> str:
         """The folder itself, or if it is gone the first one above it that is there."""

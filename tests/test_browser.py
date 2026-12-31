@@ -969,3 +969,53 @@ def test_asks_before_another_folder_is_used_while_photos_wait(app, page):
     side.get_by_role("button", name="Save here").click()
     expect(side.get_by_role("alert")).to_have_count(0)
     expect(tile(page, "foto-0001")).to_be_visible()
+
+
+def test_note_is_kept_until_the_drive_has_space(app, page, monkeypatch):
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(page, app)
+    write, update = app.library.is_full, app.update_photo
+
+    def fail(*args: object, **changes: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(app, "update_photo", fail)
+    monkeypatch.setattr(app.library, "is_full", lambda need=0: True)
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    note = page.get_by_role("textbox", name="Note")
+    note.fill("Oma")
+    note.press("Tab")
+    unsent = page.locator(".details").get_by_role("alert")
+    expect(unsent).to_contain_text("Not saved yet. The drive with the photos is full.")
+    page.get_by_role("button", name="Next photo").click()
+    expect(page.locator(".toolbar b")).to_have_text("foto-0002.tif")
+    expect(unsent).to_have_count(0)
+    app.show_photos()  # the app itself does not know the text yet
+    page.get_by_role("button", name="Previous photo").click()
+    expect(note).to_have_value("Oma")
+    expect(unsent).to_be_visible()
+    monkeypatch.setattr(app.library, "is_full", write)
+    monkeypatch.setattr(app, "update_photo", update)
+    expect(unsent).to_have_count(0)
+    assert photos(app)["foto-0001"]["note"] == "Oma"
+
+
+def test_drive_needs_a_while_to_answer(app, page, monkeypatch):
+    app.new_folder("", "Album")
+    app.scanner.lay(draw_photo(), 2)
+    gate, look = threading.Event(), app.library.usual.look
+    monkeypatch.setattr(app.library.usual, "look", lambda: gate.wait(20) and look())
+    side = page.locator("#side")
+    button = side.get_by_role("button", name="Scan", exact=True).last
+    button.click()
+    expect(button).to_be_disabled(timeout=1000)
+    expect(side.get_by_role("alert")).to_contain_text("does not answer")
+    page.get_by_role("button", name="Album").click()
+    expect(page.locator("#main .loading")).to_contain_text("does not answer")
+    gate.set()
+    until(lambda: app.library.photos(), "there is no scan")
+    wait(app)
+    expect(side.get_by_role("alert")).to_have_count(0)
+    expect(page.locator("#main .loading")).to_have_count(0)
