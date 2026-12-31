@@ -349,6 +349,11 @@ def _post_split(name: str, body: SplitBody) -> None:
     service.split(name, body.file)
 
 
+@app.put("/api/photos/{name}/turn/confirmed", status_code=204)
+def _put_confirmed(name: str) -> None:
+    service.confirm_turn(name)
+
+
 @app.post("/api/photos/{name}/separate", status_code=202)
 def _post_separate(name: str, body: SplitBody) -> None:
     service.separate(name, body.file)

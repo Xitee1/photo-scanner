@@ -916,6 +916,18 @@ input[type='range'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.name .icon-button {
+  width: 24px;
+  height: 24px;
+  margin: -2px 0;
+}
+.name .icon-button .icon {
+  width: 18px;
+  height: 18px;
+}
+.toolbar .button {
+  color: #fff;
+}
 .warning {
   color: var(--error);
 }

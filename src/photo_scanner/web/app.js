@@ -29,6 +29,7 @@ const view = {
   picker: null, // the open calendar for the date
   search: '',
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
+  check: false, // only photos that have something to check
 };
 let loaded = false; // the photos have arrived
 
@@ -285,7 +286,15 @@ const searchBar = () =>
         aria-pressed="${view.missing.has(what)}">${view.missing.has(what) ? icon('check') : ''}
         ${t(`without_${what}`)}</button>`,
     )
-    .join('')}`;
+    .join('')}${checkFilter()}`;
+
+/** Only there if it is of use. */
+function checkFilter() {
+  const count = server.photos.filter(hasToCheck).length;
+  if (!count && !view.check) return '';
+  return `<button class="chip filter" data-action="toggle-check" aria-pressed="${view.check}">
+    ${view.check ? icon('check') : ''}${t('to_check', { n: count })}</button>`;
+}
 
 const zoomLevel = () => localStorage.getItem('zoom') ?? 160;
 
@@ -587,7 +596,13 @@ function gridItem(photo) {
       ${busy ? busyBox(t('busy')) : ''}
     </div>
     <div class="name caption"><span title="${escape(photo.note)}">${escape(name)}</span>
-      ${master?.check_turn ? `<span class="warning" title="${t('check_turn')}">${icon('warning')}</span>` : ''}
+      ${
+        master?.check_turn && !busy
+          ? `<span class="warning" title="${t('check_turn')}">${icon('warning')}</span>
+            <button class="icon-button" data-action="confirm-turn" ${id} title="${t('turn_is_right')}"
+              aria-label="${t('turn_is_right')}">${icon('check')}</button>`
+          : ''
+      }
     </div>
   </div>`;
 }
@@ -607,9 +622,14 @@ const overview = () =>
 
 // --- Search -----------------------------------------------------------------
 
+/** The direction is not certain, a date is suggested or a scan could not be used. */
+const hasToCheck = ({ master, scans, suggested }) =>
+  master?.check_turn || suggested.length || scans.some((scan) => scan.used === false);
+
 /** A photo is found if it has all words of the search and lacks what is missing. */
 function isFound(photo) {
   if ([...view.missing].some((what) => photo[what].length)) return false;
+  if (view.check && !hasToCheck(photo)) return false;
   const { name, note, tags, taken } = photo;
   const text = [name, note, ...tags, dateText(taken), dateDigits(taken)].join('\n').toLowerCase();
   const [first, last = first] = taken.split('/').map((day) => day.slice(0, 4));
@@ -625,6 +645,7 @@ function isFound(photo) {
 function clearSearch() {
   view.search = '';
   view.missing.clear();
+  view.check = false;
   if ($('#search')) $('#search').value = '';
 }
 
@@ -659,7 +680,14 @@ function viewer(photo) {
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && !isNote && scans.length > 1;
   const canSeparate = file && !isNote;
-  const tools = `${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
+  const isUnsure = master?.check_turn && !file;
+  const confirm = isUnsure
+    ? button('confirm-turn', t('turn_is_right'), 'text', {
+        iconName: 'check',
+        attributes: `data-value="${escape(photo.name)}" title="${t('check_turn')}" ${locked}`,
+      })
+    : '';
+  const tools = `${confirm}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${locked}`)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${locked}`)}
@@ -2136,6 +2164,7 @@ function followAddress() {
   view.search = query.get('search') ?? '';
   const missing = (query.get('without') ?? '').split(',');
   view.missing = new Set(missing.filter((what) => ['taken', 'tags'].includes(what)));
+  view.check = query.has('check');
   if ($('#search')) $('#search').value = view.search;
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
   open(name || null, file ?? null);
@@ -2148,6 +2177,7 @@ function updateAddress() {
   const query = new URLSearchParams();
   if (view.search.trim()) query.set('search', view.search.trim());
   if (view.missing.size) query.set('without', [...view.missing].join());
+  if (view.check) query.set('check', '');
   if (view.glass) query.set('glass', '');
   const search = query.size ? `?${query}` : '';
   if (hash === location.hash && search === location.search) return;
@@ -2295,6 +2325,11 @@ const actions = {
     clearSearch();
     $('#search')?.focus();
   },
+  'toggle-check'() {
+    view.check = !view.check;
+    searchChanged();
+  },
+  'confirm-turn': (name) => api('PUT', `${photoPath(name)}/turn/confirmed`),
   'toggle-missing'(what) {
     if (!view.missing.delete(what)) view.missing.add(what);
     searchChanged();

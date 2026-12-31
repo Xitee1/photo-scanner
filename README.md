@@ -40,8 +40,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   back, anything less certain is suggested.
 - **Tags** tell for example albums apart. Immich and digiKam read them as well. Date, tags and notes
   can be added to several photos at once.
-- **Search** over names, notes, tags and dates. Two filters show the photos that still lack a date
-  or tags.
+- **Search** over names, notes, tags and dates. Filters show the photos that still lack a date or
+  tags, or that have something to check.
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
 - **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, also enlarged, and stop it if

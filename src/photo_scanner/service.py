@@ -1594,6 +1594,14 @@ class Service:
             self._moving.discard(name)
 
     @_alone
+    def confirm_turn(self, name: str) -> None:
+        """The direction that was detected is right, the master stays as it is."""
+        sidecar = self.library.read_sidecar(self._photo(name))
+        sidecar.setdefault("master", {})["check_turn"] = False
+        self.library.write_sidecar(name, sidecar)
+        self.emit_photos()
+
+    @_alone
     def edit(self, name: str, turn: int, angle: float, crop: list[float]) -> None:
         photo = self._photo(name)
         if not photo.scans:

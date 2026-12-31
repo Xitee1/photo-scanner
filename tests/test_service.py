@@ -1012,6 +1012,20 @@ def test_chooses_the_photo_for_a_note(app):
     assert (shown["last"], shown["noted"]) == (["foto-0003"], "foto-0003")
 
 
+def test_confirms_the_direction(app, monkeypatch):
+    monkeypatch.setattr(orientation, "detect", lambda image: (0, 0.4))
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    before = state(app)["master"]
+    assert before["check_turn"]
+    app.confirm_turn("foto-0001")
+    assert not app.is_working
+    assert state(app)["master"] == before | {"check_turn": False}
+    app.edit("foto-0001", 0, 2.5, before["crop_mm"])
+    wait(app)
+    assert not state(app)["master"]["check_turn"]
+
+
 def test_tells_when_the_next_photo_can_be_placed(app):
     ready = []
 
