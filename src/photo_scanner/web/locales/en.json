@@ -336,6 +336,7 @@
   "message_recognised": "Recognised as another scan of {name}",
   "message_separated": "Separated into {names}",
   "message_only_one_photo": "Only one photo found",
+  "message_scan_left": "Does not show {name} and is now {new}",
   "message_split": "{file} is now {name}",
   "message_merged": "Combined {n} photos into {name}",
   "no_driver": "Could not download the scanner driver. Check the internet connection."

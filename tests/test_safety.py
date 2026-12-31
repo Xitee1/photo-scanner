@@ -505,6 +505,8 @@ def test_rejected_scan_leaves_the_others_alone(app):
     wait(app)
     app.scanner.lay(draw_photo(seed=7)[:, ::-1], 0)
     scan(app, "scan", "foto-0001")
+    app.undo(last_undo(app))  # or it is a photo of its own
+    wait(app)
     assert state(app)["scans"][1]["used"] is False
     app.turn("foto-0001", 90)
     wait(app)

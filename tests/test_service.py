@@ -271,6 +271,56 @@ def test_split_and_merge(app):
     assert not [name for name in files if name.startswith("foto-0002")]
 
 
+def test_a_scan_added_to_the_wrong_photo_becomes_one(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", tags=["Oma"])
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(app, "scan", "foto-0001")
+    assert names_and_scans(app) == {"foto-0001": 1, "foto-0002": 1}
+    assert not photos(app)["foto-0002"]["tags"]
+    [left] = [event for event in app.events if event["key"] == "scan_left"]
+    assert left["params"] == {"name": "foto-0001", "new": "foto-0002"}
+    app.update_photo("foto-0001", "Garden")
+    app.undo(left["undo"])
+    wait(app)
+    assert names_and_scans(app) == {"Garden": 2}
+    with pytest.raises(RequestError):
+        app.undo(left["undo"])
+
+
+def test_undo_while_the_master_of_the_new_photo_is_made(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    began, go_on = threading.Event(), threading.Event()
+    make = app._make_master
+
+    def slow(name: str, *args: object) -> Callable:
+        if name == "foto-0002" and not began.is_set():
+            began.set()
+            assert go_on.wait(20)
+        return make(name, *args)
+
+    monkeypatch.setattr(app, "_make_master", slow)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    app.request(Request("scan", "foto-0001"))
+    assert began.wait(30)
+    [left] = [event for event in app.events if event["key"] == "scan_left"]
+    app.undo(left["undo"])
+    app.scanner.lay(draw_photo(seed=3), 0)
+    app.request(Request("photo"))  # it gets the name that is free again
+    while "foto-0002" not in photos(app):
+        time.sleep(0.01)
+    go_on.set()
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 1}
+    master = conftest.display(images.read(app.library.folder / "foto-0002.tif"))
+    original = draw_photo(seed=3)[51:-51, 51:-51]
+    same_size = images.resize(master, original.shape[1], original.shape[0])
+    assert np.abs(same_size - original).mean() < 0.05
+    assert not list(app.library.folder.glob(".*.part*"))
+
+
 def test_a_photo_that_was_scanned_as_a_note(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

@@ -96,6 +96,7 @@ class ScanEntry(TypedDict, total=False):
     position_mm: list[float]
     turn: int  # quarter turns clockwise since the scan, they lose nothing
     used: bool
+    added: bool  # by hand and not compared yet, it may show another photo
     angle_on_glass: float
     size_mm: list[float]
     dates: list[str]  # that were read on a note

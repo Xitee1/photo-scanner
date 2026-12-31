@@ -311,6 +311,7 @@ class Service:
         self._backs = Reader(self._on_back, self._masters.room)
         self._being_read: dict[object, Path] = {}  # notes, by the marks that the reader gets
         self._entered: dict[str, tuple[str, str]] = {}  # photos and dates from stamps, by undo keys
+        self._left: dict[str, tuple[str, str]] = {}  # photos and those that came from their scans
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
         self._has_ended = threading.Event()
@@ -518,6 +519,7 @@ class Service:
         self._noted = {follow(place): follow(name) for place, name in self._noted.items()}
         self._entered = {key: (follow(name), day) for key, (name, day) in self._entered.items()}
         self._assigned = {version: follow(name) for version, name in self._assigned.items()}
+        self._left = {key: tuple(map(follow, names)) for key, names in self._left.items()}
         self._halted = {follow(name) for name in self._halted}
         self._too_large = {follow(name) for name in self._too_large}
         self._being_read = {
@@ -1490,6 +1492,8 @@ class Service:
                     place = self._free_place(path)
                 change.add(temporary, place)
                 sidecar.setdefault("scans", []).append({"file": place.name, **entry})
+                if scan.kind == "scan" and not scan.is_new:
+                    sidecar["scans"][-1]["added"] = True
                 if scan.is_new:
                     options = {
                         "cut_border": scan.options["cut_border"],
@@ -1759,8 +1763,11 @@ class Service:
                 geometry = automatic
                 if master.get("edited"):
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
-            elif not (alignment := self._align(first, (path, small))):
-                self._message("scan_does_not_match", file=self.library.name(path))
+            elif not (alignment := self._align(first, (path, small))) or (
+                entry.get("added") and not self._is_same(first[1], geometry, small)
+            ):
+                if not entry.get("added"):  # or it becomes a photo of its own
+                    self._message("scan_does_not_match", file=self.library.name(path))
                 return path.name
             check()
             layers.append(processing.make_layer(scan, frame, geometry, alignment, common))
@@ -1779,6 +1786,17 @@ class Service:
             entries[path]["used"] = path.name in angles
         picture = processing.combine(layers, common.dpi, common.matrix)
         return Combined(picture, common.dpi, geometry, automatic, list(angles))
+
+    @staticmethod
+    def _is_same(first: Scan, geometry: Geometry, other: Scan) -> bool:
+        """Whether two scans show the same photo, not only one from the same place."""
+        picture, dpi = processing.build_master([first], [None], geometry)
+        known = Scan(images.to_bits(picture, 8), (dpi, dpi))
+        try:
+            alignment = processing.align(known, other)
+        except processing.NoMatchError:
+            return False
+        return processing.similarity(known, other, alignment) >= processing.SAME_PHOTO
 
     @staticmethod
     def _kind(path: Path, entry: ScanEntry) -> tuple[tuple[int, int], int, np.ndarray | None]:
@@ -1895,10 +1913,12 @@ class Service:
                 save = self._make_master(name, files, check)
                 with self._lock:
                     check()
-                    save()
+                    strangers = save()
                     self._made[name] = change
                     self._before.pop(name, None)
                     self._is_made(name)
+                    for file in strangers:
+                        self._leave(name, file)
                 return
             except Exception as error:
                 for temporary in files.values():
@@ -1914,8 +1934,10 @@ class Service:
 
     def _make_master(
         self, name: str, files: dict[Path, Path], check: Callable[[], None]
-    ) -> Callable[[], None]:
+    ) -> Callable[[], list[str]]:
         """Write the new files next to their places. Returns what puts them there.
+
+        This tells which new scans show another photo.
 
         ``files`` gets the new files by their places. ``check`` stops everything if it is in vain.
         """
@@ -1951,7 +1973,7 @@ class Service:
             },
         )
 
-        def save() -> None:
+        def save() -> list[str]:
             master["bytes"] = files[master_path].stat().st_size
             # Everything else may have changed since, and new scans may have come.
             before = self.library.photo(name)
@@ -1959,6 +1981,7 @@ class Service:
             is_own = before.master and _is_own(before.master, now)
             known = {entry["file"] for entry in sidecar["scans"]}
             new = [entry for entry in now.get("scans", []) if entry["file"] not in known]
+            added = [entry for entry in sidecar["scans"] if entry.pop("added", False)]
             now |= {"master": master, "scans": [*sidecar["scans"], *new]}
             with self._change() as change:
                 if before.master and is_own:
@@ -1977,6 +2000,7 @@ class Service:
             self._keep_plain(name, master_path, plain)
             self._emptied.pop(name, None)
             self._message("saved", file=self.library.name(master_path))
+            return [entry["file"] for entry in added if entry["used"] is False]
 
         return save
 
@@ -2107,6 +2131,8 @@ class Service:
         for version, photo_name in self._assigned.items():
             if photo_name == name:
                 self._assigned[version] = new_name
+        for key, names in self._left.items():
+            self._left[key] = tuple(new_name if one == name else one for one in names)
 
     def update_settings(self, new: Settings) -> None:
         is_other = new.scanner != self.settings.scanner
@@ -2545,6 +2571,9 @@ class Service:
                 return
             if key in self._moves:
                 self._move_back(key)
+                return
+            if key in self._left:
+                self._return(*self._left.pop(key))
                 return
             key = self._key_now(key)
             details = self._deleted(key)
@@ -3084,51 +3113,85 @@ class Service:
             path = next((path for path in photo.scans.values() if path.name == file), None)
             if not path or len(photo.scans) < 2:
                 raise RequestError("unknown_photo", name=file)
-            sidecar = self.library.read_sidecar(photo)
-            options = (*MASTER_OPTIONS, "freshen")
-            master = sidecar.get("master", {})
-            new_master = {key: master[key] for key in options if key in master}
-            entry = self._take_out(photo, sidecar, path)
-            new_name = self.library.free_name(self._next_name(folder_of(name)))
-            new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
-            if sidecar["master"].get("first", {}).get("file") == path.name:
-                sidecar["master"]["first"]["file"] = new_path.name
-            if entry.get("used"):  # its direction is already known
-                new_master |= {"turn": entry.get("turn", 0), "check_turn": False}
-            scans = [{**entry, "file": new_path.name}] if entry else []
-            new_sidecar = {"tags": sidecar.get("tags", []), "master": new_master, "scans": scans}
-            new_sidecar["keep_scans"] = sidecar.get("keep_scans", False)
-            with self._change(masters=[name, new_name]) as change:
-                change.move(path, new_path)
-                self.library.put_sidecar(change, new_name, new_sidecar, None)
-                self._put_sidecar(change, photo, sidecar)
-            for changed in (name, new_name):
-                self._ask_rebuild(changed)
+            new_name = self._split(photo, path)
         self._message("split", file=self.library.name(path), name=new_name)
+
+    def _split(self, photo: Photo, path: Path, *, is_other: bool = False) -> str:
+        """Returns the name of the new photo. ``is_other`` tells that it shows something else."""
+        name = photo.name
+        sidecar = self.library.read_sidecar(photo)
+        options = MASTER_OPTIONS if is_other else (*MASTER_OPTIONS, "freshen")
+        master = sidecar.get("master", {})
+        new_master = {key: master[key] for key in options if key in master}
+        entry = self._take_out(photo, sidecar, path)
+        new_name = self.library.free_name(self._next_name(folder_of(name)))
+        new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
+        if sidecar["master"].get("first", {}).get("file") == path.name:
+            sidecar["master"]["first"]["file"] = new_path.name
+        if entry.get("used"):  # its direction is already known
+            new_master |= {"turn": entry.get("turn", 0), "check_turn": False}
+        scans = [{**entry, "file": new_path.name}] if entry else []
+        new_sidecar = {"master": new_master, "scans": scans}
+        if not is_other:
+            new_sidecar["tags"] = sidecar.get("tags", [])
+            new_sidecar["keep_scans"] = sidecar.get("keep_scans", False)
+        # The master does not change if the scan is not in it.
+        changed = [new_name] if entry.get("used") is False else [name, new_name]
+        with self._change(masters=changed) as change:
+            change.move(path, new_path)
+            self.library.put_sidecar(change, new_name, new_sidecar, None)
+            self._put_sidecar(change, photo, sidecar)
+        for one in changed:
+            self._ask_rebuild(one)
         self.emit_photos()
+        return new_name
+
+    def _leave(self, name: str, file: str) -> None:
+        """A scan that was added by hand shows another photo, so it becomes one."""
+        path = self.library.path(name, file)
+        photo = self.library.photo(name)
+        if path not in photo.scans.values() or len(photo.scans) < 2:
+            return
+        new_name = self._split(photo, path, is_other=True)
+        key = f"left-{uuid4().hex}"
+        self._left[key] = name, new_name
+        self._message("scan_left", key, name=name, new=new_name)
+
+    def _return(self, name: str, new_name: str) -> None:
+        """It belongs to the photo although it looks different."""
+        photos = self.library.photos(folder_of(name))
+        if name not in photos or new_name not in photos:
+            raise RequestError("cannot_undo")
+        for one in (name, new_name):
+            self._check_raws(self._photo(one, calculating=True))
+        change, is_waiting = self._changes[new_name] + 1, new_name in self._waiting
+        self._merge(name, new_name)
+        if is_waiting:  # its master is being made, this ends it
+            self._waiting.add(new_name)  # no second job for this name until then
+            self._changes[new_name] = self._made[new_name] = change
 
     @_alone
     def _split_note(self, name: str, file: str) -> None:
         """A photo was scanned as a note by mistake. Its picture is corrected already."""
         photo = self._photo(name, calculating=True)
         path = self.library.path(name, file)
-        if path in self._unsaved or not path.exists():
+        if path in self._unsaved or path not in photo.notes.values():
             raise RequestError("photo_busy", name=name)
         sidecar = self.library.read_sidecar(photo)
         entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
         entry = entries.pop(file, None) or {"dpi": self._dpi_of(path)}
         entry.pop("dates", None)
-        new_name = self._next_name(folder_of(name))
+        new_name = self.library.free_name(self._next_name(folder_of(name)))
         new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
         finish = self.settings.photo
         master = {"cut_border": finish.cut_border, "detect_turn": finish.turn}
         master |= {"remove_streaks": False, "even_light": False}
         new_sidecar = {"master": master, "scans": [{**entry, "file": new_path.name}]}
-        self.library.write_sidecar(new_name, new_sidecar)
-        path.rename(new_path)
-        self.previews.moved(path, new_path)
         sidecar["note_scans"] = list(entries.values())
-        self.library.write_sidecar(name, sidecar)
+        with self._change(masters=[new_name]) as change:
+            change.move(path, new_path)
+            self.library.put_sidecar(change, new_name, new_sidecar, None)
+            self._put_sidecar(change, photo, sidecar)
         self._ask_rebuild(new_name)
         self._message("split", file=self.library.name(path), name=new_name)
         self.emit_photos()
