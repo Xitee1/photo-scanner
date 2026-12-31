@@ -1499,6 +1499,9 @@ function gridItem(photo) {
   const place = master ? { ...master, upright: turned } : shown;
   const selected = view.selection.has(name);
   const id = `data-value="${escape(name)}"`;
+  // A click on it opens the photo, like everywhere else on the tile.
+  const badge = (iconName, title, style = '', text = '') =>
+    `<span class="${style}" title="${title}" data-action="open" ${id}>${text}${icon(iconName)}</span>`;
   const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
         aria-label="${escape(t('open', { name: titleOf(name) }))}"
@@ -1506,11 +1509,11 @@ function gridItem(photo) {
         ${shown ? previewImage(shown, `loading="lazy" ${shown.size_mm ? '' : `data-shape="${escape(`${shown.file} ${shown.version}`)}"`} ${uprightStyle(place)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}">${icon('circle')}${icon('checkCircle')}</button>
-      <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
-        ${photo.freshened ? `<span class="freshened" title="${t('freshened')}" data-action="open" ${id}>${icon('magic')}</span>` : ''}
-        ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
-        ${photo.done ? `<span class="done" title="${t('is_done')}" data-action="open" ${id}>${icon('doneAll')}</span>` : ''}
-        ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
+      <div class="badges">${photo.keep_scans && scans.length ? badge('pinned', t('keep_scans')) : ''}
+        ${photo.freshened ? badge('magic', t('freshened'), 'freshened') : ''}
+        ${notes.length ? badge('note', t('has_note')) : ''}
+        ${photo.done ? badge('doneAll', t('is_done'), 'done') : ''}
+        ${scans.length > 1 ? badge('stack', t('scans', { n: scans.length }), '', scans.length) : ''}</div>
       ${showsBusy(photo) && !turned ? photoBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;

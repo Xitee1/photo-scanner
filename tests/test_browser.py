@@ -1303,6 +1303,22 @@ def test_photos_that_are_not_freshened_up(app, page):
     expect(row.locator("xpath=following-sibling::dd[1]")).to_have_text("Yes")
 
 
+def test_the_signs_on_a_tile_tell_what_they_mean(app, page):
+    for angle in (2, 181):
+        app.scanner.lay(draw_photo(), angle)
+        scan(page, app)
+    app.request(Request("note", "foto-0001"))
+    wait(app)
+    app.keep_scans(["foto-0001"], True)
+    signs = page.locator(".item .badges > span")
+    expect(signs).to_have_count(3)
+    for title in ("Keep raw scans", "With scanned note", "2 scans"):
+        page.locator(".badges").get_by_title(title).click()  # fails if the mouse does not reach it
+        expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+        page.keyboard.press("Escape")
+        expect(signs).to_have_count(3)
+
+
 def test_photos_are_ticked_off_one_after_the_other(app, page):
     for number in range(1, 5):
         os.utime(put(app, f"foto-{number:04}", number), (10**9, 10**9))
