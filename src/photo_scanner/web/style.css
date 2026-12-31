@@ -1043,6 +1043,11 @@ input[type='range'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.left {
+  max-height: 180px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .again {
   display: grid;
   gap: 4px;

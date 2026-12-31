@@ -684,7 +684,7 @@ async function sendChange(entry, onError) {
   }
 }
 addEventListener('beforeunload', (event) => {
-  if (unsaved.length || notSent.length || imports.isSending) event.preventDefault();
+  if (unsaved.length || notSent.length || imports.isSending || imports.left.length) event.preventDefault();
 });
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 /** The file of a camera is never turned, only its picture. */
@@ -1229,7 +1229,7 @@ function renderSide() {
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${view.isAsking && isSlow ? troubleBox(t('drive_slow')) : ''}
       ${isConnecting ? `<div class="caption connecting">${escape(notReady())}</div>` : ''}
-      ${importedAlready()}
+      ${importsLeft()}${importedAlready()}
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
       <div class="sources">${running || scanner.queued ? stop : start}${importButton()}</div>
@@ -1299,7 +1299,7 @@ const imports = createImports({
     return { key: 'job_failed', params: {} };
   },
   waiting: () => server.scanner.imports?.waiting ?? [],
-  failed: () => server.scanner.imports?.failed ?? [],
+  failed: () => server.scanner.imports?.failed ?? {},
   made: () => server.scanner.imports?.made ?? {},
   /** There may be more photos in a picture than one, and some of them may be left out. */
   done({ n, photos, left }) {
@@ -1323,6 +1323,22 @@ const cameraName = ({ camera, focal, raw }) =>
 function importButton() {
   const target = importTarget();
   return iconButton('import', 'import', t('import'), '', target ? target.reason : t('finish_first'));
+}
+
+/** Every file that did not become a photo, by the reasons. */
+function importsLeft() {
+  const { left } = imports;
+  if (!left.length) return '';
+  const groups = Map.groupBy(left, ({ reason }) => reason.key);
+  const texts = [...groups.values()].map((entries) => {
+    const names = entries.map(({ file }) => file.name);
+    const { key, params } = entries[0].reason;
+    const text = messageText({ key, params: { ...params, ...('name' in (params ?? {}) && { name: names }) } });
+    return 'name' in (params ?? {}) ? text : `${t('not_imported', { names: names.join(', ') })} ${text}`;
+  });
+  return `<div class="left">${texts.map((text) => troubleBox(escape(text))).join('')}</div>
+    <div class="again">${imports.canResend ? button('import-resend', t('send_again'), 'outlined') : ''}
+      ${button('import-drop', t(imports.canResend ? 'cancel' : 'close'), 'text')}</div>`;
 }
 
 /** Somebody may want the same picture a second time. */
@@ -4511,6 +4527,8 @@ const actions = {
   },
   'import-again': () => imports.again(),
   'import-forget': () => imports.forget(),
+  'import-resend': () => imports.resend(),
+  'import-drop': () => imports.drop(),
   cameras: () => (view.dialog = { kind: 'cameras' }),
   'import-sheet': chooseSheet,
   async 'save-camera'() {

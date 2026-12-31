@@ -12,7 +12,6 @@ import logging
 import math
 import os
 import threading
-from collections import deque
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
@@ -68,13 +67,13 @@ class Upload:
 class Arriving:
     """A file while it is written."""
 
-    def __init__(self, folder: Path, name: str) -> None:
+    def __init__(self, folder: Path, name: str, upload: str | None = None) -> None:
         self.name, self.suffix = name, Path(name).suffix.lower()
         if self.suffix not in SUFFIXES:
             raise RequestError("no_picture", name=name)
-        self.id = uuid4().hex
+        self.upload = upload or uuid4().hex  # the page gives the same one if it sends it again
         make_folder(folder)
-        self.path = folder / f".{self.id}{self.suffix}"
+        self.path = folder / f".{uuid4().hex}{self.suffix}"
         self._digest = hashlib.sha256()
         self._file: BinaryIO = self.path.open("wb")
 
@@ -121,7 +120,7 @@ class Imports:
         self._waiting = {upload.id: upload for upload in self._kept()}
         self._running: set[str] = set()
         self._litter: list[Path] = []  # is done, but could not be removed yet
-        self._failed: deque[str] = deque(maxlen=FAILED_KEPT)
+        self._failed: dict[str, str] = {}  # the reasons why the last ones could not be read
         # How many photos were made of the last files, and how many more there are in them
         self._made: dict[str, tuple[int, int]] = {}
         self._jobs = queue("import")
@@ -132,8 +131,15 @@ class Imports:
     # --- What the browser shows --------------------------------------------------------
 
     def state(self) -> dict:
-        waiting, failed = list(self._waiting), list(self._failed)
+        waiting, failed = list(self._waiting), dict(self._failed)
         return {"waiting": waiting, "failed": failed, "made": dict(self._made)}
+
+    @staticmethod
+    def _note[T](known: dict[str, T], upload: Upload, value: T) -> None:
+        """Only for the last ones."""
+        known[upload.id] = value
+        while len(known) > FAILED_KEPT:
+            del known[next(iter(known))]
 
     @property
     def places(self) -> list[str]:
@@ -152,8 +158,8 @@ class Imports:
 
     # --- Uploads -----------------------------------------------------------------------
 
-    def begin(self, name: str) -> Arriving:
-        return Arriving(self._folder, name)
+    def begin(self, name: str, upload: str | None = None) -> Arriving:
+        return Arriving(self._folder, name, upload)
 
     def known(self, digest: str, place: str, photo: str | None = None) -> str | None:
         """The photo in a folder that has the same file already. Without ``photo`` all photos in the
@@ -161,7 +167,20 @@ class Imports:
         for upload in list(self._waiting.values()):
             if (upload.digest, upload.place, upload.photo) == (digest, place, photo):
                 return upload.name
-        return self._service.photo_with(digest, place, photo)
+        try:
+            return self._service.photo_with(digest, place, photo)
+        except OSError as error:  # the drive is missing, and the picture waits for it
+            log.warning("cannot look for the same picture: %s", error)
+            return None
+
+    def is_taken(self, upload: str, place: str) -> bool:
+        """Whether an upload has arrived before, and only the answer was lost."""
+        if upload in self._waiting or upload in self._made or upload in self._failed:
+            return True
+        try:
+            return self._service.has_upload(place, upload)
+        except OSError:
+            return False  # its photos are looked for again before they are made
 
     def take(
         self,
@@ -171,12 +190,15 @@ class Imports:
         place: str,
         photo: str | None,
         others: list[str] | None = None,
+        *,
+        is_repeated: bool = False,
     ) -> str:
         """Confirm an upload. Everything else follows in the background. ``others`` tell which photo
-        was meant before the file was sent, that takes a while."""
+        was meant before the file was sent, that takes a while. With
+        ``is_repeated`` some of its photos may be there already."""
         service = self._service
         upload = Upload(
-            arriving.id,
+            arriving.upload,
             arriving.name,
             arriving.suffix,
             digest,
@@ -185,8 +207,9 @@ class Imports:
             service.library.usual.known,
             place,
             photo,
-            others or (service.captures_of(photo) if photo else []),
+            others or self._captures_of(photo),
             service.finish_for(kind),
+            is_begun=is_repeated,
         )
         details = {key: value for key, value in asdict(upload).items() if key != "is_begun"}
         try:
@@ -199,6 +222,12 @@ class Imports:
         self._waiting[upload.id] = upload
         self._start(upload)
         return upload.id
+
+    def _captures_of(self, photo: str | None) -> list[str]:
+        try:
+            return self._service.captures_of(photo) if photo else []
+        except OSError:  # the drive is missing
+            return []
 
     def _file(self, upload: Upload) -> Path:
         return self._folder / f"{upload.id}{upload.suffix}"
@@ -289,7 +318,7 @@ class Imports:
             log.warning("cannot put %s aside: %s", upload.name, problem)
             upload.is_begun = True
             return
-        self._failed.append(upload.id)
+        self._note(self._failed, upload, error.key)
         self._forget(upload)
         self._service.tell(error)
 
@@ -345,9 +374,7 @@ class Imports:
                     continue
                 shown = camera.straightened(image, entry["view"], entry["pixels"])
                 service.take_import(upload, shown, entry, path)
-            self._made[upload.id] = len(chosen), len(views) - len(chosen)
-            while len(self._made) > FAILED_KEPT:
-                del self._made[next(iter(self._made))]
+            self._note(self._made, upload, (len(chosen), len(views) - len(chosen)))
 
     def _choose(self, upload: Upload, image: np.ndarray, views: list[camera.View]) -> camera.View:
         """The one that belongs to the open photo, or else the largest, like on the glass."""

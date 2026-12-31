@@ -3,9 +3,11 @@
 import base64
 import threading
 
+import pytest
 from playwright.sync_api import Page, expect
 
 from photo_scanner import images
+from photo_scanner.errors import RequestError
 from photo_scanner.imports import Arriving
 from tests import test_browser as page_tests
 from tests.camera import Camera, scene, sheet
@@ -152,3 +154,66 @@ def test_a_note_finds_its_photo_although_that_was_renamed_meanwhile(app, page, m
     wait(app)
     assert sorted(app.library.photos()) == ["Garden", "a"]
     assert len(app.library.photo("a").notes) == 1
+
+
+@pytest.fixture
+def without_masters(app, monkeypatch) -> None:
+    monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)
+
+
+def test_pictures_wait_here_if_the_drive_goes_away_meanwhile(
+    app, page, monkeypatch, without_masters
+):
+    drive, elsewhere = app.library.folder, app.library.folder.with_name("elsewhere")
+    arrived, finish = [], Arriving.finish
+
+    def finish_without_drive(self: Arriving) -> str:
+        arrived.append(self.name)
+        if len(arrived) == 2:
+            drive.rename(elsewhere)
+            drive.mkdir()  # what is left of a drive that is not mounted
+        return finish(self)
+
+    monkeypatch.setattr(Arriving, "finish", finish_without_drive)
+    choose(page, "Import", *[(f"IMG_{n}.JPG", picture(n)) for n in (1, 2, 3)])
+    until(lambda: len(arrived) == 3 and app.wrong == "empty", f"only {arrived} came")
+    side = page.locator("#side")
+    expect(side.get_by_role("alert").filter(has_text="Pictures are safe")).to_be_visible()
+    drive.rmdir()
+    elsewhere.rename(drive)
+    app.try_again()
+    expect(page.locator("#snackbar")).to_contain_text("3 photos imported")
+    wait(app)
+    assert list(app.library.photos()) == ["foto-0001", "foto-0002", "foto-0003"]
+
+
+def test_every_picture_that_is_missing_is_named_and_can_be_sent_again(
+    app, page, monkeypatch, without_masters
+):
+    check, answers = app.check_import, []
+
+    def refuse_the_second(*args: object) -> str | None:
+        answers.append(args)
+        if len(answers) == 2:
+            raise RequestError("folder_gone", folder="Album")
+        return check(*args)
+
+    monkeypatch.setattr(app, "check_import", refuse_the_second)
+    choose(page, "Import", *[(f"IMG_{n}.JPG", picture(n)) for n in (1, 2, 3)])
+    alert = page.locator("#side").get_by_role("alert")
+    expect(alert).to_contain_text("Not imported: IMG_2.JPG, IMG_3.JPG.")
+    expect(page.locator("#snackbar")).to_contain_text("1 photo imported")
+    lost = []
+
+    def lose_the_answer(route) -> None:
+        if lost:
+            return route.continue_()
+        lost.append(route.fetch().json()["id"])
+        route.abort()
+
+    page.route("**/api/imports?*", lose_the_answer)
+    page.get_by_role("button", name="Send again").click()
+    expect(page.locator("#snackbar")).to_contain_text("2 photos imported")
+    expect(alert).to_have_count(0)  # it is not "already imported"
+    wait(app)
+    assert lost and list(app.library.photos()) == ["foto-0001", "foto-0002", "foto-0003"]

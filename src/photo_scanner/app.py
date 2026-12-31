@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import os
@@ -527,11 +528,13 @@ def _delete_scan() -> None:
 
 
 @asynccontextmanager
-async def _arrived(request: Request, name: str) -> AsyncIterator[tuple[Arriving, str]]:
+async def _arrived(
+    request: Request, name: str, upload: str | None = None
+) -> AsyncIterator[tuple[Arriving, str]]:
     """The file in the body of a request once all of it is on the disk, and its digest. Whoever does
     not take it leaves nothing behind."""
     try:
-        arriving = await asyncio.to_thread(service.imports.begin, name)
+        arriving = await asyncio.to_thread(service.imports.begin, name, upload)
     except OSError as error:
         raise not_kept(name, error) from error
     try:
@@ -568,18 +571,24 @@ async def _post_import(
     photo: str | None = None,
     anyway: bool = False,
     others: Others = (),
+    upload: Annotated[str | None, Query(pattern="^[0-9a-f]{32}$")] = None,
+    is_repeated: bool = False,
 ) -> dict:
     """Take a picture from a camera, the body is the file. The answer comes once it is safe.
 
-    If the folder has the same file already, nothing happens and the answer names the photo.
+    If the folder has the same file already, nothing happens and the answer names the photo. A page
+    that has got no answer sends the file again with the same ``upload``, this is no second one.
     """
     imports = service.imports
     target = await asyncio.to_thread(service.check_import, kind, folder, photo, others)
-    async with _arrived(request, name) as (arriving, digest):
+    async with _arrived(request, name, upload) as (arriving, digest):
+        if is_repeated and await asyncio.to_thread(imports.is_taken, arriving.upload, folder):
+            return {"id": arriving.upload}
         if not anyway and (known := await asyncio.to_thread(imports.known, digest, folder, target)):
             return {"known": known}
         meant = kind, folder, target, [*others]
-        return {"id": await asyncio.to_thread(imports.take, arriving, digest, *meant)}
+        take = functools.partial(imports.take, is_repeated=is_repeated)
+        return {"id": await asyncio.to_thread(take, arriving, digest, *meant)}
 
 
 @app.post("/api/cameras/sheet")

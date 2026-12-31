@@ -172,6 +172,8 @@ but you can still enter the address of the scanner.
    Several photos in one picture become several photos, also small ones like for a passport. If
    there may be another one whose edges are not clear, the app marks the photo to check. Its scan shows
    both then, so they can be separated. Of a picture for an open photo, the app takes the one that fits.
+   If the drive with the photos goes away meanwhile, the pictures are kept on this computer and
+   imported as soon as it is back. Files that could not be taken are named and can be sent again.
 3. For the real size and even light, photograph a blank white A4 sheet first and import it with the
    camera symbol at the top left. It has to be seen as a whole and stand out from the table. This holds
    for pictures of the same camera, focal length and file type, as long as the camera and the lamp

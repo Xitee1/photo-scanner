@@ -838,7 +838,7 @@ class Service:
     def _waiting_scans(self) -> int:
         """Those that could not be saved yet, also from before the app was started."""
         known = {scan.version for scan in [*self._unassigned.values(), *self._unsaved.values()]}
-        late = {scan.version for scan in self._late()}
+        late = {scan.version for scan in self._late()} | {*self.imports.state()["waiting"]}
         return len(late if self.is_open else late | (self._shelf.versions() - known))
 
     def close(self) -> None:
@@ -2163,10 +2163,22 @@ class Service:
         """Whether a picture can be taken. Returns the photo that gets it, by the name of today.
 
         ``others`` are the captures that it had when somebody has chosen it, see ``captures_of``.
+        If the drive is missing, nobody knows more. The picture waits on this computer then.
         """
         self.look_at_library()
+        if self.wrong in ("away", "empty") and self.library.usual.known:
+            return photo
         if self.wrong:
             raise RequestError(f"folder_{self.wrong}")
+        try:
+            return self._check_place_for_import(kind, folder, photo, others)
+        except OSError as error:  # it has gone just now
+            log.warning("cannot look at the place for an import: %s", error)
+            return photo
+
+    def _check_place_for_import(
+        self, kind: str, folder: str, photo: str | None, others: Collection[str]
+    ) -> str | None:
         self._check_open()
         with self._lock:
             if not self.library.is_folder(folder):
@@ -2205,16 +2217,20 @@ class Service:
     def has_capture(self, folder: str, capture: str) -> bool:
         """Whether a photo from an upload is here already, the app may have ended right after it."""
         with self._lock:
-            scans = [*self._unsaved.values(), *self._unassigned.values()]
-            if any(_capture(scan.entry) == capture for scan in scans):
-                return True
-            for photo in self.library.photos(folder).values():
-                with contextlib.suppress(RequestError):
-                    data = self.library.read_sidecar(photo)
-                    entries = [*data.get("scans", []), *data.get("note_scans", [])]
-                    if any(_capture(entry) == capture for entry in entries):
-                        return True
-        return False
+            return capture in self._all_captures(folder)
+
+    def has_upload(self, folder: str, upload: str) -> bool:
+        """Whether any photo of an upload is here already."""
+        with self._lock:
+            return any(one.startswith(f"{upload}-") for one in self._all_captures(folder))
+
+    def _all_captures(self, folder: str) -> Iterator[str]:
+        for scan in [*self._unsaved.values(), *self._unassigned.values()]:
+            yield _capture(scan.entry)
+        for photo in self.library.photos(folder).values():
+            with contextlib.suppress(RequestError):
+                data = self.library.read_sidecar(photo)
+                yield from map(_capture, [*data.get("scans", []), *data.get("note_scans", [])])
 
     def captures_of(self, name: str) -> list[str]:
         """What tells later that this is still the photo, also if it is called differently then."""
@@ -2241,8 +2257,7 @@ class Service:
         self._take(request, image, entry, options, [], [], path, upload.library)
 
     def tell_import_waits(self) -> None:
-        if not self.wrong:  # otherwise this is shown already
-            self._warn("import_waits")
+        self._warn("import_waits")
 
     def tell(self, error: RequestError) -> None:
         self._tell(error)

@@ -3,8 +3,11 @@
 const SUFFIXES = ['.cr2', '.jpg', '.jpeg', '.png', '.tif', '.tiff'];
 const TRIES = 3; // for a file that does not arrive although there is a connection
 const PAUSE = 1000; // ms between them
-/** After these only this file is left out, otherwise the next ones would fail as well. */
-const ONLY_THIS = ['no_picture', 'too_large'];
+/** These files will never work. After any other reason the next ones would fail as well. */
+const HOPELESS = ['no_picture', 'too_large'];
+const ONLY_THIS = [...HOPELESS, 'not_sent', 'not_imported'];
+const newId = () =>
+  [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, '0')).join('');
 
 const isPicture = ({ name }) => SUFFIXES.some((suffix) => name.toLowerCase().endsWith(suffix));
 
@@ -15,11 +18,13 @@ const isPicture = ({ name }) => SUFFIXES.some((suffix) => name.toLowerCase().end
  */
 export function createImports(app) {
   const queue = []; // files that are not sent yet, with their targets
-  const sent = new Set(); // ids of those that the app has
+  const sent = new Map(); // files that the app has, by their ids
   const made = new Map(); // how many photos were made of them, and how many were left out
   const state = { total: 0, begun: 0, isSending: false };
   /** Files that the folder has already. They are only sent again if somebody wants this. */
   let known = [];
+  /** Files that did not become photos, with the reasons. All of them are named. */
+  let left = [];
 
   const reset = () => {
     Object.assign(state, { total: 0, begun: 0 });
@@ -30,16 +35,24 @@ export function createImports(app) {
   /** Everything is over once the app has made photos of all files. */
   function follow() {
     // The app only knows the last ones.
+    for (const [id, key] of Object.entries(app.failed())) {
+      if (!sent.has(id)) continue;
+      const entry = sent.get(id);
+      left.push({ ...entry, id: null, reason: { key, params: { name: entry.file.name } } });
+      sent.delete(id);
+      state.total -= 1;
+      if (!state.total) app.render();
+    }
     for (const [id, counts] of Object.entries(app.made())) if (sent.has(id)) made.set(id, counts);
     if (!state.total || state.isSending || queue.length) return;
-    if ([...sent].some((id) => app.waiting().includes(id))) return;
-    const n = [...sent].filter((id) => !app.failed().includes(id)).length;
+    if ([...sent.keys()].some((id) => app.waiting().includes(id))) return;
+    const n = sent.size;
     const { arePhotos } = state;
-    const [photos, left] = [0, 1].map((which) =>
+    const [photos, others] = [0, 1].map((which) =>
       [...made.values()].reduce((sum, counts) => sum + counts[which], 0),
     );
     reset();
-    if (n) app.done({ n, photos: arePhotos && photos, left });
+    if (n) app.done({ n, photos: arePhotos && photos, left: others });
     app.render();
   }
 
@@ -87,26 +100,30 @@ export function createImports(app) {
       prepare(target);
       await target.ready;
       const { kind, folder, photo, others } = target;
-      const values = { kind, folder, ...(photo && { photo }), others };
-      const answer = await app.send(file, { ...values, name: file.name, anyway });
-      if (answer?.id) return sent.add(answer.id);
-      // The answer to the last try was lost, so this is the same file.
-      if (answer?.known && n > 1) return (state.total -= 1);
-      state.total -= answer ? 1 : 0;
-      if (answer?.known) return known.push({ ...entry, photo: answer.known });
-      if (answer) {
-        app.tell(`message_${answer.key}`, answer.params, true);
-        if (!ONLY_THIS.includes(answer.key)) state.total -= queue.splice(1).length;
-        return;
+      const values = { kind, folder, ...(photo && { photo }), others, name: file.name, anyway };
+      entry.id ??= newId(); // so the app knows it again if only its answer gets lost
+      const again = { upload: entry.id, is_repeated: Boolean(entry.isRepeated) };
+      const answer = await app.send(file, { ...values, ...again });
+      if (answer?.id) return sent.set(answer.id, entry);
+      if (answer?.known) {
+        state.total -= 1;
+        return known.push({ ...entry, id: null, photo: answer.known });
       }
+      if (answer) return leave(entry, answer);
+      entry.isRepeated = true;
       const isGone = await file.slice(0, 1).arrayBuffer().then(() => false, () => true);
       if (isGone || (n >= TRIES && app.isConnected())) {
-        state.total -= 1;
-        app.tell('message_not_sent', { name: file.name }, true);
-        return;
+        return leave(entry, { key: 'not_sent', params: { name: file.name } });
       }
       await new Promise((go) => setTimeout(go, PAUSE));
     }
+  }
+
+  /** Name a file that was refused, and those after it if the same would happen to them. */
+  function leave(entry, reason) {
+    const rest = ONLY_THIS.includes(reason.key) ? [] : queue.splice(1);
+    state.total -= 1 + rest.length;
+    left.push(...[entry, ...rest].map((one) => ({ ...one, reason })));
   }
 
   // --- Dragging ---------------------------------------------------------------------------
@@ -159,7 +176,7 @@ export function createImports(app) {
     follow,
     /** Photos and folders may be called differently while files are being sent. */
     rename({ photo, folder }) {
-      for (const target of new Set([...queue, ...known].map((entry) => entry.target))) {
+      for (const target of new Set([...queue, ...known, ...left].map((entry) => entry.target))) {
         if (folder) target.folder = folder(target.folder);
         if (target.photo) target.photo = (folder ?? photo)(target.photo);
       }
@@ -172,12 +189,30 @@ export function createImports(app) {
     /** How far it is, null if there is nothing to do. */
     get progress() {
       if (!state.total) return null;
-      const waiting = [...sent].filter((id) => app.waiting().includes(id)).length;
+      const waiting = [...sent.keys()].filter((id) => app.waiting().includes(id)).length;
       const { total, begun } = state;
       return { done: Math.max(0, total - queue.length - waiting), total, begun };
     },
     get known() {
       return known;
+    },
+    get left() {
+      return left;
+    },
+    get canResend() {
+      return left.some(({ reason }) => !HOPELESS.includes(reason.key));
+    },
+    resend() {
+      const entries = left.filter(({ reason }) => !HOPELESS.includes(reason.key));
+      left = [];
+      if (!state.total) Object.assign(state, { begun: performance.now(), arePhotos: true });
+      if (entries.some(({ target }) => target.kind !== 'photo')) state.arePhotos = false;
+      state.total += entries.length;
+      queue.push(...entries.map(({ reason, ...entry }) => entry));
+      sendAll();
+    },
+    drop() {
+      left = [];
     },
     again() {
       for (const { file, target } of known.splice(0)) add([file], target, true);

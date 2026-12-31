@@ -495,6 +495,8 @@
   "import_photo": "Neue Fotos in „{folder}“",
   "import_scan": "Weiterer Scan von {name}",
   "import_note": "Notiz zu {name}",
+  "not_imported": "Nicht importiert: {names}.",
+  "send_again": "Noch einmal senden",
   "import_anyway": "Trotzdem importieren",
   "setup_camera": "Kamera einrichten",
   "photograph_sheet": "Weißes A4-Blatt fotografieren",
