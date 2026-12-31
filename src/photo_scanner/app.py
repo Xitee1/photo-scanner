@@ -94,6 +94,10 @@ class EraseBody(BaseModel):
     entries: dict[str, str] = Field(min_length=1)  # versions by keys, as they were shown
 
 
+class VersionsBody(EraseBody):
+    title: str = Field(min_length=1, max_length=255)
+
+
 class KeepBody(NamesBody):
     keep: bool
 
@@ -533,6 +537,12 @@ def _post_undo(key: str) -> None:
 def _get_trash(folder: str) -> list[dict]:
     """What was deleted in a folder."""
     return service.trash_state(folder)
+
+
+@app.post("/api/trash/versions", status_code=202)
+def _post_versions(body: VersionsBody) -> None:
+    """Put earlier versions of files into a folder of their own."""
+    service.restore_versions(body.entries, body.title)
 
 
 @app.post("/api/trash/erase", status_code=204)

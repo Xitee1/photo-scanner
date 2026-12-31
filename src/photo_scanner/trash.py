@@ -31,6 +31,7 @@ from photo_scanner.changes import (
 )
 from photo_scanner.names import group
 from photo_scanner.settings import make_folder, own
+from photo_scanner.workers import at_once
 
 log = logging.getLogger(__name__)
 
@@ -94,9 +95,10 @@ class Trash:
         for path in files:
             change.move(path, self._place(key) / path.name)
 
-    def expect(self, change: Change, key: str, files: list[Path]) -> None:
+    def expect(self, change: Change, key: str, files: list[Path], *, is_version: bool) -> None:
         """Files that are replaced will arrive here."""
-        self._expect(change, key, files, {"photos": self._photos(files)})
+        details = {"versions": True} if is_version else {"photos": self._photos(files)}
+        self._expect(change, key, files, details)
 
     @staticmethod
     def _photos(files: list[Path]) -> dict[str, list[str]]:
@@ -117,7 +119,8 @@ class Trash:
 
     @staticmethod
     def _infos(files: list[Path]) -> dict[str, list[int]]:
-        return {path.name: list(size_and_time(path)) for path in files}
+        infos = at_once(size_and_time, files)
+        return {path.name: list(info) for path, info in zip(files, infos, strict=True)}
 
     def folder_of(self, path: Path) -> str:
         """The name of the album in which a file is, also if it is in the trash there."""
@@ -173,7 +176,7 @@ class Trash:
         temporary.write_text(self._text(details), encoding="utf-8")
         own(temporary)
         if change.is_there(folder / _LIST):  # the new one says all that the old one did
-            change.discard(folder / _LIST, is_proven=True)
+            change.retire(folder / _LIST)
         change.move(temporary, folder / _LIST)
 
     @staticmethod
@@ -236,10 +239,9 @@ class Trash:
             raise FileNotFoundError(name)
         return self._place(key) / name
 
-    def remove(self, change: Change, key: str, *files: str) -> None:
-        """Forget a deletion because its files are back. ``files`` are those nobody needs."""
-        for name in (*files, _LIST):
-            change.discard(self._place(key) / name, is_proven=True)
+    def remove(self, change: Change, key: str) -> None:
+        """Forget a deletion because its files are back."""
+        change.retire(self._place(key) / _LIST)
         change.left += [self._place(key), self._place(key).parent]
 
     def keys(self, folder: str = "") -> list[str]:
@@ -264,18 +266,17 @@ class Trash:
         return Deletion(key, details, {name: tuple(info) for name, info in files.items()})
 
     def deletions(self, folder: str = "") -> list[Deletion]:
-        found = []
-        for key in self.keys(folder):
-            try:
-                deletion = self.deletion(key)
-            except FileNotFoundError:  # something else is left in there
-                continue
-            except (OSError, yaml.YAMLError) as error:
-                log.warning("cannot read the deletion %s: %s", key, error)
-                continue
-            if "erased" not in deletion.details:
-                found.append(deletion)
-        return found
+        found = at_once(self._deletion_or_none, self.keys(folder))
+        return [one for one in found if one and "erased" not in one.details]
+
+    def _deletion_or_none(self, key: str) -> Deletion | None:
+        try:
+            return self.deletion(key)
+        except FileNotFoundError:  # something else is left in there
+            return None
+        except (OSError, yaml.YAMLError) as error:
+            log.warning("cannot read the deletion %s: %s", key, error)
+            return None
 
     def check(self, key: str) -> None:
         """Raises OSError if a file is not there any more as it was deleted."""

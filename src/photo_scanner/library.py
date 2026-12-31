@@ -13,6 +13,7 @@ One photo consists of these files:
 """
 
 import contextlib
+import copy
 import hashlib
 import json
 import math
@@ -27,7 +28,14 @@ from itertools import count
 from pathlib import Path
 
 from photo_scanner import sidecar
-from photo_scanner.changes import FOLDER, Change, Changes, is_there, write_safely
+from photo_scanner.changes import (
+    FOLDER,
+    Change,
+    Changes,
+    is_there,
+    size_and_time,
+    write_safely,
+)
 from photo_scanner.errors import RequestError
 from photo_scanner.names import LAST_NUMBER, group, owner_of
 from photo_scanner.settings import FORBIDDEN, make_folder, own
@@ -138,7 +146,8 @@ class Library:
         self.folder = folder  # the base
         self.suffix = suffix  # of new files
         self.unsaved: dict[Path, str] = {}  # files that are not written yet, and their photos
-        self._seen: dict[Path, bytes] = {}  # what was read from the sidecars, as digests
+        # What was read from the sidecars: their digests and what they said
+        self._seen: dict[Path, tuple[bytes, Sidecar]] = {}
         folder.mkdir(parents=True, exist_ok=True)
         if folder.stat().st_uid == 0:  # also if Docker has made it
             with contextlib.suppress(OSError):  # not every file system knows owners
@@ -490,8 +499,9 @@ class Library:
     def read(self, path: Path) -> Sidecar:
         """Of any sidecar, also in the trash, to write it again as a part of a change."""
         content = sidecar.load(path)
-        self._seen[path] = hashlib.sha256(content).digest()
-        return sidecar.read(path, content)
+        data = sidecar.read(path, content)
+        self._seen[path] = hashlib.sha256(content).digest(), copy.deepcopy(data)
+        return data
 
     def write_sidecar(self, name: str, data: Sidecar, photo: Photo | None = None) -> None:
         """The sidecar is named after the master, even if the master does not exist yet.
@@ -515,9 +525,8 @@ class Library:
     ) -> None:
         """Write a sidecar as a part of a change.
 
-        ``old`` is the one until now, wherever it is. It is still in the trash later with
-        ``is_kept``, or if another program has changed it since it was read. ``image`` is the name
-        of the master then.
+        ``old`` is the one until now, wherever it is. It is one of the earlier versions then, or
+        with ``is_kept`` shown on its own in the trash. ``image`` is the name of the master then.
         """
         staged = self._stage_sidecar(change, (name, data, old, image))
         self._put_staged(change, staged, is_kept)
@@ -527,7 +536,7 @@ class Library:
         for staged in list(at_once(lambda one: self._stage_sidecar(change, one), many)):
             self._put_staged(change, staged, False)
 
-    def _stage_sidecar(self, change: Change, one: tuple) -> tuple[Path, Path, Path | None, bool]:
+    def _stage_sidecar(self, change: Change, one: tuple) -> tuple[Path, Path, Path | None]:
         name, data, old, image = one
         place = self.path(name, f"{image or title_of(name) + self.suffix}.xmp")
         if old and old.parent == place.parent:
@@ -535,16 +544,32 @@ class Library:
             if is_only_spelled or change.is_there(place):  # there may be two for this photo
                 place = old
         temporary = change.stage(place.parent, ".xmp")
-        is_read = old and self._seen.get(old) == hashlib.sha256(sidecar.load(old)).digest()
-        sidecar.write(temporary, data, old)
-        self._seen[place] = hashlib.sha256(sidecar.load(temporary)).digest()
-        return temporary, place, old, bool(is_read)
+        if not old:
+            sidecar.write(temporary, data)
+            return temporary, place, old
+
+        def write() -> None:
+            """Also what another program has changed in it since it was read."""
+            file, content = size_and_time(old), sidecar.load(old)
+            digest, before = self._seen.get(old, (None, {}))
+            is_same = digest in (None, hashlib.sha256(content).digest())
+            now = data if is_same else sidecar.merged(before, data, sidecar.read(old, content))
+            sidecar.write(temporary, now, old, content)
+            change.expect(old, file)
+
+        def write_again() -> None:
+            if size_and_time(old) != change.expected[old]:
+                write()
+
+        write()
+        change.last.append(write_again)
+        return temporary, place, old
 
     @staticmethod
     def _put_staged(change: Change, staged: tuple, is_kept: bool) -> None:
-        temporary, place, old, is_read = staged
+        temporary, place, old = staged
         if old:
-            change.discard(old, is_proven=is_read and not is_kept)
+            change.discard(old, is_version=not is_kept, by=place)
         change.add(temporary, place)
 
     def rename(self, change: Change, photo: Photo, new_name: str, data: Sidecar) -> None:

@@ -13,7 +13,7 @@ from photo_scanner import changes, images, service
 from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_service
 from tests.conftest import all_files
-from tests.test_service import in_trash, last_undo, photos
+from tests.test_service import deleted, in_trash, last_undo, photos
 
 app, web = test_service.app, test_folders.web  # the fixtures
 
@@ -47,8 +47,7 @@ def put(app: Service, name: str, *, scans: int = 2, value: int = 1) -> None:
 
 
 def shown(app: Service, folder: str = "") -> list[tuple]:
-    entries = app.trash_state(folder)
-    return [(e["kind"], e["photo"], e.get("number") or e["n"]) for e in entries]
+    return [(e["kind"], e["photo"], e.get("number") or e["n"]) for e in deleted(app, folder)]
 
 
 def files(app: Service, folder: str = "") -> dict[str, bytes]:
@@ -65,14 +64,14 @@ def test_shows_what_was_deleted(app, monkeypatch):
     app.delete_photos(["b", "c"])
     app.delete_photos(["Oma/a"])
     assert shown(app) == [("photos", "b", 2), ("scan", "a", 2), ("note", "a", 1)]
-    assert app.photos_state("")["trash"] == 3
+    assert app.photos_state("")["trash"]
     (entry,) = app.trash_state("Oma")
     assert (entry["kind"], entry["n"], entry["days_left"]) == ("photos", 1, 7)
     assert entry["bytes"] == pytest.approx(size, abs=99)
-    pictures = [entry["picture"] for entry in app.trash_state("")]
+    pictures = [entry["picture"] for entry in deleted(app)]
     assert len(set(pictures)) == 3 and all(map(app.previews.by_key, pictures))
     shutil.rmtree(app.previews._folder)
-    assert [entry["picture"] for entry in app.trash_state("")] == [None] * 3
+    assert [entry["picture"] for entry in deleted(app)] == [None] * 3
 
 
 def test_finds_the_photo_with_its_new_name(app):
@@ -207,8 +206,11 @@ def test_keeps_what_a_master_still_needs(app):
     put(app, "a")
     app.delete_file("a", "a-1.tif")
     app._waiting.add("a")  # rotation and crop refer to the scan in the trash
+    (entry,) = deleted(app)
     with pytest.raises(RequestError, match="still_working"):
-        app.erase(in_trash(app))
+        app.erase(entry["entries"])
+    app.erase(in_trash(app))
+    assert shown(app) == [("scan", "a", 1)] and app.events[-1]["key"] == "erased_some"
     app._waiting.clear()
     app.erase(in_trash(app))
     assert shown(app) == []
@@ -369,7 +371,8 @@ def test_does_not_follow_links_in_the_trash(app, tmp_path):
     outside: Path = tmp_path / "outside"
     (trash / shown_key(app)).rename(outside)
     (trash / "20261231-000000-000000").symlink_to(outside)
-    app.erase(in_trash(app))
+    with pytest.raises(RequestError, match="trash_has_changed"):
+        app.erase({"20261231-000000-000000": "x"})
     assert list(outside.glob("*.tif")) and shown(app) == []
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo("20261231-000000-000000")
@@ -383,4 +386,4 @@ def test_does_not_follow_links_in_the_trash(app, tmp_path):
 
 
 def shown_key(app: Service) -> str:
-    return app.trash_state("")[0]["key"]
+    return deleted(app)[0]["key"]

@@ -18,6 +18,7 @@ from tests.test_service import (
     LINEAR,
     SlowFiles,
     connect,
+    deleted,
     draw_photo,
     files,
     last_undo,
@@ -295,7 +296,7 @@ def test_replaced_scan_is_in_the_trash(app, taken):
     app.request(Request("scan", "foto-0001", replace=True))
     wait(app)
     assert len(state(app)["scans"]) == 1 and raws(app) == [taken[1]]
-    app.undo(app.library.trash.keys()[0])
+    app.undo(deleted(app)[0]["key"])
     wait(app)
     assert sorted(raws(app)) == sorted(taken)
 
@@ -537,7 +538,7 @@ def test_separating_fails(app, monkeypatch, failing_at):
     monkeypatch.setattr(sidecar, "write", write_or_fail)
     app.separate("foto-0001", "foto-0001-2.tif")
     wait(app)
-    assert files(app) == before and state(app) == shown and app.library.trash.keys() == []
+    assert files(app) == before and state(app) == shown and deleted(app) == []
 
 
 # --- 12. Paths ----------------------------------------------------------------------------

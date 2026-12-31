@@ -649,6 +649,11 @@ def last_undo(app: Service) -> str:
     return [event["undo"] for event in app.events if event["undo"]][-1]
 
 
+def deleted(app: Service, folder: str = "") -> list[dict]:
+    """What the trash shows, without the earlier versions of files."""
+    return [entry for entry in app.trash_state(folder) if entry["kind"] != "versions"]
+
+
 def in_trash(app: Service, folder: str = "") -> dict[str, str]:
     """What the page sends to erase everything that it shows."""
     shown = app.trash_state(folder)
@@ -702,7 +707,7 @@ def test_undo_deleting_photos(app):
     assert app._next_name() == "foto-0001"
     app.undo(last_undo(app))
     assert files(app) == before
-    assert not (app.library.folder / ".trash").exists()
+    assert not deleted(app)
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(last_undo(app))
     with pytest.raises(RequestError, match="cannot_undo"):

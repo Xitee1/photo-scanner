@@ -8,11 +8,12 @@ import math
 import os
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -26,6 +27,7 @@ from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.changes import (
     Change,
+    Outdated,
     Unsettled,
     forget_staging,
     is_there,
@@ -39,6 +41,7 @@ from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.library import (
+    LONGEST,
     Album,
     Library,
     Photo,
@@ -71,7 +74,8 @@ from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 
 log = logging.getLogger(__name__)
 
-HIDDEN = ("file", "capture", "streaks")  # details of a scan that the browser does not need
+# Details of a scan that the browser does not need
+HIDDEN = ("file", "capture", "streaks", "written")
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
@@ -337,6 +341,23 @@ def _is_own(master: Path, sidecar: Sidecar) -> bool:
     return len(file) == 2 and is_unchanged(master, *file)
 
 
+def _can_be_made_again(photo: Photo, sidecar: Sidecar) -> bool:
+    """Whether the app has made this master from scans that are all there and have not changed.
+
+    This is the only file of an album that is erased when a new one takes its place. All others are
+    kept in the trash, but this one can be made again at any time, and it is large.
+    """
+    there = {path.name: path for path in photo.scans.values()}
+    entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
+    used = sidecar.get("master", {}).get("combined_from", [])
+
+    def is_same(name: str) -> bool:
+        file = entries.get(name, {}).get("written", [])
+        return name in there and len(file) == 2 and is_unchanged(there[name], *file)
+
+    return bool(used) and _is_own(photo.master, sidecar) and all(map(is_same, used))
+
+
 def _capture(entry: ScanEntry) -> str:
     """No two scans have the same. Those of earlier versions are told apart by time and place, and
     files from others by their names."""
@@ -347,6 +368,21 @@ def _capture(entry: ScanEntry) -> str:
 
 def _captures(sidecar: Sidecar) -> list[str]:
     return [_capture(entry) for entry in sidecar.get("scans", [])]
+
+
+def _version_name(file: str, time: datetime, taken: set[str]) -> str:
+    """For an earlier version, with the time when another one took its place."""
+    image = file[:-4] if file.lower().endswith(".xmp") else file
+    suffix = Path(image).suffix + file[len(image) :]
+    stem = file.removesuffix(suffix)
+    for number in count(1):
+        end = f" {time:%H.%M.%S}" + (f" ({number})" if number > 1 else "") + suffix
+        while len((stem + end).encode()) > LONGEST:
+            stem = stem[:-1]
+        if (name := stem + end).casefold() not in taken:
+            taken.add(name.casefold())
+            return name
+    raise AssertionError
 
 
 def _number(file: str) -> int:
@@ -650,6 +686,9 @@ class Service:
             if not isinstance(error, OSError):
                 raise
             log.warning("cannot change the files: %s", error)
+            if isinstance(error, Outdated):
+                name = Path(error.filename).name
+                raise RequestError("changed_meanwhile", name=name) from error
             if not key:
                 raise
             if isinstance(error, Unsettled):
@@ -2568,7 +2607,6 @@ class Service:
                 self._changes[name] += 1  # another program has written a scan meanwhile
                 raise _Changed
             now = self.library.read_sidecar(before)
-            is_own = before.master and _is_own(before.master, now)
             used = {entry["file"] for entry in sidecar["scans"]}
             more = [entry for entry in now.get("scans", []) if entry["file"] not in used]
             added = {entry["file"]: entry.pop("added", None) for entry in sidecar["scans"]}
@@ -2577,24 +2615,46 @@ class Service:
             # Files of others may tell more than their picture.
             scanned = {entry["file"] for entry in sidecar["scans"] if "scanned" in entry}
             infos = {place: size_and_time(temporary) for place, temporary in new.files.items()}
-            now |= {"master": master, "scans": [*sidecar["scans"], *more]}
-            now["master_file"] = list(infos[master_path])
-            with self._change() as change:
-                if before.master:  # if it is from somebody else, they may not have a copy
-                    change.discard(before.master, is_proven=is_own)
-                for place, temporary in new.files.items():
-                    if place in new.reads:  # the new one has the same picture, only turned
-                        change.discard(place, is_proven=place.name in scanned)
-                    change.add(temporary, place)
-                self.library.put_sidecar(change, name, now, before.sidecar, master_path.name)
-                for key in self._deletions.get(name, []):
-                    self._note_master(change, key, name, master, infos)
+            for path, file in new.reads.items():
+                for entry in sidecar["scans"]:
+                    if entry["file"] == path.name:
+                        entry["written"] = list(infos.get(path, file))
+            try:
+                with self._change() as change:
+                    for path, file in new.reads.items():
+                        change.expect(path, file)
+                    if before.master:
+                        self._discard_master(change, before, now)
+                    for place, temporary in new.files.items():
+                        if place in new.reads:  # the new one has the same picture, only turned
+                            change.discard(place, is_version=place.name in scanned)
+                        change.add(temporary, place)
+                    now |= {"master": master, "scans": [*sidecar["scans"], *more]}
+                    now["master_file"] = list(infos[master_path])
+                    self.library.put_sidecar(change, name, now, before.sidecar, master_path.name)
+                    for key in self._deletions.get(name, []):
+                        self._note_master(change, key, name, master, infos)
+            except RequestError as error:
+                if error.key != "changed_meanwhile":
+                    raise
+                self._changes[name] += 1
+                raise _Changed from error
             self._deletions.pop(name, None)
             self._keep_plain(name, master_path, plain)
             self._emptied.pop(name, None)
             return lambda: self._judge(name, sidecar, added)
 
         return save
+
+    @staticmethod
+    def _discard_master(change: Change, photo: Photo, sidecar: Sidecar) -> None:
+        """Another one takes its place. One from somebody else is shown, they may have no copy."""
+        file = size_and_time(photo.master)
+        if _can_be_made_again(photo, sidecar):
+            change.retire(photo.master)
+        else:
+            change.discard(photo.master, is_version=_is_own(photo.master, sidecar))
+        change.expect(photo.master, file)
 
     def _note_master(
         self,
@@ -3015,7 +3075,8 @@ class Service:
                 entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
                 is_own = _is_own(path, sidecar) or "scanned" in entries.get(path.name, {})
                 with self._change() as change:
-                    change.discard(path, is_proven=is_own)
+                    change.expect(path, file)
+                    change.discard(path, is_version=is_own)
                     change.add(temporary, path)
                     if master:  # its raw scans may come back
                         turn = (master.get("turn", 0) + degrees) % 360
@@ -3259,7 +3320,7 @@ class Service:
         self.library.trash.put(change, key, files, details)
         return key
 
-    def _deleted(self, key: str) -> dict:
+    def _deleted(self, key: str, *, is_version: bool = False) -> dict:
         if not self.library.is_folder(folder_of(key)) or key in self._erasing:
             raise RequestError("cannot_undo")
         try:
@@ -3268,6 +3329,8 @@ class Service:
             raise RequestError("cannot_undo") from error
         titles = [details.get("photo", ""), *details.get("photos", ()), *details.get("raws", ())]
         if "erased" in details or any("/" in title or title.startswith(".") for title in titles):
+            raise RequestError("cannot_undo")
+        if ("versions" in details) != is_version:
             raise RequestError("cannot_undo")
         return details
 
@@ -3418,7 +3481,7 @@ class Service:
     def _drop_master(self, change: Change, key: str, details: dict) -> None:
         """There is a newer one than that in the trash."""
         path = self.library.trash.file(key, details["file_of_master"])
-        change.discard(path, is_proven=_is_own(path, details))
+        change.discard(path, is_version=_is_own(path, details))
 
     def _restore_as_photo(self, key: str, details: dict) -> None:
         """The photo of a scan is gone, so the scan becomes one, with its old name if it is free."""
@@ -3528,11 +3591,18 @@ class Service:
             if (places := _places(sidecar.get("scans", [])))
         }
         new_keys, pictures = {}, []
+        is_left = bool(self.library.photos(old_folder).keys() - photos.keys())
         for deletion in trash.deletions(old_folder):
             key, details = deletion.key, deletion.details
             if "photos" in details or key in self._erasing:
                 continue
+            if "versions" in details and is_left:
+                continue
             new_key = trash.free_key(folder, key)
+            if "versions" in details:  # otherwise the empty folder could not be deleted
+                trash.move(change, key, new_key, details, deletion.files)
+                trash.remove(change, key)
+                continue
             places = self.library.folder / old_folder, self.library.folder / folder
             if "raws" not in details:
                 if details.get("id") not in by_id:
@@ -3761,7 +3831,66 @@ class Service:
         """Every deletion in a folder, the newest first. No picture is read for this."""
         if not self.library.is_folder(folder):
             raise RequestError("folder_gone", folder=folder)
-        return [self._deletion_state(deletion) for deletion in self.library.trash.deletions(folder)]
+        states, days = [], defaultdict(list)
+        for deletion in self.library.trash.deletions(folder):
+            if "versions" in deletion.details:
+                days[f"{deletion.time:%Y-%m-%d}"].append(deletion)
+            else:
+                states.append(self._deletion_state(deletion))
+        for day, versions in days.items():  # one entry for all of a day, it is the last one there
+            states.append(
+                {
+                    "key": f"versions-{day}",
+                    "entries": {one.key: one.version for one in versions},
+                    "kind": "versions",
+                    "n": sum(len(one.files) for one in versions),
+                    "deleted": f"{day} 00:00:00",
+                    "days_left": min(one.days_left for one in versions),
+                    "bytes": sum(one.size for one in versions),
+                    "picture": None,
+                }
+            )
+        return sorted(states, key=lambda state: state["deleted"], reverse=True)
+
+    @_alone
+    def restore_versions(self, entries: Iterable[str], title: str) -> None:
+        """Put earlier versions as files into a new folder, by their keys. Nothing is replaced."""
+        trash, keys = self.library.trash, sorted(map(self._key_now, entries))
+        folder = folder_of(keys[0])
+        if any(folder_of(key) != folder for key in keys):
+            raise RequestError("cannot_undo")
+        for key in keys:
+            self._deleted(key, is_version=True)
+        try:
+            for key in keys:
+                trash.check(key)
+            deletions = [trash.deletion(key) for key in keys]
+        except OSError as error:
+            raise RequestError("cannot_restore") from error
+        name = self._free_folder(folder, title)
+        place, taken = self.library.folder / name, set()
+        with self._change("cannot_restore") as change:
+            change.make_folder(place)
+            for one in deletions:
+                for file in one.files:
+                    path = place / _version_name(file, one.time, taken)
+                    change.move(trash.file(one.key, file), path)
+                trash.remove(change, one.key)
+        one = "_one" if len(taken) == 1 else ""
+        self._message(f"versions_restored{one}", n=len(taken), folder=name)
+        self.emit_photos()
+
+    def _free_folder(self, folder: str, title: str) -> str:
+        """The name of a new folder, with a number if there is one already."""
+        for number in count(1):
+            try:
+                own_title = title if number == 1 else f"{title} ({number})"
+                return self.library.new_folder_name(inside(folder, "new"), own_title)
+            except FileExistsError:
+                continue
+            except ValueError as error:
+                raise RequestError("invalid_name") from error
+        raise AssertionError
 
     def _deletion_state(self, deletion: Deletion) -> dict:
         details, state = deletion.details, {}
@@ -4207,8 +4336,8 @@ class Service:
                 change.discard(old)
             change.move(trash.file(key, details["scan"]), path)
             if own_master and is_same:
-                if photo.master:
-                    change.discard(photo.master, is_proven=True)
+                if photo.master:  # its scans go as well
+                    change.discard(photo.master, is_version=True)
                 sidecar["master_file"] = details.get("master_file", [])
                 place = title + own_master.removeprefix(details["photo"])
                 change.move(trash.file(key, own_master), path.with_name(place))

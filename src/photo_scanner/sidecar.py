@@ -103,6 +103,7 @@ class ScanEntry(TypedDict, total=False):
     size_mm: list[float]
     dates: list[str]  # that were read on a note
     text: str  # that was read on a note, until somebody has taken or refused it
+    written: list[int]  # bytes and time of the file when the master was made from it
     streaks: str  # if there is too little lid around the photo to measure them
 
 
@@ -310,9 +311,37 @@ def packet(data: Sidecar) -> bytes:
     return f"{begin}{etree.tostring(root, encoding='unicode')}{end}".encode()
 
 
-def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
-    """Write ``data`` and keep what other programs have added to ``old``."""
-    root = _parse(old, load(old)) if old else etree.fromstring(_EMPTY)
+def merged(before: Sidecar, ours: Sidecar, theirs: Sidecar) -> Sidecar:
+    """``theirs`` with everything that ``ours`` has changed since ``before``.
+
+    Another program has written it since the app has read it.
+    """
+    result = dict(theirs)
+    for key in {**before, **ours}:
+        old, new = before.get(key), ours.get(key)
+        if new == old:
+            continue
+        both = theirs.get(key) not in (old, None)  # the other program has changed the same
+        if both and key == "tags":
+            gone = set(old or []) - set(new or [])
+            kept = [tag for tag in theirs["tags"] if tag not in gone]
+            added = [tag for tag in new or [] if tag not in (old or [])]
+            result["tags"] = clean_tags([*kept, *added])
+        elif both and key == "note" and new and new.startswith(old or ""):  # something was added
+            result["note"] = f"{theirs['note']}\n{new.removeprefix(old or '').strip()}"
+        elif new is None:
+            result.pop(key, None)
+        else:
+            result[key] = new
+    return result
+
+
+def write(path: Path, data: Sidecar, old: Path | None = None, content: bytes | None = None) -> None:
+    """Write ``data`` and keep what other programs have added to ``old``. ``content`` is that of
+    ``old`` if it was read already."""
+    root = etree.fromstring(_EMPTY)
+    if old:
+        root = _parse(old, load(old) if content is None else content)
     about = ""
     entries = _read_dates(_blocks(root))
     if data.get("taken") != _taken(entries):  # otherwise keep the time of another program

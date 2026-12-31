@@ -12,7 +12,15 @@ from pathlib import Path
 import pytest
 
 from photo_scanner import changes, settings
-from photo_scanner.changes import FOLDER, Change, Changes, Unsettled, is_staging
+from photo_scanner.changes import (
+    FOLDER,
+    Change,
+    Changes,
+    Outdated,
+    Unsettled,
+    is_staging,
+    size_and_time,
+)
 from photo_scanner.trash import Trash
 
 KEY = "20261231-000000-000000"
@@ -88,20 +96,23 @@ def start(base: Path) -> Changes:
     return Changes(base, Trash(base))
 
 
-def replace(change: Change, place: Path, text: str, *, is_proven: bool) -> None:
+def replace(change: Change, place: Path, text: str, old: str = "is a version") -> None:
     temporary = change.stage(place.parent, place.suffix)
     temporary.write_text(text)
-    change.discard(place, is_proven=is_proven)
+    if old == "can be made again":
+        change.retire(place)
+    else:
+        change.discard(place, is_version=old == "is a version")
     change.add(temporary, place)
 
 
 def change_all(all_changes: Changes, base: Path) -> None:
     trash = all_changes._trash
     with all_changes.begin() as change:
-        replace(change, base / "a-1.tif", "new scan 1", is_proven=False)
+        replace(change, base / "a-1.tif", "new scan 1", "is shown")
         change.move(base / "a-2.tif", base / "a-3.tif")
-        replace(change, base / "a.tif", "new master", is_proven=True)
-        replace(change, base / "a.tif.xmp", "new text  ", is_proven=True)
+        replace(change, base / "a.tif", "new master", "can be made again")
+        replace(change, base / "a.tif.xmp", "new text  ")
         change.move(trash.file(KEY, "b.tif"), base / "b.tif")
         trash.remove(change, KEY)
 
@@ -114,14 +125,14 @@ def shown(base: Path) -> dict[str, str]:
 def check(base: Path) -> bool:
     """Everything is as before, or as it should be. Returns which of them."""
     trash = Trash(base)
-    deleted = {
-        name: trash.file(deletion.key, name).read_text()
-        for deletion in trash.deletions()
-        for name in deletion.files
-    }
+    deleted, versions = {}, {}
+    for deletion in trash.deletions():
+        group = versions if "versions" in deletion.details else deleted
+        group |= {name: trash.file(deletion.key, name).read_text() for name in deletion.files}
     has_happened = shown(base) == AFTER
     assert shown(base) in (BEFORE, AFTER)
     assert deleted == ({"a-1.tif": "old scan 1"} if has_happened else {"b.tif": "was erased"})
+    assert versions == ({"a.tif.xmp": "old text  "} if has_happened else {})
     for deletion in trash.deletions():
         trash.check(deletion.key)
     assert not (base / FOLDER).exists() or not list((base / FOLDER).glob("[!.]*.json"))
@@ -198,7 +209,7 @@ def test_nothing_is_overwritten(tmp_path):
     base = tmp_path / "photos"
     all_changes = lay_files(base)
     with pytest.raises(FileExistsError), all_changes.begin() as change:
-        replace(change, base / "a.tif.xmp", "new text  ", is_proven=True)
+        replace(change, base / "a.tif.xmp", "new text  ")
         change.move(base / "a.tif", base / "a-2.tif")
     assert not check(base)
     with pytest.raises(FileExistsError):
@@ -248,6 +259,23 @@ def test_retired_file_was_changed(tmp_path, monkeypatch):
     trash = Trash(base)
     kept = [trash.file(one.key, "a.tif") for one in trash.deletions() if "a.tif" in one.files]
     assert [path.read_text() for path in kept] == ["changed by somebody else"]
+
+
+@pytest.mark.parametrize("is_gone", [False, True])
+def test_a_file_was_changed_since_it_was_read(tmp_path, is_gone):
+    """The new contents were made from another version, so nothing happens."""
+    base = tmp_path / "photos"
+    all_changes = lay_files(base)
+    with pytest.raises(Outdated), all_changes.begin() as change:
+        change.expect(base / "a-2.tif", size_and_time(base / "a-2.tif"))
+        replace(change, base / "a.tif", "new master")
+        (base / "a-2.tif").unlink()
+        if not is_gone:
+            (base / "a-2.tif").write_text("other scan")
+    if is_gone:
+        (base / "a-2.tif").write_text(BEFORE["a-2.tif"])
+    assert shown(base) == BEFORE | ({} if is_gone else {"a-2.tif": "other scan"})
+    assert all_changes.is_settled and not list(base.glob(".*.part*"))
 
 
 @pytest.mark.parametrize("text", ["", '{"mo', "[1, 2"])

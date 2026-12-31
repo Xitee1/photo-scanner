@@ -3524,7 +3524,12 @@ const actions = {
     Object.assign(zoom, { url: null, width: null }); // opens as a whole
   },
   trash: () => (view.trash ? open(null) : openTrash()),
-  restore: (key) => actions.undo(key),
+  restore(key) {
+    const { kind, entries, deleted } = view.trash.find((other) => other.key === key) ?? {};
+    if (kind !== 'versions') return actions.undo(key);
+    const title = t('versions_folder', { date: dateText(deleted.slice(0, 10)) });
+    return api('POST', 'trash/versions', { entries, title });
+  },
   'ask-erase'(key) {
     const entry = view.trash.find((other) => other.key === key);
     if (!entry) return;
@@ -3603,7 +3608,7 @@ const actions = {
     const photo = server.photos.find((other) => other.name === name);
     // Something may have come or changed while the question was open.
     if (!photo || findFile(photo, file)?.version !== version)
-      return showMessage(t('message_changed_meanwhile', { file }));
+      return showMessage(t('message_file_changed', { file }));
     const { scans, notes } = photo;
     const others = (entries) => entries.filter((entry) => entry.file !== file);
     if (view.file === file) view.file = null;

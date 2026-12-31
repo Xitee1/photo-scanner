@@ -4,9 +4,9 @@ A change consists only of files that get another place, one after the other. The
 before the first one moves, in a hidden folder next to the photos. Which files are where tells later
 how far it got, also if going back was cut off itself. So nobody has to guess.
 
-Nothing of an album is ever deleted here. What is replaced goes to the trash. What nobody needs any
-more gets a hidden name, and the trash erases it if it is exactly the expected file. What is not
-clear stays where it is.
+Nothing of an album is ever deleted here. What is replaced goes to the trash, also every earlier
+version of a file. Only a master that the app can make again at any time gets a hidden name, and the
+trash erases it if it is exactly the expected file. What is not clear stays where it is.
 """
 
 import contextlib
@@ -48,6 +48,10 @@ _NO_REPLACE, _AT_FDCWD = 1, -100  # see rename(2)
 
 class Unsettled(OSError):
     """Nobody can tell right now whether a change has happened. The files are all still there."""
+
+
+class Outdated(OSError):
+    """Another program has changed a file since the app has read it, so nothing was changed."""
 
 
 def staging(folder: Path, suffix: str) -> Path:
@@ -150,7 +154,11 @@ class Change:
     made: list[Path] = field(default_factory=list)  # folders
     left: list[Path] = field(default_factory=list)  # folders that are empty when it is done
     retired: list[tuple[Path, str]] = field(default_factory=list)  # places and their old names
-    _discarded: dict[str, tuple[str, list[Path]]] = field(default_factory=dict)  # by albums
+    # Files with their sizes and times, which have to be the same right before the first move
+    expected: dict[Path, tuple[int, int]] = field(default_factory=dict)
+    last: list[Callable[[], None]] = field(default_factory=list)  # what comes right before that
+    # Files that are replaced, by their albums and whether they are only earlier versions
+    _discarded: dict[tuple[str, bool], tuple[str, list[Path]]] = field(default_factory=dict)
     _there: dict[Path, bool] = field(default_factory=dict)  # places after all moves until now
 
     def move(self, old: Path, new: Path) -> None:
@@ -168,23 +176,32 @@ class Change:
             self.staged.append(file)
         self.move(file, place)
 
-    def discard(self, path: Path, *, is_proven: bool = False) -> None:
-        """Take a file away because another one takes its place. It is shown in the trash.
+    def expect(self, path: Path, file: tuple[int, int]) -> None:
+        """Nothing happens if this is not the file any more that was read."""
+        self.expected[path] = tuple(file)
 
-        It is only erased if it is proven that nobody needs it: the app has made exactly this file,
-        and can make it again or has put all of it into the new one.
+    def discard(self, path: Path, *, is_version: bool = False, by: Path | None = None) -> None:
+        """Take a file away because another one takes its place. It goes to the trash.
+
+        ``is_version`` tells that the new one has all of it, so it is not shown on its own there.
+        ``by`` is the new one if it may be in another album, then the old one goes along.
         """
-        if is_proven:
-            place = staging(path.parent, path.suffix)
-            self.retired.append((place, path.name))
-            self.move(path, place)
-            return
-        folder = self.trash.folder_of(path)
-        if folder not in self._discarded:
-            self._discarded[folder] = self.trash.new_key(folder), []
-        key, files = self._discarded[folder]
+        kind = self.trash.folder_of(by or path), is_version
+        if kind not in self._discarded:
+            self._discarded[kind] = self.trash.new_key(kind[0]), []
+        key, files = self._discarded[kind]
         files.append(path)
         self.move(path, self.trash.file(key, path.name))
+
+    def retire(self, path: Path) -> None:
+        """Take a file away that is erased in the end.
+
+        This is only for two kinds of files: lists of the app itself, and masters that it can make
+        again at any time from raw scans that are there and have not changed.
+        """
+        place = staging(path.parent, path.suffix)
+        self.retired.append((place, path.name))
+        self.move(path, place)
 
     def make_folder(self, path: Path) -> None:
         if not path.exists():
@@ -195,8 +212,8 @@ class Change:
     def write_down_discarded(self) -> None:
         """The trash has to know its files before they arrive."""
         moves, self.moves = self.moves, []
-        for key, files in self._discarded.values():
-            self.trash.expect(self, key, files)
+        for (_, is_version), (key, files) in self._discarded.items():
+            self.trash.expect(self, key, files, is_version=is_version)
         self.moves += moves
         self._discarded = {}
 
@@ -238,6 +255,7 @@ class Changes:
         change = Change(self._trash)
         try:
             yield change
+            list(at_once(lambda do: do(), change.last))
             change.write_down_discarded()
             self._run(change)
         except Unsettled:
@@ -278,7 +296,17 @@ class Changes:
         if result != "done":
             raise failure or OSError("the change has not happened")
 
+    @staticmethod
+    def _check_expected(change: Change) -> None:
+        def look(path: Path) -> tuple[int, int] | None:
+            return size_and_time(path) if is_there(path) else None
+
+        for path, file in zip(change.expected, at_once(look, change.expected), strict=True):
+            if file != change.expected[path]:
+                raise Outdated(errno.ESTALE, "Another program has changed this file", str(path))
+
     def _describe(self, change: Change) -> str:
+        self._check_expected(change)
         where: dict[Path, tuple[int, int]] = {}
         before, moves = Change(self._trash), []
         for folder in {path.parent for move in change.moves for path in move}:

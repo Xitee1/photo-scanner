@@ -9,7 +9,7 @@ from photo_scanner import changes
 from photo_scanner.service import RequestError, Service
 from tests import test_service as drawn
 from tests.test_raws import put
-from tests.test_service import last_undo
+from tests.test_service import deleted, last_undo
 
 app = drawn.app  # the fixture
 
@@ -90,12 +90,12 @@ def test_what_was_deleted_goes_along(app):
     app.delete_file("a", "a-note-1.tif")
     undo.append(last_undo(app))
     app.move(["a"], "Oma")
-    assert not app.trash_state("")
-    assert [one["kind"] for one in app.trash_state("Oma")] == ["note", "scan"]
+    assert not deleted(app)
+    assert [one["kind"] for one in deleted(app, "Oma")] == ["note", "scan"]
     for key in undo:  # the old keys are still on the screen
         app.undo(key)
     new = "Oma/a (2)"
-    assert album(app, "Oma")[new] == files_of("a (2)", 3) and not app.trash_state("Oma")
+    assert album(app, "Oma")[new] == files_of("a (2)", 3) and not deleted(app, "Oma")
     app.move([new], "")
     now = contents(app.library.folder)
     assert {name.replace("a (2)", "a"): data for name, data in now.items()} == before
@@ -110,8 +110,8 @@ def test_raw_scans_of_several_photos_are_divided(app):
     app._tidying.submit(lambda: None).result()
     key = last_undo(app)
     app.move(["b"], "Oma")
-    assert [(one["photo"], one["n"]) for one in app.trash_state("")] == [("a", 1)]
-    ((deletion),) = app.trash_state("Oma")
+    assert [(one["photo"], one["n"]) for one in deleted(app)] == [("a", 1)]
+    ((deletion),) = deleted(app, "Oma")
     assert deletion["photo"] == "b"
     app.undo(key)
     app.undo(deletion["key"])

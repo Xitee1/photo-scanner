@@ -11,7 +11,7 @@ from photo_scanner import changes, images
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
 from tests.conftest import all_files, until
-from tests.test_service import last_undo, photos
+from tests.test_service import deleted, last_undo, photos
 
 app = test_service.app  # the fixture
 
@@ -110,11 +110,11 @@ def test_only_finished_photos_lose_their_scans(app, rebuilt):
     assert files(app) == {name: file for name, file in before.items() if name not in raws}
     assert keys(app)[-2:] == ["raws_deleted_many", "raws_left_many"]
     assert app.events[-2]["params"]["n"] == 2 and app.events[-1]["params"]["n"] == 10
-    (entry,) = app.trash_state("")
+    (entry,) = deleted(app)
     assert (entry["kind"], entry["n"], entry["bytes"]) == ("raws", 2, size)
     assert photos(app)["one"]["raws"] == "gone" and not photos(app)["one"]["busy"]
     app.undo(last_undo(app))
-    assert files(app) == before and not app.trash_state("") and not rebuilt
+    assert files(app) == before and not deleted(app) and not rebuilt
     assert photos(app)["one"]["raws"] == "ready"
 
 
@@ -224,12 +224,12 @@ def test_scans_only_come_back_to_their_photo(app, rebuilt):
     }
     assert rebuilt == ["c"]
     assert keys(app)[-2:] == ["raws_not_restored", "raws_restored_many"]
-    (entry,) = [entry for entry in app.trash_state("") if entry["kind"] == "raws"]
+    (entry,) = [entry for entry in deleted(app) if entry["kind"] == "raws"]
     assert (entry["n"], entry["photo"]) == (1, "b")
     (app.library.folder / "b-2.tif").unlink()
     app.undo(key)
     assert photos(app)["b"]["raws"] == "ready"
-    assert [entry["kind"] for entry in app.trash_state("")] == ["photos"]
+    assert [entry["kind"] for entry in deleted(app)] == ["photos"]
 
 
 def test_nothing_is_lost_if_moving_fails(app, monkeypatch):
@@ -245,7 +245,7 @@ def test_nothing_is_lost_if_moving_fails(app, monkeypatch):
     monkeypatch.setattr(changes, "rename", fail)
     delete(app, "a", "b")
     assert files(app) == before and "cannot_delete" in keys(app)
-    assert not app._moving and not app.trash_state("")
+    assert not app._moving and not deleted(app)
     again = Service(lambda event: None)
     monkeypatch.undo()
     delete(app, "a", "b")
@@ -271,7 +271,7 @@ def test_restoring_can_be_tried_again(app, monkeypatch):
     assert {photo["raws"] for photo in photos(app).values()} == {"gone"}  # all of them or none
     monkeypatch.setattr(changes, "rename", rename)
     app.undo(raws)
-    assert files(app) == before and not app.trash_state("")
+    assert files(app) == before and not deleted(app)
     app.delete_photos(["a", "b", "c"])
     monkeypatch.setattr(changes, "rename", fail)
     with pytest.raises(RequestError, match="cannot_restore"):
@@ -279,7 +279,7 @@ def test_restoring_can_be_tried_again(app, monkeypatch):
     assert not photos(app)
     monkeypatch.setattr(changes, "rename", rename)
     app.undo(last_undo(app))
-    assert files(app) == before and not app.trash_state("")
+    assert files(app) == before and not deleted(app)
 
 
 def test_checks_many_photos_with_one_look_at_the_folder(app, monkeypatch):

@@ -55,6 +55,7 @@ def test_rename_keeps_all_files_together(library):
     assert library.read_sidecar(library.photo("Käfer 1965")) == {"note": "Opa"}
     assert sorted(path.name for path in library.folder.iterdir()) == [
         ".photo-scanner",
+        ".trash",  # the earlier version of the sidecar
         "Käfer 1965-1.tif",
         "Käfer 1965-note-1.tif",
         "Käfer 1965.tif",
