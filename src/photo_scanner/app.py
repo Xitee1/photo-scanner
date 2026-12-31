@@ -392,6 +392,11 @@ def _put_keep_scans(body: KeepBody) -> None:
     service.keep_scans(body.names, body.keep)
 
 
+@app.post("/api/photos/delete_raws", status_code=202)
+def _post_delete_raws(body: NamesBody) -> None:
+    service.delete_raws(body.names)
+
+
 @app.post("/api/photos/delete", status_code=204)
 def _post_delete(body: NamesBody) -> None:
     service.delete_photos(body.names)

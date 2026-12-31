@@ -1,5 +1,6 @@
 """Reading and writing image files, tone curve and previews."""
 
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -147,6 +148,23 @@ def read_shape(path: Path) -> tuple[int, ...]:
             return (*page.shape, page.dtype.itemsize)
     image = read(path)
     return (*image.shape, image.itemsize)
+
+
+def is_complete(path: Path) -> bool:
+    """Whether a file of ours has everything that belongs to it, without reading the pixels."""
+    size = path.stat().st_size
+    try:
+        if path.suffix.lower() == ".png":
+            with path.open("rb") as file:
+                start = file.read(8)
+                file.seek(-8, os.SEEK_END)
+                return start == b"\x89PNG\r\n\x1a\n" and file.read(4) == b"IEND"
+        with tifffile.TiffFile(path) as file:
+            page = file.pages[0]
+            parts = list(zip(page.dataoffsets, page.databytecounts, strict=True))
+            return bool(parts) and all(start > 0 and start + n <= size for start, n in parts)
+    except (OSError, ValueError, IndexError, struct.error, tifffile.TiffFileError):
+        return False
 
 
 def read_dpi(path: Path) -> tuple[float, float] | None:

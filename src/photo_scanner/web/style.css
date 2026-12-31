@@ -901,6 +901,36 @@ input[type='range'] {
   width: 20px;
   height: 20px;
 }
+/* Raw scans */
+.path.review {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.path.review b {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.button.filled.danger:enabled {
+  background: var(--error);
+  color: var(--surface);
+}
+.item.locked .thumb {
+  opacity: 0.5;
+}
+.item.locked .open {
+  cursor: default;
+}
+.name .reason {
+  color: var(--error);
+}
+.tidying {
+  padding: 4px 20px 0;
+}
 /* Trash */
 .path h1 {
   flex: 1;

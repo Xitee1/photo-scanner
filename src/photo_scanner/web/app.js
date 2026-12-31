@@ -16,6 +16,7 @@ const server = {
   last: [], // photos of the last scan
   noted: null, // the photo that gets the next note
   trash: 0, // number of deletions in the folder that can be undone
+  tidying: null, // how far deleting raw scans is
 };
 // The names of folders and photos begin with the folder in which they lie: "Oma/Album 1/foto-0001".
 const view = {
@@ -29,6 +30,7 @@ const view = {
   edit: null,
   selection: new Set(),
   anchor: null, // the photo that was chosen last, a range begins there
+  review: null, // the raw scans of the selected photos will be deleted
   kind: 'photo',
   noted: undefined, // the open photo as the server knows it
   dialog: null,
@@ -69,7 +71,10 @@ const date = (text) =>
     dateStyle: 'medium',
     timeStyle: 'short',
   });
-const megabytes = (bytes) => `${number(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB`;
+const megabytes = (bytes) =>
+  bytes < 1e9
+    ? `${number(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB`
+    : `${number(bytes / 1e9, bytes < 1e10 ? 1 : 0)} GB`;
 const duration = (seconds) =>
   seconds < 100
     ? t('seconds', { n: seconds })
@@ -145,6 +150,9 @@ function receive({ type, ...data }) {
     renderMain();
     renderDialog();
     showLive();
+  } else if (type === 'tidying') {
+    server.tidying = data.done < data.total ? data : null;
+    renderMain();
   } else if (type === 'preview') {
     for (const image of $$(`img[data-preview="${CSS.escape(data.file)}"]`)) {
       if (image.classList.contains('missing')) image.src = image.src; // asks again
@@ -285,20 +293,22 @@ function renderTop() {
   const zoom = `<div class="zoom" title="${t('zoom')}">${icon('image')}
     <input type="range" id="zoom" min="80" max="400" value="${zoomLevel()}"
       aria-label="${t('zoom')}" />${icon('image')}</div>`;
+  const isGone = ({ name, raws }) => raws === 'gone' && view.selection.has(name);
+  const lacksRaws = server.photos.some(isGone) ? 'disabled' : '';
   const selection = `<div class="selection">
     ${iconButton('clear-selection', 'close', t('clear_selection'))}
     <span>${t('selected', { n: view.selection.size })}</span><span class="spacer"></span>
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
-    ${iconButton('freshen-selection', 'magic', t('freshen'))}
+    ${iconButton('freshen-selection', 'magic', t(lacksRaws ? 'raws_needed' : 'freshen'), lacksRaws)}
     ${iconButton('download-selection', 'download', t('download'))}
     ${
       selectedWithScans().length
         ? pinButton('keep-selection', selectedWithScans().every((photo) => photo.keep_scans))
         : ''
     }
-    ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t('merge')) : ''}
+    ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t(lacksRaws ? 'raws_needed' : 'merge'), lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
     $('#top'),
@@ -306,7 +316,7 @@ function renderTop() {
     <span class="spacer"></span>${view.photo || view.edit || view.trash ? '' : searchBar() + zoom}
     ${iconButton('theme', 'theme', t('theme'))}
     ${iconButton('settings', 'settings', t('settings'))}
-    ${view.selection.size && !view.photo && !view.edit ? selection : ''}`,
+    ${view.selection.size && !view.photo && !view.edit && !view.review ? selection : ''}`,
   );
   const field = $('#search');
   if (field && field !== document.activeElement) field.value = view.search;
@@ -412,11 +422,13 @@ function renderSide() {
   let label = t(settings.scan_button === 'auto' ? 'scan' : 'scan_new');
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
-  const possible = view.kind === 'photo' || view.photo || server.noted;
+  const lacksRaws = view.kind === 'photo' && currentPhoto()?.raws === 'gone';
+  const possible = !lacksRaws && (view.kind === 'photo' || view.photo || server.noted);
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: scanner.connected && possible ? '' : 'disabled',
+        attributes: `${scanner.connected && possible ? '' : 'disabled'}
+      ${lacksRaws ? `title="${t('raws_needed')}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
   const stop = button('stop', t('stop'), 'outlined', {
@@ -668,6 +680,7 @@ const pendingItem = (scan) =>
 
 function overview() {
   if (!loaded) return `<div class="overview">${pathRow()}<div class="loading">${busyBox()}</div></div>`;
+  if (view.review) return reviewed();
   const folders = server.folders.filter(isFolderFound);
   const items = [...server.photos.filter(isFound).map(gridItem), ...server.pending.map(pendingItem)];
   const isEmpty = !server.folders.length && !server.photos.length;
@@ -714,15 +727,27 @@ function pathRow() {
     attributes: `title="${t('new_folder')}" ${isReading() ? 'disabled' : ''}`,
   });
   const trash = server.trash ? iconButton('trash', 'delete', t('trash')) : '';
+  const { tidying } = server;
+  const progress =
+    tidying?.folder === view.folder
+      ? `<div class="tidying"><div class="caption">${t('tidying', tidying)}</div>
+          <div class="progress"><i style="width:${(tidying.done / tidying.total) * 100}%"></i></div></div>`
+      : '';
+  const review = server.photos.some(({ scans }) => scans.length)
+    ? button('review', `<span>${t('delete_raws')}</span>`, 'text', {
+        iconName: 'layersClear',
+        attributes: `title="${t('delete_raws')}" ${tidying ? 'disabled' : ''}`,
+      })
+    : '';
   return `<div class="path">${path.length > 1 ? up : `<span class="first">${icon('folder')}</span>`}
-    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${add}${trash}</div>`;
+    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${review}${add}${trash}</div>${progress}`;
 }
 
 /** Show a folder. New scans keep going where they went. */
 function show(folder) {
   loaded = false;
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
-  Object.assign(view, { folder, ...nothing, glass: false, trash: null });
+  Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
   view.selection.clear();
   if (socket.readyState === WebSocket.OPEN) socket.send(folder);
@@ -768,6 +793,74 @@ function freeTitle() {
   return next();
 }
 
+// --- Raw scans --------------------------------------------------------------
+
+/** Photos whose raw scans can only be deleted after a look at them. */
+const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'check_turn'];
+const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
+const chosenForReview = () =>
+  server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));
+
+/** The overview while choosing the photos whose raw scans will be deleted. */
+function reviewed() {
+  const { only } = view.review;
+  const photos = server.photos.filter((photo) => photo.scans.length && isFound(photo));
+  const groups = {
+    kept: photos.filter(({ raws }) => raws === 'kept'),
+    check: photos.filter(({ raws }) => NOT_READY.includes(raws)),
+  };
+  const chosen = chosenForReview();
+  const bytes = chosen.flatMap(({ scans }) => scans).reduce((sum, scan) => sum + scan.bytes, 0);
+  const chips = Object.entries(groups)
+    .filter(([name, { length }]) => length || only === name)
+    .map(
+      ([name, { length }]) => `<button class="chip filter" data-action="review-only"
+        data-value="${name}" aria-pressed="${only === name}">${only === name ? icon('check') : ''}
+        ${t(`review_${name}`, { n: length })}</button>`,
+    );
+  const label = t(chosen.length === 1 ? 'delete_raws_one' : 'delete_raws_n', {
+    n: chosen.length,
+    size: megabytes(bytes),
+  });
+  return `<div class="overview selecting"><div class="path review">
+      ${iconButton('review', 'close', t('cancel'))}
+      <b dir="auto">${escape(folderName(view.folder))}</b>
+      <span>${t('selected', { n: chosen.length })}</span>${chips.join('')}<span class="spacer"></span>
+      ${button('ask-delete-raws', label, 'filled danger', { attributes: chosen.length ? '' : 'disabled' })}
+    </div>
+    <div class="contents" data-scroll="grid">
+      <div class="grid">${(groups[only] ?? photos).map(reviewItem).join('')}</div></div></div>`;
+}
+
+function reviewItem(photo) {
+  const { name, master, scans, raws, keep_scans: isKept } = photo;
+  const isReady = raws === 'ready';
+  const isChosen = isReady && view.selection.has(name);
+  const [width, height] = master?.size_mm ?? [];
+  const id = `data-value="${escape(name)}"`;
+  const locked = isReady ? '' : 'disabled';
+  const title = escape(titleOf(name));
+  return `<div class="item ${isChosen ? 'selected' : ''} ${isReady ? '' : 'locked'}"
+      style="${width ? `--aspect:${width / height}` : ''}">
+    <div class="thumb">
+      <button class="open" data-action="pick" ${id} aria-label="${title}" ${locked}>
+        ${previewImage(master ?? scans[0], 'loading="lazy"')}</button>
+      ${
+        isReady
+          ? `<button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
+              aria-label="${t('select')}" aria-pressed="${isChosen}">
+              ${icon(isChosen ? 'checkCircle' : 'circle')}</button>`
+          : ''
+      }
+    </div>
+    <div class="name caption"><span>${title}</span>${
+      isReady || isKept ? '' : `<span class="reason">${t(`raws_${raws}`)}</span>`
+    }<span class="spacer"></span>
+      ${iconButton('keep-photo', isKept ? 'pinned' : 'pin', t('keep_scans'), `${id} aria-pressed="${isKept}"`)}
+    </div>
+  </div>`;
+}
+
 // --- Trash ------------------------------------------------------------------
 
 async function loadTrash() {
@@ -780,7 +873,7 @@ async function loadTrash() {
 
 /** What was deleted, for example "Scan 2 von foto-0012". */
 const deletedName = ({ kind, photo, n, number: part }) =>
-  t(kind === 'photos' && n === 1 ? 'deleted_photo' : `deleted_${kind}`, {
+  t(n === 1 ? `deleted_${kind}_one` : `deleted_${kind}`, {
     name: photo,
     n: n ?? part,
   });
@@ -903,6 +996,9 @@ function viewer(photo) {
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
   const locked = busy ? 'disabled' : '';
+  const isGone = photo.raws === 'gone';
+  const lockedRaws = busy || isGone ? 'disabled' : '';
+  const needsRaws = (key) => t(isGone ? 'raws_needed' : key);
   const remove = file
     ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), locked);
@@ -920,8 +1016,8 @@ function viewer(photo) {
     ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${locked}`)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${locked}`)}
-    ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), locked) : ''}
-    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), locked) : ''}`;
+    ${master?.crop_mm && !file ? iconButton('edit', 'crop', needsRaws('crop'), lockedRaws) : ''}
+    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}`;
 
   const tile = (entry, label, caption = '', title = '', style = '', overlay = '') =>
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
@@ -947,6 +1043,7 @@ function viewer(photo) {
   );
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
+      ${isGone && kind === 'scan' ? `disabled title="${t('raws_needed')}"` : ''}
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
@@ -978,7 +1075,7 @@ function viewer(photo) {
     <div class="strip" data-scroll="strip">
       ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
       ${scanTiles.join('')}${pendingTiles.join('')}
-      ${addTile('scan', 'add', t('add_scan'))}<hr />
+      ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
       ${addTile('note', 'note', t('scan_note'))}
     </div>
@@ -2499,6 +2596,12 @@ function chooseSlot(slot) {
 function open(name, file = null) {
   chooseSlot(null);
   Object.assign(view, { photo: name, file, edit: null, picker: null, glass: false, trash: null });
+  leaveReview();
+}
+
+function leaveReview() {
+  if (view.review) view.selection.clear();
+  view.review = null;
 }
 
 function openTrash() {
@@ -2614,7 +2717,9 @@ const actions = {
     else open(name);
   },
   pick(name, { shiftKey } = {}) {
-    const names = server.photos.filter(isFound).map((photo) => photo.name);
+    const names = server.photos
+      .filter(view.review ? canLoseRaws : isFound)
+      .map((photo) => photo.name);
     const [from, to] = [names.indexOf(view.anchor), names.indexOf(name)];
     if (shiftKey && view.selection.size && from >= 0) {
       const range = names.slice(Math.min(from, to), Math.max(from, to) + 1);
@@ -2623,6 +2728,33 @@ const actions = {
     view.anchor = name;
   },
   'clear-selection': () => view.selection.clear(),
+  review() {
+    if (view.review) return leaveReview();
+    view.review = { only: null };
+    view.selection = new Set(server.photos.filter(canLoseRaws).map(({ name }) => name));
+  },
+  'review-only'(name) {
+    view.review.only = view.review.only === name ? null : name;
+  },
+  'ask-delete-raws'() {
+    const names = chosenForReview().map(({ name }) => name);
+    view.dialog = {
+      kind: 'confirm',
+      title: t(names.length === 1 ? 'delete_raws_title_one' : 'delete_raws_title', {
+        n: names.length,
+      }),
+      text: t('delete_raws_text'),
+      action: 'delete-raws',
+      label: t('delete_raws_label'),
+      names,
+    };
+  },
+  'delete-raws'() {
+    const { names } = view.dialog;
+    leaveReview();
+    leaveDialog();
+    return api('POST', 'photos/delete_raws', { names });
+  },
   'clear-search'() {
     clearSearch();
     $('#search')?.focus();
@@ -2640,6 +2772,7 @@ const actions = {
   download: () => download([view.photo]),
   'download-selection': () => download([...view.selection]),
   keep: () => keepScans([currentPhoto()]),
+  'keep-photo': (name) => keepScans(server.photos.filter((photo) => photo.name === name)),
   'keep-selection': () => keepScans(selectedWithScans()),
   'turn-selection': (degrees) =>
     Promise.all(
@@ -3038,6 +3171,7 @@ document.addEventListener('keydown', (event) => {
   } else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
   else if (view.glass) keys = { Escape: 'glass' };
   else if (view.trash) keys = { Escape: 'trash' };
+  else if (view.review) keys = { Escape: 'review' };
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
