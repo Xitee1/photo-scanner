@@ -23,6 +23,10 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   per colour, and greys out the rest.
 - **Network scanners** that support eSCL (AirScan) or WSD. The app finds them, or you enter their
   address.
+- **Imports pictures from a camera**, for photos that are too large for the glass or fixed in an
+  album. Drag CR2, JPG, PNG or TIFF files into the window or choose them. The app finds the photo on
+  the table, straightens it also if the camera was tilted, and treats it like a scan from there. The
+  file of the camera is never changed.
 - **Freshen up** faded, too dark or colour-cast photos, adjustable for one photo or several at once,
   with a pipette for what was white or grey. The scans stay as they are.
 - **Any number of scans per photo, in any rotation.** They are aligned and combined into one
@@ -73,15 +77,17 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Buttons on the scanner** assign the photo automatically, add a scan to the last photo or scan a
   note, if SANE can read them. You can change what each button does.
 - **Corrections**: evens out the light and removes the streaks that dirt on the calibration strip
-  causes. "Set up scanner" measures both with a white sheet.
+  causes. "Set up scanner" measures both with a white sheet. "Set up camera" does the same with a
+  white A4 sheet: it tells the size of the photos, how the light falls and which colour the lamp has.
 - Everything runs locally, no photo leaves your computer.
 
 ![A photo with three scans](docs/photo.png)
 
 ## Requirements
 
-- A flatbed scanner that [SANE lists](http://www.sane-project.org/sane-supported-devices.html), an
-  Epson Perfection V330 Photo or V33, or a network scanner with eSCL (AirScan) or WSD
+- For scanning, a flatbed scanner that
+  [SANE lists](http://www.sane-project.org/sane-supported-devices.html), an Epson Perfection V330
+  Photo or V33, or a network scanner with eSCL (AirScan) or WSD
 - Linux on x86-64
 - Docker with Compose
 
@@ -148,17 +154,48 @@ To use a network scanner, choose "Add network scanner" above the picture of the 
 searches the network only while this dialog is open. Without `network_mode: host` it finds nothing,
 but you can still enter the address of the scanner.
 
+## Importing from a camera
+
+1. Put the photo on a table or leave it in the album, and photograph it from above. All four edges
+   have to be visible. Raw files (CR2) are the best, they have 14 bits per colour and nothing is
+   sharpened.
+2. Click "Import" or drag the files into the window. While you drag, you see what they become:
+
+   | Dropped on | They become |
+   |---|---|
+   | the overview | new photos in the open folder |
+   | a folder | new photos in this folder |
+   | an open photo | further scans of it |
+   | "Scan note", or if "Note" is chosen | notes for the photo |
+
+   Several photos in one picture become several photos.
+3. For the real size and even light, photograph a blank white A4 sheet first and import it with the
+   camera symbol beside "Import". It has to be seen as a whole and stand out from the table. This holds
+   for pictures of the same camera, focal length and file type, as long as the camera and the lamp
+   stay where they are. Photograph the sheet again if you move them, or turn it off there.
+
+Without the sheet everything works as well, but nobody knows how large the photo is. So its size is not
+shown, and the master has no resolution.
+
+The app develops raw files with [LibRaw](https://www.libraw.org/): linear, 16 bit, with the white
+balance and the colours of the camera, without another brightness, sharpening or noise reduction. The day
+on which you took the picture is not the date of the photo, so the app does not use it. The master has
+nothing from the camera, neither the day nor the place, the serial number or the lens. They stay in the
+file of the camera.
+
 ## Files
 
 | File | Content |
 |---|---|
 | `foto-0004.tif` | Master, combined from all scans |
 | `foto-0004-1.tif`, `foto-0004-2.tif` | Scans with the paper border and a small margin |
-| `foto-0004-note-1.tif` | Scanned note |
+| `foto-0004-3.cr2` | Picture from a camera, exactly the file that you have imported |
+| `foto-0004-note-1.tif` | Scanned note, or the file from the camera |
 | `foto-0004.tif.xmp` | Your note, date, tags, mark, rotation, crop and details of every scan |
 
 All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
-changed.
+changed. For a file from a camera the XMP file says where the photo is in it and how it is turned. If
+there are several photos in one picture, each has a copy of the file.
 
 Deleting something in the app moves the files to the hidden folder `.trash` next to them. The trash
 of the open folder shows them for 7 days, so you can restore them or delete them forever. What the app
@@ -178,8 +215,8 @@ programs add to it are kept.
    renamed photos. Immich skips hidden files and the folder `.trash` by itself.
 
    ```
-   **/*-[1-9].{tif,png}
-   **/*-[1-9][0-9].{tif,png}
+   **/*-[1-9].{tif,tiff,png,jpg,jpeg,cr2}
+   **/*-[1-9][0-9].{tif,tiff,png,jpg,jpeg,cr2}
    ```
 
    A photo whose own name ends like that is left out as well, for example `Garden-2`.
@@ -270,6 +307,8 @@ This project is released under the [GPL-3.0](LICENSE). It builds on:
   (MIT)
 - Text models from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), used in the same way as in
   [RapidOCR](https://github.com/RapidAI/RapidOCR) (both Apache 2.0)
+- [LibRaw](https://www.libraw.org/) (LGPL 2.1 or CDDL 1.0) through
+  [rawpy](https://github.com/letmaik/rawpy) (MIT)
 - [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0)
 
 This is an independent hobby project. It is not affiliated with or endorsed by Epson. Epson's

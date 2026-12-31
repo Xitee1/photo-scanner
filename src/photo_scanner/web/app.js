@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { createImports } from './imports.js';
 
 const ACTIONS = ['auto', 'photo', 'scan', 'note', 'replace', 'none'];
 
@@ -280,6 +281,10 @@ function progressTexts() {
       else renderLate();
     }
   }
+  const { progress } = imports;
+  if (progress && isLate(progress.begun))
+    texts.push(progress.total > 1 ? t('progress', { text: t('importing'), ...progress }) : t('importing'));
+  else if (progress) renderLate();
   for (const { done, total, begun } of downloads.values())
     if (total > 1 && isLate(begun))
       texts.push(t('progress', { text: t('preparing_download'), done, total }));
@@ -677,15 +682,15 @@ async function sendChange(entry, onError) {
     await new Promise((go) => setTimeout(go, pause));
   }
 }
-addEventListener(
-  'beforeunload',
-  (event) => (unsaved.length || notSent.length) && event.preventDefault(),
-);
+addEventListener('beforeunload', (event) => {
+  if (unsaved.length || notSent.length || imports.isSending) event.preventDefault();
+});
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
+/** The file of a camera is never turned, only its picture. */
 const imageUrl = (entry, size) =>
   entry.pending
     ? `api/pending/${entry.pending}/preview.jpg?size=${size}`
-    : `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
+    : `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}${entry.imported && entry.turn ? `&turn=${entry.turn}` : ''}`;
 /** A picture whose preview may have to be made first, until then the progress bar is shown. */
 const previewImage = (entry, attributes = '') =>
   `<img alt="" data-preview="${escape(inside(view.folder, entry.file))}" src="${imageUrl(entry, 400)}" ${attributes} />
@@ -708,7 +713,10 @@ let isOutdated = false; // the app was updated and has other ones
 function followUpdate() {
   const isEntering = document.activeElement.matches('input:not([type=range]),textarea');
   const isWaiting =
-    unsaved.length || turns.size || notSent.length || offers.size || Object.keys(view.wrong).length;
+    [unsaved, notSent, Object.keys(view.wrong)].some(({ length }) => length) ||
+    turns.size ||
+    offers.size ||
+    imports.progress;
   const isReading = $('#snackbar [data-kind=error]');
   if (!isOutdated || isEntering || isWaiting || isReading) return;
   if (view.dialog || view.edit || view.picker) return;
@@ -762,6 +770,7 @@ function receive({ type, ...data }) {
     if (phase === 'returning' && data.phase === 'idle' && data.ready) playTone('ready');
     if (isRunning() && data.stuck && !server.scanner.stuck) playTone('failed');
     server.scanner = data;
+    imports.follow();
     showProgress();
     showLive();
     if (before === steady(data)) return; // it comes several times a second
@@ -770,6 +779,7 @@ function receive({ type, ...data }) {
     renderSide();
     renderMain();
     renderDialog();
+    showTasks();
   } else if (type === 'folder') {
     followFolder(data);
   } else if (type === 'tidying') {
@@ -1219,7 +1229,8 @@ function renderSide() {
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
       ${running || scanner.queued ? stop : start}
-      <div class="caption">${estimate()}</div>
+      <div class="caption estimate">${estimate()}</div>
+      ${importTools()}
     </div>`,
   );
   showHatched();
@@ -1242,6 +1253,121 @@ function scanTrouble(trouble) {
   return `${troubleBox(escape(messageText(trouble)))}
     ${canMove && !wrong ? resolve('save-here', 'save_here', gone) : ''}
     ${key === question?.keys.at(-1) ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
+}
+
+// --- Import -----------------------------------------------------------------
+
+/**
+ * What becomes of pictures that are chosen here, or dropped on this ``place`` of the page. Nothing
+ * as long as a dialog or an editor is open.
+ */
+function importTarget(place) {
+  if (view.dialog || view.edit || view.trash || view.review || view.folder === null) return null;
+  const tile = place?.closest?.('.folder[data-value], .tile.add');
+  const folder = tile?.matches('.folder') ? tile.dataset.value : view.folder;
+  const photo = currentPhoto();
+  let kind = photo ? 'scan' : 'photo';
+  if (view.kind === 'note') kind = 'note';
+  if (tile) kind = tile.matches('.folder') ? 'photo' : tile.dataset.value;
+  const name = kind === 'photo' ? null : (photo?.name ?? (isDestination() ? server.noted : null));
+  const { wrong } = server.scanner;
+  let reason;
+  if (!connection.isOpen) reason = t('connection_lost');
+  else if (wrong) reason = t(`message_folder_${wrong}`);
+  else if (kind !== 'photo' && !name) reason = t('message_no_photo_yet');
+  else if (kind === 'scan') reason = whyNoScan(photo) || undefined;
+  const text = t(`import_${kind}`, { name: titleOf(name ?? ''), folder: folderName(folder) });
+  const request = { kind, folder, ...(name && { photo: name }) };
+  return { request, text, reason, element: tile ?? $('#main') };
+}
+
+const imports = createImports({
+  async send(file, values) {
+    const body = { method: 'POST', headers: { 'Scanner-Key': key }, body: file };
+    const response = await fetch(`api/imports?${new URLSearchParams(values)}`, body).catch(() => null);
+    if (!response || UNREACHED.includes(response.status)) return null;
+    if (response.ok || response.status === 409) return response.json().catch(() => null);
+    return { key: 'job_failed', params: {} };
+  },
+  waiting: () => server.scanner.imports?.waiting ?? [],
+  failed: () => server.scanner.imports?.failed ?? [],
+  whenConnected,
+  isConnected: () => connection.isOpen,
+  target: importTarget,
+  tell: (text, params, isError = false) =>
+    showMessage(text.startsWith('message_') ? messageText({ key: text.slice(8), params }) : t(text, params), { isError }),
+  render,
+});
+
+const cameraName = ({ camera, focal, raw }) =>
+  `${camera}, ${number(focal, focal % 1 ? 1 : 0)} mm, ${raw ? 'RAW' : 'JPG'}`;
+
+/** Below the button for a scan. It also says which cameras are set up, and since when. */
+function importTools() {
+  const { known } = imports;
+  const { cameras = [] } = server.scanner;
+  const target = importTarget();
+  const names = [...new Set(known.map(({ photo }) => photo))];
+  const params = { name: names };
+  const again = known.length
+    ? `${troubleBox(escape(messageText({ key: `already_imported${names.length > 1 ? '_n' : ''}`, params })))}
+      <div class="again">${button('import-again', t('import_anyway'), 'outlined')}
+        ${button('import-forget', t('cancel'), 'text')}</div>`
+    : '';
+  const inUse = cameras
+    .filter(({ on }) => on)
+    .map((one) => `<div class="caption">${icon('camera')}<span>${escape(cameraName(one))}<br />${date(one.measured)}</span></div>`);
+  return `<div class="import">${again}<div>
+      ${button('import', t('import'), 'outlined', { iconName: 'import', reason: target ? target.reason : t('finish_first') })}
+      ${iconButton('cameras', 'camera', t('setup_camera'))}</div>${inUse.join('')}</div>`;
+}
+
+/** The cameras that are set up, and a white sheet for another one or for a new place. */
+function camerasDialog({ sheet, isMeasuring, reason }) {
+  const { cameras = [] } = server.scanner;
+  const rows = cameras.map(
+    (one) => `<li><div>${escape(cameraName(one))}<div class="caption">
+        ${date(one.measured)} · ${one.dpi} dpi</div></div>
+      <button class="switch" role="switch" aria-checked="${one.on}" data-action="toggle-camera"
+        data-value="${one.id}" aria-label="${escape(cameraName(one))}"><i></i></button></li>`,
+  );
+  const steps = stepItems(['photograph_sheet', 'import', 'check_sheet'], sheet ? 3 : isMeasuring ? 2 : 1);
+  const outline = (corners) => corners.map(([x, y]) => `${x * 100},${y * 100}`).join(' ');
+  const content = sheet
+    ? `<div class="sheet camera" style="aspect-ratio:${sheet.shape}">
+        <img alt="" src="api/cameras/sheet.jpg?v=${encodeURIComponent(sheet.measured)}" />
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none"><polygon points="${outline(sheet.corners)}" /></svg></div>
+      <p>${escape(cameraName(sheet))} · ${sheet.dpi} dpi</p>`
+    : `<div class="place a4" role="img" aria-label="${t('photograph_sheet')}"><i>A4</i></div>`;
+  const title = t('setup_camera');
+  return `<div class="dialog steady" role="dialog" tabindex="-1" aria-label="${title}" data-scroll="cameras"><h2>${title}</h2>
+    <ol class="steps">${steps}</ol>
+    ${reason ? troubleBox(escape(reason)) : ''}${content}
+    ${rows.length && !sheet ? `<ul class="scanners">${rows.join('')}</ul>` : ''}
+    <div class="actions">${button('close-dialog', t(sheet || !rows.length ? 'cancel' : 'done'), 'text')}
+      ${sheet ? button('save-camera', t('save'), 'filled') : button('import-sheet', t('import'), 'filled', { iconName: 'import' })}</div></div>`;
+}
+
+/** Ask for the picture of the sheet and show what the app has found in it. */
+function chooseSheet() {
+  const { dialog } = view;
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: imports.accept });
+  return new Promise((end) => {
+    input.oncancel = () => end(null);
+    input.onchange = async () => {
+      const [file] = input.files;
+      Object.assign(dialog, { isMeasuring: true, reason: null });
+      render();
+      const body = { method: 'POST', headers: { 'Scanner-Key': key }, body: file };
+      const response = await fetch(`api/cameras/sheet?${new URLSearchParams({ name: file.name })}`, body).catch(() => null);
+      const answer = await response?.json().catch(() => null);
+      if (response?.ok) dialog.sheet = answer;
+      else dialog.reason = answer?.key ? messageText(answer) : t('message_not_sent', { name: file.name });
+      dialog.isMeasuring = false;
+      end(null);
+    };
+    input.click();
+  });
 }
 
 /** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
@@ -2472,19 +2598,21 @@ function details(photo) {
   const add = (label, value) => rows.push(`<dt>${t(label)}</dt><dd>${value}</dd>`);
   const millimetres = (size) => `${size.map((side) => number(side)).join(' × ')} mm`;
   if (shown) {
-    if (shown.scanned) add('scanned', date(shown.scanned));
+    if (shown.scanned) add(shown.imported ? 'imported_on' : 'scanned', date(shown.scanned));
+    if (shown.imported && shown.scanner) add('camera', escape(shown.scanner));
+    if (shown.camera_setup) add('set_up_on', date(shown.camera_setup));
     if (shown.combined_from) {
       const n = shown.combined_from.length;
       add('combined_from', n === 1 ? t('scan_1') : t('scans', { n }));
     }
     if (!file && shown.crop_mm) add('freshened', t(photo.freshened ? 'yes' : 'no'));
-    if (shown.dpi) add('resolution', `${[...new Set([shown.dpi].flat())].join(' × ')} dpi`);
+    if (shown.dpi && !shown.no_size) add('resolution', `${[...new Set([shown.dpi].flat())].join(' × ')} dpi`);
     if (shown.color) {
       const gray = shown.color === 'gray' ? [t('color_gray')] : [];
       add('color', [...gray, t('bits', { n: shown.depth })].join(', '));
     }
-    if (shown.angle_on_glass !== undefined) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
-    if (shown.size_mm) add('size', millimetres(shown.size_mm));
+    if (shown.angle_on_glass !== undefined && !shown.imported) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
+    if (shown.size_mm && !shown.no_size) add('size', millimetres(shown.size_mm));
     add('file', megabytes(shown.bytes));
   }
   const unsent = unsaved.find((entry) => nameNow(entry.name) === photo.name && entry.reason)?.reason;
@@ -3982,6 +4110,7 @@ function renderDialog() {
     confirm: confirmDialog,
     describe: describeDialog,
     network: networkDialog,
+    cameras: camerasDialog,
     sidecar: sidecarDialog,
     folder: folderDialog,
     move: moveDialog,
@@ -4340,6 +4469,21 @@ const actions = {
     }
   },
   'remove-scanner': (id) => api('DELETE', `network/${id}`),
+  import() {
+    const target = importTarget();
+    if (target && !target.reason) imports.choose(target.request);
+  },
+  'import-again': () => imports.again(),
+  'import-forget': () => imports.forget(),
+  cameras: () => (view.dialog = { kind: 'cameras' }),
+  'import-sheet': chooseSheet,
+  async 'save-camera'() {
+    if ((await api('PUT', 'cameras/sheet')) !== undefined) view.dialog = null;
+  },
+  'toggle-camera'(id) {
+    const { on } = server.scanner.cameras.find((one) => one.id === id);
+    return api('PUT', `cameras/${id}`, { on: !on });
+  },
   async 'scan-sheet'() {
     view.dialog = { kind: 'setup', step: 2 };
     const accepted = await api('POST', 'scans', { kind: 'setup' });
