@@ -7,4 +7,4 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv --mount=type=cache,targe
     uv sync --locked --only-group dev --inexact
 ENV ALL_TESTS=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /tests
-CMD ["pytest", "-p", "no:cacheprovider", "-n", "auto", "--maxprocesses", "4"]
+CMD ["pytest", "-p", "no:cacheprovider", "-n", "auto", "--maxprocesses", "4", "--durations=0"]
