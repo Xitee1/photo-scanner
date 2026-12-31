@@ -20,7 +20,7 @@ import pytest
 from websockets.sync.client import connect
 
 from photo_scanner import epson
-from tests.conftest import only_if
+from tests.conftest import free_port, only_if
 
 WEB = Path(epson.__file__).parent / "web"
 SCANNER = "192.0.2.10"  # an address that belongs to nobody
@@ -43,7 +43,7 @@ for name in packages_distributions():
 for module in pkgutil.iter_modules(photo_scanner.__path__, "photo_scanner."):
     importlib.import_module(module.name)
 """
-RUN_APP = "from photo_scanner.app import main; main()"
+RUN_APP = "from photo_scanner import app; app.health.PORT = {port}; app.main()"
 USE_WANTED = f"""
 import contextlib, time
 from photo_scanner import epson, network
@@ -107,20 +107,20 @@ def asked_for(trace: str) -> set[str]:
     return found
 
 
-def api(method: str, path: str, body: object = None) -> bytes:
+def api(port: int, method: str, path: str, body: object = None) -> bytes:
     data = json.dumps(body).encode()
     kind = {"Content-Type": "application/json"}
-    request = urllib.request.Request(f"http://127.0.0.1:8330/{path}", data, kind, method=method)
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/{path}", data, kind, method=method)
     with urllib.request.urlopen(request) as answer:
         return answer.read()
 
 
-def use_app() -> None:
+def use_app(port: int) -> None:
     """Scan a photo and a note, freshen the photo up and download it."""
     end = time.monotonic() + 60
     while True:
         try:
-            events = connect("ws://127.0.0.1:8330/api/events", max_size=None)
+            events = connect(f"ws://127.0.0.1:{port}/api/events", max_size=None)
             break
         except OSError:
             assert time.monotonic() < end
@@ -141,15 +141,15 @@ def use_app() -> None:
     with events:
         wait(lambda: len(state) >= 3 and state["scanner"]["connected"])
         quality = {"dpi_x": 100, "dpi_y": 100, "color": "color", "depth": 8}
-        api("PUT", "api/scanner/settings", {"photo": quality, "note": quality})
-        api("POST", "api/scans", {"kind": "photo"})
+        api(port, "PUT", "api/scanner/settings", {"photo": quality, "note": quality})
+        api(port, "POST", "api/scans", {"kind": "photo"})
         wait(lambda: state["photos"]["photos"] and is_idle())
-        api("POST", "api/scans", {"kind": "note", "photo": "foto-0001"})
+        api(port, "POST", "api/scans", {"kind": "note", "photo": "foto-0001"})
         wait(lambda: state["photos"]["photos"][0]["notes"] and is_idle())
         look = {"brightness": 10, "contrast": 10, "cast": 10}
-        api("PUT", "api/photos/freshen", {"names": ["foto-0001"], "look": look})
+        api(port, "PUT", "api/photos/freshen", {"names": ["foto-0001"], "look": look})
         wait(lambda: "freshen" in state["photos"]["photos"][0]["master"] and is_idle())
-    assert api("GET", "api/download?name=foto-0001").startswith(b"\xff\xd8")
+    assert api(port, "GET", "api/download?name=foto-0001").startswith(b"\xff\xd8")
 
 
 without_network = only_if(
@@ -159,9 +159,9 @@ without_network = only_if(
 
 @without_network
 def test_app_asks_for_nothing_outside(start, tmp_path):
-    begin = time.monotonic()
-    process = start(LOAD_ALL + RUN_APP)
-    use_app()
+    begin, port = time.monotonic(), free_port()
+    process = start(LOAD_ALL + RUN_APP.format(port=port))
+    use_app(port)
     time.sleep(max(0, SECONDS - (time.monotonic() - begin)))
     os.killpg(process.pid, signal.SIGTERM)  # a report may also be sent at the end
     process.wait(20)

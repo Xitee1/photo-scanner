@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from watchfiles import awatch
 
-from photo_scanner import guard, images, workers
+from photo_scanner import guard, health, images, workers
 from photo_scanner.changes import Unsettled
 from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
@@ -670,7 +670,7 @@ def main() -> None:
     uvicorn.run(
         app,
         host=os.environ.get("HOST", "0.0.0.0"),
-        port=8330,
+        port=health.PORT,
         log_config=None,  # the same format as all other messages
         log_level=LOG_LEVEL.lower(),
         timeout_graceful_shutdown=1,

@@ -3,6 +3,7 @@
 import os
 import queue
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -127,6 +128,13 @@ def until(is_done: Callable[[], object], state: Callable[[], object] = str, seco
     while not is_done():
         assert time.monotonic() < end, f"not within {seconds} s: {state()}"
         time.sleep(0.01)
+
+
+def free_port() -> int:
+    """Others may use the port of the app, for example a test that runs beside this one."""
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return one.getsockname()[1]
 
 
 def soon(call: Callable[[], object], seconds: float = 30) -> object:

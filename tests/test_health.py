@@ -11,6 +11,7 @@ import pytest
 
 from photo_scanner import workers
 from tests import test_folders, test_service
+from tests.conftest import free_port
 
 app = test_service.app  # the fixtures
 web = test_folders.web
@@ -74,9 +75,9 @@ def test_starts_again_after_a_failure(lasting, monkeypatch):
 
 @pytest.mark.parametrize("host", ["", "0.0.0.0", "127.0.0.1"])
 def test_health_check_without_an_app(host):
-    """There is nothing at this port in the tests."""
+    code = f"from photo_scanner import health; health.PORT = {free_port()}; health.main()"
     result = subprocess.run(
-        [sys.executable, "-m", "photo_scanner.health"],
+        [sys.executable, "-c", code],
         env={"HOST": host} if host else {},
         capture_output=True,
         text=True,

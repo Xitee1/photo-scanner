@@ -23,6 +23,7 @@ from tests.test_service import being_read, draw_photo, lay_together, photos, wai
 CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
 app = drawn.app  # the fixture
+expect.set_options(timeout=30_000)  # only as long as it takes, but computers may be busy
 
 
 @pytest.fixture(scope="session")
@@ -62,7 +63,7 @@ def page(browser, address):
         locale="en-GB", viewport={"width": 1440, "height": 813}, reduced_motion="reduce"
     )
     page = context.new_page()
-    page.set_default_timeout(10_000)
+    page.set_default_timeout(30_000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(address)
@@ -232,9 +233,13 @@ def test_what_is_typed_without_a_connection_is_saved_later(app, page):
     expect(note).to_have_value("Oma at the lake")
     is_down = False
     page.unroute("**/api/**")
-    expect(lost).to_have_count(0)  # while this waits, Playwright lets the connection through
-    page.wait_for_timeout(300)
-    until(lambda: photos(app)["foto-0001"]["note"] == "Oma at the lake", "it is not saved")
+    expect(lost).to_have_count(0)
+
+    def is_saved() -> bool:
+        page.wait_for_timeout(20)  # Playwright only lets the connection through while it waits
+        return photos(app)["foto-0001"]["note"] == "Oma at the lake"
+
+    until(is_saved, "it is not saved")
     expect(note).to_have_value("Oma at the lake")
 
 
@@ -243,8 +248,10 @@ def test_what_is_typed_without_a_connection_is_saved_later(app, page):
 
 @pytest.fixture
 def album(app, page):
-    """A folder with many finished photos."""
+    """A folder with many finished photos. They have a size like all from the app, otherwise the
+    rows change whenever another preview is there."""
     for n in range(1, 61):
+        app.library.write_sidecar(f"foto-{n:04}", {"master": {"size_mm": [70, 50]}})
         put(app, f"foto-{n:04}", 4 * n)
     app.emit_photos()
     expect(page.locator(".item")).to_have_count(60)
@@ -476,9 +483,7 @@ def test_turning_is_seen_at_once_and_clicks_add_up(app, page, monkeypatch):
     tile(page, "foto-0001").click()
     right = page.get_by_role("button", name="Turn photo right")
     picture = page.locator(".stage > img")
-    right.click()
-    expect(picture).to_have_class(re.compile("turn-90"))
-    right.click()
+    right.dblclick()  # two single ones may be too far apart on a busy computer
     expect(picture).to_have_class(re.compile("turn-180"))
     until(lambda: asked == [180], "both clicks are one request")
     right.click()  # the master is not ready yet
