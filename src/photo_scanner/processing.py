@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
-from scipy import ndimage
+from numpy.lib.stride_tricks import sliding_window_view
 
 from photo_scanner import finding, images
 from photo_scanner.finding import MIN_PHOTO_MM
@@ -48,7 +48,8 @@ def _columns(rows: np.ndarray, dpi: float) -> np.ndarray:
     """Linear values of every column compared to its surroundings, 1 without streaks."""
     profile = np.median(rows, axis=0)
     size = _odd(LINE_WIDTH_MM * dpi / MM_PER_INCH)
-    smooth = ndimage.median_filter(profile, size=(size, 1), mode="nearest")
+    padded = np.pad(profile, ((size // 2, size // 2), (0, 0)), mode="edge")
+    smooth = np.median(sliding_window_view(padded, size, axis=0), axis=2)
     return profile / np.maximum(smooth, 1e-3)
 
 
@@ -283,7 +284,8 @@ def _sharpest_step(profile: np.ndarray, line: _Line, px: float) -> _Line:
     columns = np.rint(line.at(rows))[:, None] + offsets
     columns = np.clip(columns, 0, profile.shape[1] - 1).astype(int)
     mean = profile[rows[:, None], columns].mean(axis=0)
-    steps = np.abs(np.gradient(ndimage.gaussian_filter1d(mean, 1, axis=0), axis=0)).sum(axis=1)
+    smooth = cv2.GaussianBlur(mean, (1, 9), 1, borderType=cv2.BORDER_REFLECT)
+    steps = np.abs(np.gradient(smooth, axis=0)).sum(axis=1)
     return _Line(line.slope, line.offset + float(offsets[steps.argmax()]), line.support)
 
 
