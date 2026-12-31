@@ -235,6 +235,7 @@
   "message_no_setup": "Scan the white sheet first.",
   "scan_new": "Scan new photo",
   "add_scan": "Add scan",
+  "separate": "Separate photos in this scan",
   "split": "Save as a new photo",
   "merge": "Combine into one photo",
   "describe": "Add date, tags and note",
@@ -246,6 +247,8 @@
   "scan_button": "Button in the overview",
   "action_auto": "Assign photo automatically",
   "message_recognised": "Recognised as another scan of {name}",
+  "message_separated": "Separated into {names}",
+  "message_only_one_photo": "Only one photo found",
   "message_split": "{file} is now {name}",
   "message_merged": "Combined {n} photos into {name}",
   "no_driver": "Could not download the scanner driver. Check the internet connection."

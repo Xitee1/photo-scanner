@@ -340,6 +340,11 @@ def _post_split(name: str, body: SplitBody) -> None:
     service.split(name, body.file)
 
 
+@app.post("/api/photos/{name}/separate", status_code=202)
+def _post_separate(name: str, body: SplitBody) -> None:
+    service.separate(name, body.file)
+
+
 @app.put("/api/photos/{name}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
     service.edit(name, body.turn, body.angle, body.crop_mm)

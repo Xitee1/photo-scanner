@@ -235,6 +235,7 @@
   "message_no_setup": "Scanne zuerst das weiße Blatt.",
   "scan_new": "Neues Foto scannen",
   "add_scan": "Scan hinzufügen",
+  "separate": "Fotos im Scan trennen",
   "split": "Als neues Foto speichern",
   "merge": "Zu einem Foto kombinieren",
   "describe": "Datum, Schlagwörter und Notiz eintragen",
@@ -246,6 +247,8 @@
   "scan_button": "Knopf in der Übersicht",
   "action_auto": "Foto automatisch zuordnen",
   "message_recognised": "Als weiterer Scan von {name} erkannt",
+  "message_separated": "Getrennt in {names}",
+  "message_only_one_photo": "Nur ein Foto gefunden",
   "message_split": "{file} ist jetzt {name}",
   "message_merged": "{n} Fotos zu {name} kombiniert",
   "no_driver": "Der Scannertreiber konnte nicht geladen werden. Prüf die Internetverbindung."

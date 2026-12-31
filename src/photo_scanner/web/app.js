@@ -580,7 +580,9 @@ function viewer(photo) {
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), locked);
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && !isNote && scans.length > 1;
-  const tools = `${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
+  const canSeparate = file && !isNote;
+  const tools = `${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
+    ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${locked}`)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${locked}`)}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), locked) : ''}
@@ -2285,6 +2287,7 @@ const actions = {
     view.selection.clear();
     return api('POST', 'photos/merge', { names });
   },
+  separate: () => api('POST', `${photoPath(view.photo)}/separate`, { file: view.file }),
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
 
   home: () => open(null),

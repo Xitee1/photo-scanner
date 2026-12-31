@@ -30,7 +30,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   straightened and upright. The scans stay next to them, turned upright in steps of 90 degrees,
   which loses nothing.
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
-  starts a new entry. Scans can also be split off and photos combined by hand.
+  starts a new entry. By hand, you can split off scans, separate a scan that shows several photos,
+  and combine photos.
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
   a year or a period like `1960–1965`. Immich and other programs read the text as the description

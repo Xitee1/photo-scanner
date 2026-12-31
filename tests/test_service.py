@@ -1166,3 +1166,90 @@ def test_tells_if_photos_are_too_close(app):
     scan(app, "photo")
     assert "too_close" in [event["key"] for event in app.events]
     assert len(app.photos_state()["photos"]) == 1
+
+
+def save_together(app: Service, name: str, *photos: tuple, turn: int = 90) -> np.ndarray:
+    """A scan with several photos in it, as versions before have saved it. Returns the glass."""
+    lay_together(app, *photos)
+    left, top, right, bottom = 40, 30, 125, 150  # mm
+    region = app.scanner.glass[
+        round(top * PX) : round(bottom * PX), round(left * PX) : round(right * PX)
+    ]
+    scan = np.repeat(region, 2, axis=1)  # 600 x 300 dpi
+    photo = app.library.photo(name)
+    path = app.library.folder / f"{name}-{max(photo.scans, default=0) + 1}.tif"
+    images.write(path, np.rot90(scan, -turn // 90), (600, 300)[:: -1 if turn % 180 else 1], "tiff")
+    entry = {
+        "file": path.name,
+        "scanned": "2026-12-31T01:00:00+01:00",
+        "scanner": app.profile.id,
+        "dpi": [600, 300],
+        "color": "color",
+        "depth": 16,
+        "position_mm": [left, top],
+        "matrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        "used": True,
+        "turn": turn,
+    }
+    sidecar = app.library.read_sidecar(photo)
+    sidecar.setdefault("scans", []).append(entry)
+    app.library.write_sidecar(name, sidecar)
+    app._ask_rebuild(name)
+    wait(app)
+    return scan
+
+
+def test_separates_a_saved_scan(app):
+    known, new = draw_photo(), draw_photo(seed=7)
+    lay_together(app, (known, 80, 60, 0))
+    scan(app, "photo")
+    whole = save_together(app, "foto-0001", (known, 80, 60, 1), (new, 82, 60 + 45 + 6, 2))
+    before, shown = files(app), state(app)
+    app.separate("foto-0001", "foto-0001-2.tif")
+    wait(app)
+    first, other = app.photos_state()["photos"]
+    assert [one["number"] for one in first["scans"]] == [1, 2] and len(other["scans"]) == 1
+    assert first["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
+    masters = pictures(app)
+    assert looks_like(known, masters["foto-0001"]) and looks_like(new, masters["foto-0002"])
+    for photo, number in ((first, 1), (other, 0)):  # nothing was changed in the pixels
+        entry = photo["scans"][number]
+        assert entry["scanned"].startswith("2026-12-31T01") and entry["matrix"]
+        part = images.read(app.library.folder / entry["file"])
+        part = np.rot90(part, entry.get("turn", 0) // 90)
+        x, y = entry["position_mm"][0] - 40, entry["position_mm"][1] - 30
+        x, y = round(x / 25.4 * 600), round(y * PX)
+        assert np.array_equal(part, whole[y : y + part.shape[0], x : x + part.shape[1]])
+    app.undo(last_undo(app))
+    wait(app)
+    assert files(app) == before
+    assert state(app) == shown and len(app.photos_state()["photos"]) == 1
+
+
+def test_separates_the_only_scan(app):
+    larger, smaller = draw_photo(70, 50), draw_photo(seed=7)
+    save_together(app, "foto-0001", (larger, 80, 60, 0), (smaller, 80, 60 + 48 + 2, 1), turn=0)
+    app.update_photo("foto-0001", None, "Oma", None, None)
+    app.separate("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    masters = pictures(app)
+    assert looks_like(larger, masters["foto-0001"]) and looks_like(smaller, masters["foto-0002"])
+    assert [photo["note"] for photo in app.photos_state()["photos"]] == ["Oma", ""]
+    app.update_photo("foto-0002", None, None, "1965", None)
+    app._ask_rebuild("foto-0001")  # undo does not wait for the master
+    app.undo(last_undo(app))
+    wait(app)
+    first, other = app.photos_state()["photos"]  # the new one has a date, so it stays
+    assert first["scans"][0]["position_mm"] == [40, 30] and first["note"] == "Oma"
+    assert len(first["scans"]) == 1
+    assert other["taken"] == "1965" and len(other["scans"]) == 1
+
+
+def test_does_not_separate_a_single_photo(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    before = files(app)
+    app.separate("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    assert app.events[-1]["key"] == "only_one_photo"
+    assert files(app) == before
