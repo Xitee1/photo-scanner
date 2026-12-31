@@ -1903,6 +1903,7 @@ function renderMain() {
     update(main, `<div class="photo">${freshener()}</div>`);
     return showFreshened();
   }
+  if (!photo && view.isRenaming) return; // the new name comes in a moment
   if (!photo && loaded) Object.assign(view, { photo: null, file: null, edit: null });
   if (view.glass && !view.edit) {
     document.body.classList.remove('details-open');
@@ -2840,7 +2841,9 @@ document.addEventListener('change', async ({ target }) => {
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
     const { photo } = view;
+    view.isRenaming = name === 'name';
     const result = await api('PATCH', photoPath(photo), { [name]: value.trim() });
+    view.isRenaming = false;
     if (result && result.name !== photo && view.photo === photo)
       open(result.name, view.file?.replace(titleOf(photo), titleOf(result.name)) ?? null);
     $('#main').source = null;
