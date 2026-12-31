@@ -4,17 +4,21 @@ Programs like Immich or digiKam read the note as the description of the photo an
 day when it was taken. They may add entries of their own to the file, and those are kept.
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TypedDict
 
 from lxml import etree
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from photo_scanner import dates
+from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look
 from photo_scanner.settings import write_text
+
+log = logging.getLogger(__name__)
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 SCAN = "https://github.com/Xitee1/photo-scanner/ns/"
@@ -130,7 +134,21 @@ def _is_own(tag: object) -> bool:
 
 def _parse(path: Path) -> etree._Element:
     parser = etree.XMLParser(remove_blank_text=True, resolve_entities=False)
-    return etree.parse(path, parser).getroot()
+    try:
+        root = etree.fromstring(path.read_bytes(), parser)
+    except FileNotFoundError:
+        raise
+    except (OSError, etree.XMLSyntaxError) as error:
+        raise _unreadable(path, error) from error
+    if root.tag != _rdf("RDF") and root.find(_rdf("RDF")) is None:
+        raise _unreadable(path, "there is no RDF in it")
+    return root
+
+
+def _unreadable(path: Path, reason: object) -> RequestError:
+    """Nothing is ever written to such a file, another program may still be busy with it."""
+    log.debug("cannot read %s: %s", path, reason)
+    return RequestError("unreadable", file=path.name)
 
 
 def _blocks(root: etree._Element) -> list[etree._Element]:
@@ -203,6 +221,7 @@ def _read_tags(blocks: list[etree._Element], own: list[str]) -> list[str]:
 
 
 def read(path: Path) -> Sidecar:
+    """Raises a RequestError if it is broken or another program has not written all of it yet."""
     blocks = _blocks(_parse(path))
     data: dict = {}
     for block in blocks:
@@ -218,7 +237,10 @@ def read(path: Path) -> Sidecar:
         data["taken"] = taken
     if tags := _read_tags(blocks, data.pop("tags", None) or []):
         data["tags"] = tags
-    return _sidecar.validate_python(data)
+    try:
+        return _sidecar.validate_python(data)
+    except ValidationError as error:
+        raise _unreadable(path, error) from error
 
 
 def _fill(element: etree._Element, value: object) -> None:

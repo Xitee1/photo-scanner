@@ -433,31 +433,38 @@ class Scanner:
         limit = threading.Timer(ANSWER_SECONDS, give_up)
         limit.daemon = True
         limit.start()
-        for line in process.stdout:
-            event = json.loads(line)
-            match event["event"]:
-                case "ready":
-                    limit.cancel()
-                    used = True
-                    self._opening = None
-                    self._was_freed = False
-                    self.current = found
-                    self.capabilities = Capabilities(**event["capabilities"])
-                    self._on_scanner(found, self.capabilities)
-                    self._watch_buttons()
-                    self._set_connected(True)
-                case "button":
-                    log.info("button %s pressed", event["name"])
-                    self._on_button(event["name"])
-                case "unavailable":
-                    log.log(
-                        logging.DEBUG if used else logging.INFO,
-                        "%s unavailable: %s",
-                        found.label,
-                        event["message"],
-                    )
-                case _:
-                    self._events.put(event)
+        try:
+            for line in process.stdout:
+                event = json.loads(line)
+                match event["event"]:
+                    case "ready":
+                        limit.cancel()
+                        used = True
+                        self._opening = None
+                        self._was_freed = False
+                        self.current = found
+                        self.capabilities = Capabilities(**event["capabilities"])
+                        self._on_scanner(found, self.capabilities)
+                        self._watch_buttons()
+                        self._set_connected(True)
+                    case "button":
+                        log.info("button %s pressed", event["name"])
+                        # It may read a whole folder, nothing else would be heard meanwhile.
+                        press = threading.Thread(target=self._on_button, args=(event["name"],))
+                        press.daemon = True
+                        press.start()
+                    case "unavailable":
+                        log.log(
+                            logging.DEBUG if used else logging.INFO,
+                            "%s unavailable: %s",
+                            found.label,
+                            event["message"],
+                        )
+                    case _:
+                        self._events.put(event)
+        except Exception:  # for example a full disk, the scanner is tried again later
+            log.exception("cannot use %s", found.label)
+            self.restart()
         process.wait()
         limit.cancel()
         self._opening = None

@@ -666,6 +666,7 @@ function gridItem(photo) {
       ${busy ? busyBox(t('busy')) : ''}
     </div>
     <div class="name caption"><span title="${escape(photo.note)}">${escape(titleOf(name))}</span>
+      ${photo.unreadable ? `<span class="warning" title="${t('unreadable')}">${icon('warning')}</span>` : ''}
       ${
         master?.check_turn && !busy
           ? `<span class="warning" title="${t('check_turn')}">${icon('warning')}</span>
@@ -940,8 +941,8 @@ function askErase(entries, title, action, label) {
 // --- Search -----------------------------------------------------------------
 
 /** The direction is not certain, a date is suggested or a scan could not be used. */
-const hasToCheck = ({ master, scans, suggested }) =>
-  master?.check_turn || suggested.length || scans.some((scan) => scan.used === false);
+const hasToCheck = ({ master, scans, suggested, unreadable }) =>
+  unreadable || master?.check_turn || suggested.length || scans.some((scan) => scan.used === false);
 
 /** A photo is found if it has all words of the search and lacks what is missing. */
 function isFound(photo) {
@@ -1170,7 +1171,8 @@ function details(photo) {
     ${
       photo.sidecar
         ? `<button class="file" data-action="sidecar">${icon('document')}
-          <span>${escape(photo.sidecar)}</span></button>`
+          <span>${escape(photo.sidecar)}</span>
+          ${photo.unreadable ? `<span class="warning" title="${t('unreadable')}">${icon('warning')}</span>` : ''}</button>`
         : ''
     }</div>`;
 }

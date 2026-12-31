@@ -60,6 +60,23 @@ def test_two_jobs_only_with_enough_memory(monkeypatch):
     heavy.close()
 
 
+def test_goes_on_after_a_failure():
+    done = []
+
+    def run(name: str) -> None:
+        if name == "bad":
+            raise OSError("The NAS is gone")
+        done.append(name)
+
+    heavy = Heavy(run, lambda: None)
+    heavy.start()
+    for name in ("bad", "bad", "bad", "good"):
+        heavy.add(name, 1)
+        wait_until(lambda: not heavy._queued and not heavy._running)
+    assert done == ["good"]
+    heavy.close()
+
+
 def test_memory_limit_of_the_container(monkeypatch, tmp_path):
     monkeypatch.setattr(workers, "_CGROUP", tmp_path)
     everything = workers.free_memory()

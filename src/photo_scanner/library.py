@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from photo_scanner import sidecar
+from photo_scanner.errors import RequestError
 from photo_scanner.settings import FORBIDDEN, make_folder, own
 from photo_scanner.sidecar import Sidecar
 from photo_scanner.trash import Trash
@@ -47,6 +48,14 @@ def _is_shown(name: str) -> bool:
     except UnicodeEncodeError:
         return False
     return not name.startswith(".") and name not in _NOT_SHOWN
+
+
+def _is_empty(path: Path) -> bool:
+    """Whether a sidecar without files belongs to a photo that waits for a new scan."""
+    try:
+        return bool(sidecar.read(path).get("master", {}).get("empty"))
+    except RequestError:
+        return False
 
 
 @dataclass
@@ -148,7 +157,7 @@ class Library:
             else:
                 photos.setdefault(stem, Photo(stem)).master = path
         for stem, path in sidecars.items():
-            if stem not in photos and sidecar.read(path).get("master", {}).get("empty"):
+            if stem not in photos and _is_empty(path):
                 photos[stem] = Photo(stem)
             if stem in photos:
                 photos[stem].sidecar = path

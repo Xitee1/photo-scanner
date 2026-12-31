@@ -191,6 +191,23 @@ def test_uses_the_chosen_scanner(ports):
 
 
 @ends_threads
+def test_goes_on_after_a_failure_of_the_app(ports, caplog):
+    """For example a full disk when the settings of a new scanner are saved."""
+    calls = []
+
+    def fail_once(*args: object) -> None:
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("No space left on device")
+
+    ports.scanner._on_scanner = fail_once
+    ports.names = ["one:libusb:001:004"]
+    wait_until(lambda: calls)
+    wait_for(ports, "one:libusb:001:004", 1)
+    assert len(calls) == 2 and "cannot use" in caplog.text
+
+
+@ends_threads
 def test_skips_a_scanner_that_cannot_be_used(ports):
     ports.names = ["broken:libusb:001:004", "two:libusb:001:005"]
     wait_for(ports, "two:libusb:001:005", 1)

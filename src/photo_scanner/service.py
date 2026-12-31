@@ -28,6 +28,7 @@ from photo_scanner import dates, export, finding, images, orientation, processin
 from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.discovery import Search
+from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.library import Library, Photo, folder_of, inside, title_of
@@ -59,15 +60,6 @@ SCAN_FACTOR, MEMORY_MORE = 2.2, 250_000_000
 SPOT_MM = 1  # that are measured at most when a colour is picked
 SEARCH_SHARE = 0.15  # of the progress, the rest is for the scans
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
-
-
-class RequestError(ValueError):
-    """The request does not make sense right now. ``key`` names the text for the user."""
-
-    def __init__(self, key: str, **params: object) -> None:
-        super().__init__(key)
-        self.key = key
-        self.params = params
 
 
 @dataclass(frozen=True)
@@ -293,6 +285,7 @@ class Service:
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
         self._has_ended = threading.Event()
+        self.failing: dict[str, OSError] = {}  # folders that cannot be read right now
         self._tidied: set[str] = set()  # photos whose raw scans are being deleted
         self._erasing: set[str] = set()  # deletions that are being deleted forever
 
@@ -448,10 +441,18 @@ class Service:
 
     def emit_photos(self) -> None:
         with self._lock:  # an older state must not come after a newer one
+            failing = {}
             for folder in {self.destination, *self.viewed}:
-                # What was deleted just now is told by the next change.
-                with contextlib.suppress(FileNotFoundError):
+                try:
                     self.emit(self.photos_state(folder))
+                except FileNotFoundError:
+                    pass  # what was deleted just now is told by the next change
+                except OSError as error:
+                    failing[folder] = error
+            for folder in failing.keys() - self.failing.keys():
+                log.warning("cannot read the folder %r: %s", folder, failing[folder])
+                self._message("folder_not_read", folder=folder)
+            self.failing = failing
 
     def settings_state(self) -> dict:
         state = {"type": "settings", **self.settings.model_dump()}
@@ -481,7 +482,10 @@ class Service:
         }
 
     def _photo_state(self, photo: Photo) -> dict:
-        sidecar = self.library.read_sidecar(photo)
+        try:
+            sidecar, is_unreadable = self.library.read_sidecar(photo), False
+        except RequestError:
+            sidecar, is_unreadable = {}, True
         details = {entry["file"]: entry for entry in sidecar.get("scans", [])}
         details |= {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
 
@@ -516,6 +520,7 @@ class Service:
             "scans": [file_state(path, number) for number, path in photo.scans.items()],
             "notes": [file_state(path, number) for number, path in photo.notes.items()],
             "sidecar": photo.sidecar.name if photo.sidecar else None,
+            "unreadable": is_unreadable,
         }
 
     def _message(self, key: str, undo: str | None = None, **params: object) -> None:
@@ -551,12 +556,13 @@ class Service:
         action = self.profile.settings.buttons.get(name, "none")
         if action == "none":
             return
-        folder = self.destination
-        last = self._photo_for_note(folder) if action == "note" else self._last_photo(folder)
         try:
             if action in ("auto", "photo"):
                 self.request(Request(action))
-            elif last is None:
+                return
+            find = self._photo_for_note if action == "note" else self._last_photo
+            last = find(self.destination)
+            if last is None:
                 self._message("no_photo_yet")
             elif action == "replace":
                 self.request(Request("scan", last, replace=True))
@@ -564,6 +570,9 @@ class Service:
                 self.request(Request(action, last))
         except RequestError as error:
             self._message(error.key, **error.params)
+        except OSError:
+            log.exception("cannot scan with the button %s", name)
+            self._message("folder_not_read", folder=self.destination)
 
     def _next_name(self, folder: str = "") -> str:
         return self.library.next_name(self.settings.prefix, self.settings.digits, folder)
@@ -575,12 +584,22 @@ class Service:
     def _last_photos(self, folder: str) -> list[str]:
         """All photos of the last scan, there may have been several on the glass."""
         scanned = {
-            (entry.get("scanned", ""), photo.name)
+            (when, photo.name)
             for photo in self.library.photos(folder).values()
-            for entry in self.library.read_sidecar(photo).get("scans", [])
+            for when in self._scan_times(photo)
         }
         latest = max(scanned)[0] if scanned else None
         return sorted(name for when, name in scanned if when == latest)
+
+    def _scan_times(self, photo: Photo) -> list[str]:
+        """Its files tell this too, so a note never goes to the photo before an unreadable one."""
+        try:
+            entries = self.library.read_sidecar(photo).get("scans", [])
+        except RequestError:
+            saved = [path for path in photo.scans.values() if path not in self._unsaved]
+            times = (datetime.fromtimestamp(path.stat().st_mtime) for path in saved)
+            return [when.isoformat(" ", "seconds") for when in times]
+        return [entry.get("scanned", "") for entry in entries]
 
     def choose_for_note(self, name: str | None) -> None:
         """The photo that the next note belongs to, None for the one that was scanned last."""
@@ -631,6 +650,7 @@ class Service:
                 raise RequestError("unknown_photo", name=request.photo)
             if photo.name in self._tidied:
                 raise RequestError("photo_busy", name=photo.name)
+            self.library.read_sidecar(photo)  # the scan could not be entered into a broken one
             if request.kind == "scan":
                 self._check_raws(photo)
 
@@ -933,7 +953,10 @@ class Service:
         """
         last: dict[str, list[str]] = {}
         for photo in self.library.photos(folder).values():
-            scans = self.library.read_sidecar(photo).get("scans", [])
+            try:
+                scans = self.library.read_sidecar(photo).get("scans", [])
+            except RequestError:
+                continue
             if photo.scans and scans and photo.name not in self._tidied:
                 latest = max(entry.get("scanned", "") for entry in scans)
                 last.setdefault(latest, []).append(photo.name)
@@ -1410,6 +1433,8 @@ class Service:
                 self._separate(name, self._separations[name])
             else:
                 self._rebuild(name)
+        except RequestError as error:
+            self._message(error.key, **error.params)
         except Exception:
             log.exception("cannot make the master of %s", name)
             self._message("job_failed")
@@ -2304,8 +2329,9 @@ class Service:
         photos = self.library.photos(folder)
         by_scans = {}
         for name, photo in photos.items():
-            if places := _places(self.library.read_sidecar(photo).get("scans", [])):
-                by_scans.setdefault(tuple(places), []).append(name)
+            with contextlib.suppress(RequestError):  # nobody knows what belongs to it
+                if places := _places(self.library.read_sidecar(photo).get("scans", [])):
+                    by_scans.setdefault(tuple(places), []).append(name)
         left, restored = dict(details["raws"]), []
         for title, raws in details["raws"].items():
             names = by_scans.get(tuple(_places(raws["scans"])), [])

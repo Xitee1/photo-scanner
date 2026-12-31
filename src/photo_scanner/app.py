@@ -26,11 +26,12 @@ from pydantic import BaseModel, Field
 from watchfiles import awatch
 
 from photo_scanner import guard, images
+from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
 from photo_scanner.library import folder_of, title_of
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
-from photo_scanner.service import RequestError, Service
+from photo_scanner.service import Service
 from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks, start_log
 from photo_scanner.workers import be_modest
 
@@ -183,6 +184,8 @@ async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
             is_changed = any(not Path(path).name.startswith(".") for _, path in changes)
             if is_changed or not has_begun:  # something may have changed before it was watched
                 await asyncio.to_thread(service.emit_photos)
+                for error in service.failing.values():
+                    raise error
             has_begun = True
             yield
             if await asyncio.to_thread(_watched) != paths:
@@ -230,6 +233,7 @@ async def _events(socket: WebSocket, folder: str | None = None) -> None:
     async def show(folder: str) -> None:
         events.queues[queue] = folder
         service.viewed = set(events.queues.values())
+        service.failing.pop(folder, None)  # tell every window
         await asyncio.to_thread(service.emit_photos)
 
     async def messages() -> AsyncIterator[dict]:

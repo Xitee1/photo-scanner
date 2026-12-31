@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import logging
 import os
 import threading
 from collections.abc import Callable
@@ -9,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
+
+log = logging.getLogger(__name__)
 
 QUICK, SLOW = 5, 10  # the higher the number, the later a job gets the processor
 # All jobs of ``Heavy`` together, so that the whole app stays below 3 GB in most cases.
@@ -110,6 +113,8 @@ class Heavy:
                 self._running[name] = self._queued.pop(name)
             try:
                 self._run(name)
+            except Exception:
+                log.exception("the job for %s failed", name)
             finally:
                 with self._changed:
                     del self._running[name]
