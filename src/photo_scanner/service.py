@@ -390,9 +390,10 @@ class Service:
 
     @property
     def is_working(self) -> bool:
-        scans = [*self._unsaved.values(), *self._unassigned.values()]
-        is_saving = any(not scan.is_late for scan in scans)
-        return bool(is_saving or self._waiting or self._moving)
+        with self._lock:  # one job may ask for the next one
+            scans = [*self._unsaved.values(), *self._unassigned.values()]
+            is_saving = any(not scan.is_late for scan in scans)
+            return bool(is_saving or self._waiting or self._moving)
 
     def _late(self) -> list[Unsaved]:
         """Scans that could not be saved yet, the oldest first."""
