@@ -37,6 +37,7 @@ WEB = Path(__file__).parent / "web"
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
+LIVE = "/api/scanner/live.jpg"
 
 
 class ScanBody(BaseModel):
@@ -252,7 +253,7 @@ def _delete_scan() -> None:
     service.stop()
 
 
-@app.get("/api/scanner/live.jpg")
+@app.get(LIVE)
 def _get_live() -> Response:
     """The picture, and in the headers what belongs to exactly this one."""
     picture = service.live.picture()
@@ -423,10 +424,19 @@ def _get_file(file: str) -> Response:
 app.mount("/", StaticFiles(directory=WEB, html=True))
 
 
+def quieten(record: logging.LogRecord) -> bool:
+    """Browsers ask for the live picture several times a second, that is only worth a debug line."""
+    _, method, path, _, status = record.args
+    if (method, path.partition("?")[0], status) == ("GET", LIVE, 200):
+        record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+    return logging.getLogger(record.name).isEnabledFor(record.levelno)
+
+
 def main() -> None:
     be_modest()
     start_log()
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").addFilter(quieten)
     # Downloads and windows that are still open get one second when the app ends.
     uvicorn.run(
         app,
