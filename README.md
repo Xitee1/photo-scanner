@@ -30,16 +30,17 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   straightened and upright. The scans stay next to them, turned upright in steps of 90 degrees,
   which loses nothing.
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
-  starts a new entry. By hand, you can split off scans, separate a scan that shows several photos,
-  and combine photos.
+  starts a new entry, also if you wanted to add it to another one by mistake. By hand, you can split
+  off scans, separate a scan that shows several photos, and combine photos.
+- **Marks photos to check**, for example if one lay over the edge of the glass and is cut off.
 - **Delete raw scans** of many finished photos at once to save space. Masters, backs and entries
   stay, and photos that you mark keep their scans.
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
-  a year or a period like `1960–1965`. Immich and other programs read the text as the description
-  and sort the photo by its date.
-- **Reads the date on the back**: a stamp of the photo lab is entered by itself when you scan the
-  back, anything less certain is suggested.
+  a year or a period like `1960–1965`, `1970s` or `summer 1974`. Immich and other programs read the
+  text as the description and sort the photo by its date.
+- **Reads the back**: the date that the photo lab has stamped on it is entered by itself, anything
+  less certain is suggested. A text that is easy to read is suggested as the note.
 - **Folders for albums**: open a folder or make a new one, and new scans go there. In every folder the
   photos begin with number 1. Selected photos can be moved to another folder. Folders can be renamed,
   and deleted if they are empty.
@@ -200,7 +201,8 @@ docker build -t photo-scanner .
 ```
 
 The tests draw their own photos and need no scanner. Some are skipped if something is missing on
-your computer. These commands run all of them, in the image and without a network:
+your computer, for example Chromium. These commands run all of them, in the image and without a
+network:
 
 ```sh
 docker build -t photo-scanner-test -f docker/test.Dockerfile docker
