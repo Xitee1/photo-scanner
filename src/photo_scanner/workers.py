@@ -166,12 +166,17 @@ class Heavy:
             self._changed.notify_all()
 
     @contextlib.contextmanager
-    def room(self, need: int) -> Iterator[None]:
-        """Wait until there is enough memory for something else, and count it until it is done."""
-        mark = object()
+    def room(self, need: int, patience: float = math.inf) -> Iterator[None]:
+        """Wait until there is enough memory for something else, and count it until it is done.
+
+        After ``patience`` seconds it goes on anyway.
+        """
+        mark, end = object(), time.monotonic() + patience
         with self._changed:
             self._asked[mark] = need
-            while not self._is_closed and not self._fits(need, self._free(need)):
+            while not (self._is_closed or self._fits(need, self._free(need))):
+                if time.monotonic() > end:
+                    break
                 self._changed.wait(1)
             self._running[mark] = self._asked.pop(mark)
         try:

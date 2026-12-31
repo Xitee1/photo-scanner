@@ -59,6 +59,9 @@ REFERENCE_DPI = processing.ALIGN_DPI
 # Memory for a master: a scan while it is read and turned, a layer of each scan and the rest. For
 # two scans of 10 x 15 cm with 2400 x 1200 dpi and 16 bit this is 1.6 GB, 1.3 GB were measured.
 SCAN_FACTOR, MEMORY_MORE = 2.2, 250_000_000
+# The same while two scans are compared, with the bytes for every pixel at ALIGN_DPI
+COMPARED_FACTOR, COMPARED_MORE, COMPARED_BYTES = 1.7, 320_000_000, 36
+PATIENCE = 60  # seconds that recognising a scan waits for memory at most
 SPOT_MM = 1  # that are measured at most when a colour is picked
 SEARCH_SHARE = 0.15  # of the progress, the rest is for the scans
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
@@ -239,6 +242,12 @@ class Part:
     small: Scan
     pictures: Pictures = field(default_factory=dict)
     photo: str | None = None  # None for a new one
+
+
+def _compared_pixels(shape: tuple[int, ...], dpi: tuple[float, float]) -> float:
+    """Of a scan while it is compared with others."""
+    across, down = (min(1, processing.ALIGN_DPI / own_dpi) for own_dpi in dpi)
+    return shape[0] * shape[1] * across * down
 
 
 class Service:
@@ -1084,14 +1093,11 @@ class Service:
         """The photo that the new scan shows, None if it is a new one."""
         scan = self._prepare(image, entry, options.remove_streaks, options.even_light)
         found: dict[str, float] = {}
+        need = COMPARED_BYTES * _compared_pixels(image.shape, entry["dpi"]) + COMPARED_MORE
         for name in names:
-            if not (known := self._reference(name)):
-                continue
-            try:
-                alignment = processing.align(known, scan)
-            except processing.NoMatchError:
-                continue
-            found[name] = processing.similarity(known, scan, alignment)
+            with self._masters.room(round(need), PATIENCE):
+                if known := self._reference(name):
+                    found[name] = self._likeness(known, scan)
         log.info("similar photos: %s", {name: round(value, 2) for name, value in found.items()})
         best = max(found, key=found.get, default=None)
         return best if best and found[best] >= processing.SAME_PHOTO else None
@@ -1697,8 +1703,18 @@ class Service:
 
     @staticmethod
     def _memory_for(scans: Iterable[Path]) -> int:
-        sizes = [math.prod(images.read_shape(path)) for path in scans]
-        return round(SCAN_FACTOR * max(sizes) + sum(sizes) / 2 + MEMORY_MORE)
+        """Bytes for the master of these scans, measured with photos of different sizes."""
+        sizes, pixels = [], []
+        for path in scans:
+            shape, dpi = images.read_shape(path), images.read_dpi(path) or (300, 300)
+            sizes.append(math.prod(shape))
+            pixels.append(_compared_pixels(shape, dpi))
+        need = SCAN_FACTOR * max(sizes) + sum(sizes) / 2 + MEMORY_MORE
+        if len(sizes) > 1:
+            compared = COMPARED_FACTOR * max(sizes) + COMPARED_BYTES * max(pixels) + COMPARED_MORE
+            # The layers of the scans before wait meanwhile, with 16 bits.
+            need = max(need, compared + sum(sorted(sizes)[:-2]))
+        return round(need)
 
     def _make(self, name: str) -> None:
         """A job for the threads that make the masters."""

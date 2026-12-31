@@ -1403,3 +1403,21 @@ def test_a_photo_that_needs_more_memory_than_there_is(app, monkeypatch):
     app._ask_rebuild("foto-0001")
     wait(app)
     assert state(app)["master"] and not app._unfinished
+
+
+@pytest.mark.parametrize(
+    ("size", "dpi", "bits", "measured"),
+    [  # of two scans in mm with their margins, and the memory that their master needed in MB
+        ((70, 55), 600, 8, 200),
+        ((159, 111), 600, 8, 680),
+        ((159, 111), 600, 16, 765),
+        ((159, 111), 1200, 16, 1064),
+        ((292, 212), 600, 8, 1671),
+    ],
+)
+def test_plans_enough_memory_for_a_master(monkeypatch, size, dpi, bits, measured):
+    shape = (*(round(side / MM_PER_INCH * dpi) for side in size), 3, bits // 8)
+    monkeypatch.setattr(images, "read_shape", lambda path: shape)
+    monkeypatch.setattr(images, "read_dpi", lambda path: (dpi, dpi))
+    planned = Service._memory_for([Path("1.tif"), Path("2.tif")]) / 1e6
+    assert measured < planned < measured + 250

@@ -114,6 +114,15 @@ def test_room_for_something_else(monkeypatch):
     heavy.close()
 
 
+def test_room_is_only_waited_for_so_long(monkeypatch):
+    """A scan would not be saved as long as it is not recognised."""
+    monkeypatch.setattr(workers, "free_memory", lambda: 10)
+    heavy = Heavy(lambda name: None, lambda: None)
+    begun = time.monotonic()
+    with heavy.room(100, 0.2):
+        assert 0.2 <= time.monotonic() - begun < 3
+
+
 def test_keeps_only_so_many_bytes():
     kept = Kept(10, len)
     for name, size in (("a", 4), ("b", 4), ("a", 4), ("c", 4)):

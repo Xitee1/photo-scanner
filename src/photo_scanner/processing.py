@@ -23,6 +23,7 @@ MIN_BLOCKS = 15
 SAME_PHOTO = 0.9  # similarity from which two scans show the same photo
 TILE = 768
 FLOW_ROWS, FLOW_OVERLAP = 900, 300
+FEATURES, FEATURE_PIXELS, FEATURE_OVERLAP = 6000, 800_000, 100  # for every strip
 WIDE_TILE = 1536  # to combine scans, they overlap here
 STREAK_STEP = 0.001  # in the sidecar
 LINE_WIDTH_MM = 8  # structures narrower than this count as streaks
@@ -466,9 +467,40 @@ class Alignment:
         )
 
 
-def _features(image: np.ndarray) -> tuple:
-    gray = np.clip(image.mean(axis=2) * 255, 0, 255).astype(np.uint8)
-    return cv2.SIFT_create(6000).detectAndCompute(cv2.createCLAHE(3, (8, 8)).apply(gray), None)
+def _features(image: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+    """Places and descriptions of the most distinct points, in strips like the flow."""
+    gray = np.clip(image * 255, 0, 255).astype(np.uint8)
+    gray = cv2.createCLAHE(3, (8, 8)).apply(gray)
+    rows = max(FEATURE_OVERLAP, FEATURE_PIXELS // gray.shape[1])
+    places, strengths, descriptions = [], [], []
+    for y0 in range(0, len(gray), rows):
+        top = max(0, y0 - FEATURE_OVERLAP)
+        strip = gray[top : y0 + rows + FEATURE_OVERLAP]
+        points, described = cv2.SIFT_create().detectAndCompute(strip, None)
+        own = [n for n, point in enumerate(points) if y0 <= point.pt[1] + top < y0 + rows]
+        if own:
+            places += [(points[n].pt[0], points[n].pt[1] + top) for n in own]
+            strengths += [points[n].response for n in own]
+            descriptions.append(described[own])
+    if not places:
+        return np.empty((0, 2)), None
+    best = np.argsort(strengths)[::-1][:FEATURES]
+    return np.array(places)[best], np.concatenate(descriptions)[best]
+
+
+def _gray(scan: Scan, dpi: int) -> np.ndarray:
+    """Like the brightness of the overview, but in strips because it needs much memory."""
+    size = round(scan.width / MM_PER_INCH * dpi), round(scan.height / MM_PER_INCH * dpi)
+    small = Scan(images.resize(scan.image, *size), (dpi, dpi), scan.left, scan.top)
+    small.light = scan.light
+    if scan.streaks is not None:
+        small.streaks = images.resize(scan.streaks[None], size[0], 1)[0]
+    gray = np.empty(small.image.shape[:2], np.float32)
+    for y0 in range(0, len(gray), TILE):
+        y1 = min(len(gray), y0 + TILE)
+        linear = images.apply_matrix(small.linear(0, size[0], y0, y1), scan.matrix)
+        gray[y0:y1] = images.to_float(images.encode(linear)).mean(axis=2)
+    return gray
 
 
 def _flow(first: np.ndarray, other: np.ndarray) -> np.ndarray:
@@ -486,8 +518,8 @@ def _flow(first: np.ndarray, other: np.ndarray) -> np.ndarray:
 
 def align(first: Scan, other: Scan) -> Alignment:
     """Find out how ``other`` lies compared to ``first``, whatever its rotation."""
-    points_a, features_a = _features(first.overview(ANALYSIS_DPI, true_colors=True))
-    points_b, features_b = _features(other.overview(ANALYSIS_DPI, true_colors=True))
+    points_a, features_a = _features(_gray(first, ANALYSIS_DPI))
+    points_b, features_b = _features(_gray(other, ANALYSIS_DPI))
     if features_a is None or features_b is None:
         raise NoMatchError("no features")
     pairs = cv2.BFMatcher().knnMatch(features_a, features_b, k=2)
@@ -495,8 +527,8 @@ def align(first: Scan, other: Scan) -> Alignment:
     if len(good) < 25:
         raise NoMatchError(f"{len(good)} matches")
     to_mm = MM_PER_INCH / ANALYSIS_DPI
-    source = np.array([points_a[m.queryIdx].pt for m in good]) + 0.5
-    target = np.array([points_b[m.trainIdx].pt for m in good]) + 0.5
+    source = points_a[[m.queryIdx for m in good]] + 0.5
+    target = points_b[[m.trainIdx for m in good]] + 0.5
     matrix, inliers = cv2.estimateAffine2D(
         source * to_mm, target * to_mm, ransacReprojThreshold=0.15
     )
@@ -505,7 +537,7 @@ def align(first: Scan, other: Scan) -> Alignment:
         raise NoMatchError("different photo")
 
     # The carriage does not move perfectly evenly, so follow the remaining shift.
-    a, b = (scan.overview(ALIGN_DPI, true_colors=True).mean(axis=2) for scan in (first, other))
+    a, b = (_gray(scan, ALIGN_DPI) for scan in (first, other))
     px = ALIGN_DPI / MM_PER_INCH
     to_other = np.vstack([matrix, [0, 0, 1]])
     pixels = np.diag([px, px, 1]) @ to_other @ np.diag([1 / px, 1 / px, 1])
