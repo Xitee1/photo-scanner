@@ -110,6 +110,78 @@ def test_tells_if_the_outline_is_not_clear(x, y, angle):
     assert [one.is_unclear for one in found] == [True]
 
 
+def white_print(width: float, height: float, seed: int, border: float = 5) -> np.ndarray:
+    """Its paper is nearly as white as the lid."""
+    photo = draw_photo(width, height, border, seed=seed)
+    photo[np.all(photo == np.float32(PAPER), axis=2)] = (0.965, 0.967, 0.96)
+    return photo
+
+
+def with_dark_edges(glass: np.ndarray) -> np.ndarray:
+    """The lid gets less light at the edges of the glass, mostly at the left."""
+    height, width = glass.shape[:2]
+    x, y = np.arange(width) / 100 * 25.4, np.arange(height)[:, None] / 100 * 25.4
+    light = 1 - 0.09 * np.exp(-x / 14) - 0.06 / (1 + np.exp(216 - x - 8))
+    light = light - 0.06 / (1 + np.exp(297 - y - 6))
+    return (glass * light[..., None]).astype(np.float32)
+
+
+PRINTS = {  # width, height, middle and angle, 3 to 10 mm apart
+    "one": [(90, 130, 62, 120, 1)],
+    "two": [(130, 90, 83, 70, 0), (90, 130, 64, 184, 1)],
+    "three": [(90, 130, 62, 80, 0), (90, 130, 157, 82, -1), (130, 90, 84, 196, 1)],
+    "four": [(75, 105, 58, 75, 0), (90, 130, 152, 82, 1), (90, 130, 63, 199, -1)]
+    + [(90, 130, 159, 218, 0)],
+    "six": [(60, 85, 47, 55, 0), (60, 85, 112, 56, 1), (60, 85, 176, 55, 0)]
+    + [(60, 85, 47, 145, 0), (60, 85, 111, 146, -1), (60, 85, 175, 145, 0)],
+}
+
+
+def lay_prints(prints: list[tuple]) -> np.ndarray:
+    photos = [(white_print(w, h, n), *place) for n, (w, h, *place) in enumerate(prints, 1)]
+    return with_dark_edges(lay_out(*photos))
+
+
+@pytest.mark.parametrize("prints", PRINTS.values(), ids=PRINTS)
+def test_white_borders_on_a_lid_that_is_darker_at_its_edges(prints):
+    found = finding.find_photos(lay_prints(prints), 100)
+    assert [(one.is_unclear, one.sides) for one in found] == [(False, ())] * len(prints)
+    middles = [
+        (one.area.left + one.area.width / 2, one.area.top + one.area.height / 2) for one in found
+    ]
+    wanted = sorted((x, y) for _, _, x, y, _ in prints)
+    for x, y in wanted:
+        assert min(np.hypot(x - a, y - b) for a, b in middles) < 5
+    for (w, h, *_), one in zip(sorted(prints, key=lambda p: p[2]), found, strict=True):
+        assert (one.area.width, one.area.height) == pytest.approx((w, h), abs=12)
+
+
+def test_darker_lid_is_no_photo():
+    assert finding.find_photos(with_dark_edges(lay_out()), 100) == []
+
+
+def test_photo_at_the_edge_of_a_darker_lid():
+    glass = with_dark_edges(lay_out((draw_photo(100, 75), 48, 100, 0)))
+    (found,) = finding.find_photos(glass, 100)
+    assert found.sides == ("left",)
+
+
+def test_white_part_of_a_photo_among_others():
+    white = white_print(90, 130, 2)
+    white[59:-59, 700:-59] = (0.965, 0.967, 0.96)
+    photos = (white_print(75, 105, 1), 60, 75, 0), (white, 150, 82, 0)
+    found = finding.find_photos(with_dark_edges(lay_out(*photos)), 100)
+    assert [(one.is_unclear, one.sides) for one in found] == [(False, ())] * 2
+
+
+def test_does_not_add_to_an_outline_that_is_not_clear():
+    photos = (FIRST, 100, 100, 0), (OTHER, 125, 168, 10)
+    (found,) = finding.find_photos(lay_out(*photos), 100)
+    assert found.is_unclear
+    assert found.area.width < 145
+    assert found.area.height < 160
+
+
 def on_page(page: tuple, *photos: tuple) -> np.ndarray:
     """Glued to a page, each with its upper left corner in mm."""
     glass = np.full((1169, 850, 3), page, np.float32)

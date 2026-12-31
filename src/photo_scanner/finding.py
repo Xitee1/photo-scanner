@@ -22,11 +22,17 @@ SLIT, NOTCH = 0.6, 0.25  # share of the gap that is open if the photos touch at 
 COARSE = 5  # pixels between those that are looked at first
 TRIES = 12  # lines that are looked at closely
 TOUCHING_MM = 6  # that they touch at least then
+SHADY_MM = 25  # at the edges of the glass, where the lid may be darker
+LID_SHARE = 75  # of what lies along such an edge is darker than the lid at most, in percent
+DARKEST_LID = 0.86  # at the edges of the glass, compared to the middle
 COVER_MM = 2  # pieces on the lid that are thinner are ignored when streaks are measured
 MARGIN_MM = 2.5  # around a photo in its scan
 LOST_MM = 2  # that an exact outline may be smaller
 THIN_MM = 3  # thinner pieces of a photo are no photo of their own
 # White parts of a photo may look like what lies under it
+NEAR_MM = 2  # that an edge may be beside the place where it is looked for
+PIECE_MM = 8  # in which it is looked for
+FAINT_STEP = 0.006  # at the edge of white paper on the lid
 BORDER_MM = 10  # of a print at most
 CORNER_MM = 3  # that a photo may lack at a corner
 LONGEST = 1.6  # sides of a photo, compared to the other ones
@@ -95,8 +101,11 @@ def is_lid(colours: np.ndarray) -> np.ndarray:
     return (colours.min(axis=-1) > 0.7) & (np.ptp(colours, axis=-1) < 0.05)
 
 
-def lid_colour(image: np.ndarray, dpi: float) -> np.ndarray:
-    """The most frequent bright and neutral colour at the edges, where a photo may be close."""
+def lid_colour(image: np.ndarray, dpi: float, *, is_shady: bool = False) -> np.ndarray:
+    """The most frequent bright and neutral colour at the edges, where a photo may be close.
+
+    If the lid may be darker at some of them, it is the brightest one that is frequent.
+    """
     px = dpi / MM_PER_INCH
     near, far = max(1, round(0.7 * px)), max(2, round(1.5 * px))
     sides = [image[:near], image[-near:], image[:, :near], image[:, -near:]]
@@ -108,8 +117,35 @@ def lid_colour(image: np.ndarray, dpi: float) -> np.ndarray:
     level = bright.mean(axis=1)
     counts, bins = np.histogram(level, bins=60, range=(0.7, 1.0))
     # Shadows and paper take part of the edge, but the lid is the same everywhere.
-    best = int(np.convolve(counts, [1, 1, 1], "same").argmax())
+    counts = np.convolve(counts, [1, 1, 1], "same")
+    best = int(counts.argmax())
+    if is_shady:
+        best = int(np.flatnonzero(counts > 0.1 * len(edge))[-1:].max(initial=best))
     return np.median(bright[np.abs(level - bins[best] - 0.0025) < 0.0075], axis=0)
+
+
+def _evenly_lit(image: np.ndarray, dpi: float) -> np.ndarray:
+    """The glass as if the lid was as bright at its edges as in the middle, it is darker there.
+
+    Along an edge there is always some lid, and it is brighter than nearly everything else.
+    """
+    lid = lid_colour(image, dpi, is_shady=True)
+    if not is_lid(lid):
+        return image
+    light = (image.min(axis=2) / lid.min()).astype(np.float32)
+    reach = round(SHADY_MM / MM_PER_INCH * dpi)
+    level = np.ones(light.shape, np.float32)
+    # The same for all sides: seen from the first one, the edge is at the left.
+    for lit, own in (
+        (light, level),
+        (light[:, ::-1], level[:, ::-1]),
+        (light.T, level.T),
+        (light.T[:, ::-1], level.T[:, ::-1]),
+    ):
+        profile = np.percentile(lit[:, :reach], LID_SHARE, axis=0)
+        profile = np.maximum.accumulate(profile).clip(DARKEST_LID, 1)  # brighter to the inside
+        own[:, : len(profile)] = np.minimum(own[:, : len(profile)], profile)
+    return image / level[..., None]
 
 
 def _compare(image: np.ndarray, dpi: float) -> _Lid:
@@ -147,7 +183,13 @@ def _outlines(marked: np.ndarray, px: float) -> Iterator[np.ndarray]:
     frames = [one for one in contours if _thickness(one) > MIN_PHOTO_MM * px and _is_frame(one)]
     if frames:  # the picture inside belongs to it
         for frame in frames:
-            cv2.drawContours(closed, [_whole_photo(frame, contours)], -1, 1, cv2.FILLED)
+            whole = _whole_photo(frame, contours)
+            if _runs_around(frame, whole, px):
+                cv2.drawContours(closed, [whole], -1, 1, cv2.FILLED)
+            else:  # the shadows of several photos, and pictures that touch them
+                filled = cv2.drawContours(np.zeros_like(closed), [frame], -1, 1, cv2.FILLED)
+                pictures = cv2.morphologyEx(filled, cv2.MORPH_OPEN, _kernel(2 * THIN_MM * px))
+                closed[filled > pictures] = 0
         contours = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
     yield from contours
 
@@ -161,14 +203,24 @@ def _whole_photo(frame: np.ndarray, contours: list[np.ndarray]) -> np.ndarray:
         for one, middle in zip(contours, middles, strict=True)
         if one is not frame and cv2.pointPolygonTest(hull, middle, False) > 0
     ]
-    if not inside:
-        return hull
+    return _around(frame, inside) if inside else hull
+
+
+def _around(frame: np.ndarray, inside: list[np.ndarray]) -> np.ndarray:
+    """A rectangle around everything that lies the same way as the largest picture."""
     angle = math.radians(cv2.minAreaRect(max(inside, key=cv2.contourArea))[2])
     turn = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
     points = np.concatenate([frame, *inside])[:, 0] @ turn
     (left, top), (right, bottom) = points.min(axis=0), points.max(axis=0)
     corners = np.array([[left, top], [right, top], [right, bottom], [left, bottom]]) @ turn.T
     return np.rint(corners).astype(np.int32)[:, None]
+
+
+def _runs_around(frame: np.ndarray, photo: np.ndarray, px: float) -> bool:
+    """Whether shadows are only at the edges of a photo, and not right through it."""
+    points = frame[:: max(1, len(frame) // 200), 0].tolist()
+    depths = np.array([cv2.pointPolygonTest(photo, point, True) for point in points])
+    return bool((depths > TOUCHING_MM * px).mean() < 0.1)
 
 
 def _sides(contour: np.ndarray) -> np.ndarray:
@@ -226,16 +278,14 @@ def _open_rows(blob: np.ndarray, blocked: np.ndarray, px: float) -> list[_Row]:
         heights = (outline - middle) @ normal
         rows = np.unique(np.rint((openings - middle) @ normal))
         rows = rows[(rows > heights.min()) & (rows < heights.max())]
-        axes = np.array([along, normal])
-        turn = np.column_stack([axes, half - axes @ middle])
-        size = 2 * half + 1, 2 * half + 1
-        lines = cv2.warpAffine(kinds, turn, size, flags=cv2.INTER_NEAREST)[rows.astype(int) + half]
-        # Most lines soon reach a photo from both ends, a look at some pixels is enough for them.
-        is_open = _reach(lines[:, ::COARSE])[-1] >= NOTCH
-        rows, lines = rows[is_open], lines[is_open]
         if not len(rows):
             continue
-        first, last, across, left, right, share = _reach(lines)
+
+        # Most lines soon reach a photo from both ends, a look at some pixels is enough for them.
+        rows = rows[_reach(_lines(kinds, angle, rows, half, COARSE))[-1] >= NOTCH]
+        if not len(rows):
+            continue
+        first, last, across, left, right, share = _reach(_lines(kinds, angle, rows, half))
         is_free = share >= 1
         room = np.minimum(rows - heights.min(), heights.max() - rows)
         is_slit = (room >= long) & (across >= long) & ~is_free & (share >= NOTCH)
@@ -255,6 +305,20 @@ def _open_rows(blob: np.ndarray, blocked: np.ndarray, px: float) -> list[_Row]:
                 size = len(index)
                 found.append(_Row(size, float(share[best]), angle, row, int(begin), int(end)))
     return found
+
+
+def _lines(
+    kinds: np.ndarray, angle: float, rows: np.ndarray, half: int, step: int = 1
+) -> np.ndarray:
+    """The pixels on some rows of a turned picture, only every one after ``step``."""
+    along, normal, middle = _axes(angle, kinds.shape)
+    top = int(rows.min())
+    turn = np.array(
+        [[*along / step, (half - along @ middle) / step], [*normal, -top - normal @ middle]]
+    )
+    size = 2 * half // step + 1, int(rows.max()) - top + 1
+    turned = cv2.warpAffine(kinds, turn, size, flags=cv2.INTER_NEAREST)
+    return turned[rows.astype(int) - top]
 
 
 def _reach(lines: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -322,10 +386,22 @@ def _find_gap(contour: np.ndarray, lid: _Lid, px: float) -> tuple[_Cut | None, b
             continue
         if one.share >= 1 and _is_worth_it(contour, cut, lid.marked, px):
             return cut, False
-        if SLIT <= one.share < 1 and _makes_rectangles(contour, cut, px):
-            return cut, False
+        if SLIT <= one.share < 1:
+            is_lid_seen = _brightness(light, start, end) > 1 - SHADED / 2
+            if _makes_rectangles(contour, cut, px) or (
+                is_lid_seen and _makes_photos(contour, cut, lid.light, px)
+            ):
+                return cut, False
         is_notched |= one.share < 1
+    if is_notched and (parts := _white_parts(contour, lid.light, px)):
+        is_notched = any(edge is None for *_, edge in parts)  # or the lines run through the paper
     return None, is_notched
+
+
+def _brightness(light: np.ndarray, start: np.ndarray, end: np.ndarray) -> float:
+    count = max(2, round(float(np.linalg.norm(end - start))))
+    line = (start + (end - start) * np.linspace(0, 1, count)[:, None]).astype(np.float32)
+    return float(np.median(cv2.remap(light, line[:, 0], line[:, 1], cv2.INTER_LINEAR)))
 
 
 def _may_cut(
@@ -365,6 +441,109 @@ def _is_rectangle(contour: np.ndarray, px: float) -> bool:
     return is_large and cv2.contourArea(contour) > 0.94 * width * height
 
 
+def _open_sides(contour: np.ndarray, box: np.ndarray, px: float) -> list[bool]:
+    """For every side of the box around a photo, whether the photo may go on there.
+
+    A photo has two corners at a side, or at least a straight edge. Between this and the shadow
+    there may be a white border.
+    """
+    points = contour[:, 0].astype(np.float32)
+    has_corner = [np.linalg.norm(points - corner, axis=1).min() < CORNER_MM * px for corner in box]
+    found = []
+    for n in range(4):
+        start, end = box[n], box[(n + 1) % 4]
+        length = max(1.0, float(np.linalg.norm(end - start)))
+        along = (end - start) / length
+        offset = points - start
+        depth, place = np.abs(offset @ np.array([-along[1], along[0]])), (offset @ along).round()
+        is_straight = any(
+            len(np.unique(place[np.abs(depth - border * px) < 0.7 * px])) > 0.6 * length
+            for border in range(BORDER_MM + 1)
+        )
+        found.append(not (is_straight or (has_corner[n] and has_corner[(n + 1) % 4])))
+    return found
+
+
+def _edge_beyond(
+    light: np.ndarray, start: np.ndarray, end: np.ndarray, out: np.ndarray, px: float
+) -> float | None:
+    """How far from a line a straight edge is seen in the direction ``out``, None without one.
+
+    It may be as faint as the edge of white paper on the lid.
+    """
+    length = max(1.0, float(np.linalg.norm(end - start)))
+    reach = np.arange(-round(NEAR_MM * px), round(BORDER_MM * px) + 1)
+    pieces = max(3, round(length / px / PIECE_MM))
+    places = (np.arange(pieces * max(1, round(length / pieces))) + 0.5)[:, None, None]
+    points = start + places * (end - start) / length + reach[:, None] * out
+    x, y = points.astype(np.float32).transpose(2, 0, 1)
+    values = cv2.remap(light, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    profiles = values.reshape(pieces, -1, len(reach)).mean(axis=1)
+    steps = np.zeros_like(profiles)
+    near = max(1, round(0.5 * px))
+    steps[:, near:-near] = np.abs(profiles[:, 2 * near :] - profiles[:, : -2 * near])
+    is_step = cv2.dilate((steps > FAINT_STEP).astype(np.uint8), np.ones((1, _odd(0.8 * px))))
+    # The line may be turned a little, so the edge may be farther away at one end.
+    first, last = np.meshgrid(np.arange(len(reach)), np.arange(len(reach)))
+    is_near = np.abs(first - last) <= NEAR_MM * px
+    first, last = first[is_near], last[is_near]
+    number = np.arange(pieces)[:, None]
+    column = np.rint(first + (last - first) * number / (pieces - 1)).astype(int)
+    seen = is_step[number, column].mean(axis=0) > 0.6
+    if not seen.any():
+        return None
+    offsets = np.maximum(first, last)[seen] + reach[0]
+    return float(max(0, offsets[np.abs(offsets).argmin()]))
+
+
+def _outwards(box: np.ndarray, side: int) -> np.ndarray:
+    out = box[side] - box[(side + 3) % 4]
+    return out / max(1.0, float(np.linalg.norm(out)))
+
+
+def _white_parts(
+    contour: np.ndarray, light: np.ndarray, px: float
+) -> list[tuple[int, np.ndarray, np.ndarray, float | None]]:
+    """Where much is missing at the sides of the box around a photo.
+
+    For every such part its side, both ends, and how far outside the edge of the paper is seen. It
+    is None if there is only the lid.
+    """
+    box = cv2.boxPoints(cv2.minAreaRect(contour)).astype(np.float64)
+    found = []
+    for side in range(4):
+        start, end, out = box[side], box[(side + 1) % 4], _outwards(box, side)
+        length = float(np.linalg.norm(end - start))
+        along, depth = (end - start) / max(1.0, length), float(TOUCHING_MM * px)
+        places = np.arange(0, length, px)
+        points = start + places[:, None] * along - depth * out
+        is_out = [cv2.pointPolygonTest(contour, (float(x), float(y)), False) < 0 for x, y in points]
+        for run in _groups(np.array(is_out), np.arange(len(places))):
+            if len(run) > TOUCHING_MM:
+                ends = start + places[run[0]] * along, start + places[run[-1]] * along
+                found.append((side, *ends, _edge_beyond(light, *ends, out, px)))
+    return found
+
+
+def _beyond(contour: np.ndarray, light: np.ndarray, px: float) -> list[float | None]:
+    """How much farther a photo goes at every side of its box, None if this is not seen."""
+    box = cv2.boxPoints(cv2.minAreaRect(contour)).astype(np.float64)
+    parts = _white_parts(contour, light, px)
+    found: list[float | None] = []
+    for side, is_open in enumerate(_open_sides(contour, box, px)):
+        seen = [edge for own, _, _, edge in parts if own == side]
+        if is_open and not seen:
+            ends = box[side], box[(side + 1) % 4]
+            seen = [_edge_beyond(light, *ends, _outwards(box, side), px)]
+        found.append(0.0 if not is_open else None if None in seen else max(seen))
+    return found
+
+
+def _is_whole(contour: np.ndarray, light: np.ndarray, px: float) -> bool:
+    """Whether it is one photo, of which only a white part does not differ from the lid."""
+    return all(edge is not None for *_, edge in _white_parts(contour, light, px))
+
+
 def _dents(contour: np.ndarray, px: float) -> list[int]:
     """Corners of an outline that point to the inside, between two straight edges."""
     hull = np.sort(cv2.convexHull(contour, returnPoints=False), axis=0)
@@ -402,6 +581,14 @@ def _halves(contour: np.ndarray, cut: _Cut) -> list[np.ndarray]:
 def _makes_rectangles(contour: np.ndarray, cut: _Cut, px: float) -> bool:
     halves = _halves(contour, cut)
     return len(halves) == 2 and all(_is_rectangle(half, px) for half in halves)
+
+
+def _makes_photos(contour: np.ndarray, cut: _Cut, light: np.ndarray, px: float) -> bool:
+    """Like rectangles, but white parts of the photos may be missing in the outline."""
+    halves = _halves(contour, cut)
+    return len(halves) == 2 and all(
+        _thickness(half) >= MIN_PHOTO_MM * px and _is_whole(half, light, px) for half in halves
+    )
 
 
 def _seam(light: np.ndarray, contour: np.ndarray, cut: _Cut, px: float) -> float:
@@ -456,49 +643,32 @@ def _find_seam(contour: np.ndarray, light: np.ndarray, px: float) -> tuple[_Cut 
     found.sort(key=lambda one: one[0])
     if found and found[-1][0] > 0.7 and (len(found) == 1 or found[-1][0] > found[0][0] + 0.2):
         return found[-1][1], False
-    return None, bool(dents) and _lacks_much(contour, px)
+    is_odd = bool(dents) and _lacks_much(contour, px) and not _is_whole(contour, light, px)
+    return None, is_odd
 
 
 # --- White parts at the edge of a photo ------------------------------------------------
 
 
-def _open_sides(contour: np.ndarray, box: np.ndarray, px: float) -> list[bool]:
-    """For every side of the box around a photo, whether the photo may go on there.
-
-    A photo has two corners at a side, or at least a straight edge. Between this and the shadow
-    there may be a white border.
-    """
-    points = contour[:, 0].astype(np.float32)
-    has_corner = [np.linalg.norm(points - corner, axis=1).min() < CORNER_MM * px for corner in box]
-    found = []
-    for n in range(4):
-        start, end = box[n], box[(n + 1) % 4]
-        length = max(1.0, float(np.linalg.norm(end - start)))
-        along = (end - start) / length
-        offset = points - start
-        depth, place = np.abs(offset @ np.array([-along[1], along[0]])), (offset @ along).round()
-        is_straight = any(
-            len(np.unique(place[np.abs(depth - border * px) < 0.7 * px])) > 0.6 * length
-            for border in range(BORDER_MM + 1)
-        )
-        found.append(not (is_straight or (has_corner[n] and has_corner[(n + 1) % 4])))
-    return found
-
-
 def _continued(
-    box: np.ndarray, is_open: list[bool], shape: tuple[int, ...], px: float
+    box: np.ndarray, more: list[float], is_open: list[bool], shape: tuple[int, ...], px: float
 ) -> np.ndarray:
-    """The largest photo that may have these sides, up to the edge of the picture."""
+    """The largest photo that may have these sides, up to the edge of the picture.
+
+    ``more`` is known to belong to it at every side.
+    """
     limit = np.array(shape[1::-1]) - 1.0
     sides = [float(np.linalg.norm(box[(n + 1) % 4] - box[n])) for n in range(4)]
     corners = box.astype(np.float64)
     for n in range(4):
-        if not is_open[n]:
+        if not is_open[n] and not more[n]:
             continue
         # The sides beside this one get longer, and it is as long as the photo is wide.
         is_known = not (is_open[(n + 1) % 4] or is_open[(n + 3) % 4])
         across, wanted = sides[(n + 1) % 4], LARGEST_MM * px
-        if is_known:
+        if not is_open[n]:
+            wanted = across + more[n]
+        elif is_known:
             wanted = LONGEST * sides[n]
         elif not is_open[(n + 2) % 4]:
             wanted = max(wanted, LONGEST * across)
@@ -517,16 +687,20 @@ def _reaches_edge(contour: np.ndarray, shape: tuple[int, ...]) -> bool:
     return min(x, y, shape[1] - x - w, shape[0] - y - h) <= 1
 
 
-def _completed(shape: Shape, size: tuple[int, ...], px: float) -> Shape:
-    """If it is not seen where a photo ends, its white part may go on there."""
-    box = cv2.boxPoints(cv2.minAreaRect(shape.contour))
-    is_open = _open_sides(shape.contour, box, px)
-    if not any(is_open):
+def _completed(shape: Shape, light: np.ndarray, px: float) -> Shape:
+    """Add the white parts of a photo. If it is not seen where it ends, they may go on."""
+    if shape.is_unclear:  # somebody is asked about it, and it may be large already
         return shape
-    if _reaches_edge(shape.contour, size):  # there is nothing to add
-        return replace(shape, seen=shape.contour)
-    corners = _continued(box, is_open, size, px)
-    return Shape(np.rint(corners).astype(np.int32)[:, None], shape.is_unclear, shape.contour)
+    beyond = _beyond(shape.contour, light, px)
+    if not any(one is None or one for one in beyond):
+        return shape
+    box = cv2.boxPoints(cv2.minAreaRect(shape.contour))
+    is_open = [one is None for one in beyond]
+    seen = shape.contour if any(is_open) else None
+    if seen is not None and _reaches_edge(shape.contour, light.shape):  # there is nothing to add
+        return replace(shape, seen=seen)
+    corners = _continued(box, [one or 0.0 for one in beyond], is_open, light.shape, px)
+    return Shape(np.rint(corners).astype(np.int32)[:, None], shape.is_unclear, seen)
 
 
 # --- All photos ------------------------------------------------------------------------
@@ -534,6 +708,8 @@ def _completed(shape: Shape, size: tuple[int, ...], px: float) -> Shape:
 
 def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list[Shape]:
     """Everything on the lid. In the scan of a photo, corners of others are left as well."""
+    if is_glass:
+        image = _evenly_lit(image, dpi)
     scale = min(1.0, GAP_DPI / dpi)
     lid = _compare(image, dpi)
     small, px = lid, dpi / MM_PER_INCH
@@ -575,17 +751,45 @@ def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list
                 if (_sides(exact) < _sides(whole) - LOST_MM * px).any():
                     exact = whole  # without the thin shadow around a white part
             found.append((Shape(contour, is_unclear), exact))
+    if is_glass:
+        found = _with_pictures(found, scale, small_px)
     # In the scan of a photo, the others are only corners.
     largest = max((shape for shape, _ in found), key=_area, default=None)
     shapes = []
     for shape, exact in found:
         if is_glass or shape is largest:
-            whole = _completed(shape, small.marked.shape, small_px)
-            if whole.is_open:
-                shape, exact = whole, _scaled(whole.contour, scale)
-                shape = replace(shape, seen=_scaled(shape.seen, scale))
+            whole = _completed(shape, small.light, small_px)
+            if whole is not shape:
+                seen = None if whole.seen is None else _scaled(whole.seen, scale)
+                shape, exact = replace(whole, seen=seen), _scaled(whole.contour, scale)
         shapes.append(replace(shape, contour=exact))
     return shapes
+
+
+def _with_pictures(found: list[tuple[Shape, np.ndarray]], scale: float, px: float) -> list:
+    """Puts the shadow around a photo and its picture together if they were found one by one."""
+    found = sorted(found, key=lambda one: _box_area(one[0].contour))
+    joined = []
+    while found:
+        shape, exact = found.pop(0)
+        own = cv2.boxPoints(cv2.minAreaRect(shape.contour))
+        for index, (other, _) in enumerate(found):
+            hull = cv2.convexHull(other.contour).astype(np.float32)
+            if cv2.intersectConvexConvex(own, hull)[0] < 0.3 * cv2.contourArea(own):
+                continue
+            whole = _around(other.contour, [shape.contour])
+            wider = np.subtract(_sides(whole), _sides(shape.contour))
+            is_unclear = shape.is_unclear or other.is_unclear
+            is_unclear |= bool((wider > 2 * BORDER_MM * px).any())  # than the border of a print
+            found[index] = Shape(whole, is_unclear), _scaled(whole, scale)
+            break
+        else:
+            joined.append((shape, exact))
+    return joined
+
+
+def _box_area(contour: np.ndarray) -> float:
+    return float(np.prod(cv2.minAreaRect(contour)[1]))
 
 
 def _area(shape: Shape) -> float:
