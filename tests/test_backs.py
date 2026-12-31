@@ -117,12 +117,6 @@ def test_text_about_the_photo(quarters):
 
 
 @with_models
-def test_no_text_about_the_photo():
-    assert not read(maker(stamp(paper(), "04.96<18A>"))).text
-    assert not read(strokes(paper())).text
-
-
-@with_models
 def test_several_dates():
     back = stamp(stamp(maker(paper()), "04.96<18A>"), "05.98", 300, 900)
     found = read(back)

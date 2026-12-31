@@ -1,3 +1,5 @@
+from itertools import product
+
 import cv2
 import numpy as np
 import pytest
@@ -77,13 +79,12 @@ def test_files_are_lossless(tmp_path, file_format, suffix, channels):
     assert images.read_dpi(path) == pytest.approx((2400, 1200), rel=1e-3)
 
 
-@pytest.mark.parametrize("suffix", [".tif", ".png", ".jpg"])
-@pytest.mark.parametrize("channels", [1, 3, 4])
-@pytest.mark.parametrize("bits", [8, 16])
+@pytest.mark.parametrize(
+    ("suffix", "channels", "bits"),
+    [*product((".tif", ".png"), (1, 3, 4), (8, 16)), (".jpg", 1, 8), (".jpg", 3, 8)],
+)
 def test_knows_the_shape_from_the_beginning_of_a_file(tmp_path, suffix, channels, bits):
     """Whole files would take long over the network."""
-    if suffix == ".jpg" and (bits, channels) not in ((8, 1), (8, 3)):
-        return
     image = np.zeros((700, 900, channels), np.uint8 if bits == 8 else np.uint16)
     image[::7] = 99
     path = tmp_path / f"image{suffix}"

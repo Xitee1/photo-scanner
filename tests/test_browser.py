@@ -217,26 +217,43 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Rome")
 
 
-@pytest.mark.parametrize("pause", [0, 60, 150])
-def test_tags_are_typed_while_others_are_saved(app, page, pause):
+def test_tags_are_typed_while_others_are_saved(app, page, monkeypatch):
     put(app, "foto-0001")
     app.emit_photos()
     tile(page, "foto-0001").click()
     page.keyboard.press("i")
+    begun, go_on, update = threading.Event(), threading.Event(), app.update_photo
+
+    def late(*args, **changes):
+        begun.set()
+        assert go_on.wait(30)
+        return update(*args, **changes)
+
+    monkeypatch.setattr(app, "update_photo", late)
     details = page.locator(".details")
     details.get_by_label("Taken").fill("1974")
     field = details.get_by_role("textbox", name="Tags")
-    field.click()  # leaves the date, which is saved while the tags are typed
-    page.keyboard.type("Oma", delay=pause)
-    page.keyboard.press("Enter")
-    page.keyboard.type("Garden in Rome", delay=pause)
-    page.keyboard.press("Enter")
-    page.keyboard.type("Lake", delay=pause)
-    page.wait_for_timeout(300)  # until everything was saved and shown again
+    wanted = ["Oma", "Garden in Rome", "Lake"]
+    field.click()
+    try:
+        assert begun.wait(20)  # the date is still being saved
+        for tag in wanted[:2]:
+            page.keyboard.type(tag)
+            page.keyboard.press("Enter")
+        page.keyboard.type("Lake")
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "PATCH"
+                and response.request.post_data_json.get("tags") == wanted[:2]
+            )
+        ) as saved:
+            go_on.set()
+        assert saved.value.ok
+    finally:
+        go_on.set()
     expect(field).to_be_focused()
     expect(field).to_have_value("Lake")
     page.keyboard.press("Tab")  # nothing was typed since it was shown again
-    wanted = ["Oma", "Garden in Rome", "Lake"]
     until(lambda: photos(app)["foto-0001"]["tags"] == wanted, "the tags are not saved")
     assert photos(app)["foto-0001"]["taken"] == "1974"
     expect(details.locator(".chip")).to_have_text(wanted)
@@ -710,12 +727,7 @@ def test_asks_whether_a_photo_at_the_edge_is_scanned(app, page, carriage_home):
     expect(anyway).to_have_count(0)
     expect(tile(page, "foto-0001")).to_be_visible()
     expect(side.get_by_role("alert")).to_have_count(0)
-
-
-def test_a_cut_off_photo_tells_why_it_is_to_be_checked(app, page):
-    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
-    scan(page, app)
-    scan(page, app, "Scan anyway")
+    wait(app)
     page.get_by_role("button", name="To check (1)").click()
     expect(page.locator(".to-check")).to_have_text("Cut off")
     page.get_by_role("button", name="Edges are fine").click()
