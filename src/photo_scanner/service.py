@@ -911,7 +911,11 @@ class Service:
                 "folders": album.folders,
                 "photos": [self._photo_state(photo, album) for photo in view.photos.values()],
                 "pending": [  # belong to no photo yet
-                    {"scan": str(scan.version), **{key: scan.entry.get(key) for key in LOOK}}
+                    {
+                        "scan": str(scan.version),
+                        "waits": scan.is_told,
+                        **{key: scan.entry.get(key) for key in LOOK},
+                    }
                     for scan in pending
                 ],
                 "last": self._last_photos(view),  # those of the last scan
@@ -1016,7 +1020,7 @@ class Service:
                 **{k: v for k, v in details.get(path.name, {}).items() if k not in HIDDEN},
             }
 
-        master = None
+        master, files = None, {*photo.scans.values(), *photo.notes.values()}
         if photo.master:
             master = file_state(photo.master) | sidecar.get("master", {})
         return {
@@ -1032,6 +1036,7 @@ class Service:
             "busy": photo.name in self._waiting
             or photo.name in self._moving
             or any(path in self._unsaved for path in photo.scans.values()),
+            "waits": any(self._unsaved[path].is_told for path in self._unsaved.keys() & files),
             "master": master,
             "scans": [file_state(path, number) for number, path in photo.scans.items()],
             "notes": [file_state(path, number) for number, path in photo.notes.items()],

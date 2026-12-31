@@ -744,6 +744,21 @@ def test_drive_with_the_photos_is_missing(app, page):
     expect(tile(page, "foto-0001")).to_be_visible()
 
 
+def test_scan_waits_for_the_drive(app, page, monkeypatch):
+    def fail(*args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "write", fail)
+        app.scanner.lay(draw_photo(), 2)
+        app.request(Request("photo"))
+        expect(page.locator(".item")).to_contain_text("Waiting for the network drive")
+    app.try_again()
+    wait(app)
+    expect(tile(page, "foto-0001")).to_be_visible()
+    expect(page.locator(".item").get_by_text("Waiting")).to_have_count(0)
+
+
 def test_scan_whose_album_is_gone_is_saved_here(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Photos")
     folder = app.library.folder / app.new_folder("", "Oma")

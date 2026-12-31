@@ -328,6 +328,7 @@
   "message_no_scans": "Zu {name} gibt es keine Scans.",
   "message_invalid": "Diese Einstellung geht nicht.",
   "busy": "Wird berechnet",
+  "waits": "Wartet auf das Netzlaufwerk",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",
   "message_stopped": "Scan gestoppt",

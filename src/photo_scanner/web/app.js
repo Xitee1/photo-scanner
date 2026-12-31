@@ -618,7 +618,7 @@ function notedPhotos() {
   const chosen = view.photo ?? server.noted;
   if (!chosen && server.pending.length)
     return `<div class="noted" role="group" aria-label="${t('note_for')}" title="${t('note_for')}">
-      <div><i>${pendingImage(server.pending.at(-1))}</i><span>${t('busy')}</span></div></div>`;
+      <div><i>${pendingImage(server.pending.at(-1))}</i><span>${busyText(server.pending.at(-1))}</span></div></div>`;
   const names = view.photo || !server.last.includes(chosen) ? [chosen] : server.last;
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const content = ({ name, master, scans }) =>
@@ -849,7 +849,7 @@ function gridItem(photo) {
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
-      ${isBusy(photo) && !turned ? busyBox(t('busy')) : ''}${checkStrip(photo)}
+      ${isBusy(photo) && !turned ? busyBox(busyText(photo)) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;
   return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(place) };
@@ -921,6 +921,9 @@ function followTurns() {
   if (turns.size) sendTurns();
 }
 
+/** A scan that cannot be saved is safe on the computer until the folder is there again. */
+const busyText = ({ waits }, key = 'busy') => t(waits ? 'waits' : key);
+
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
 
@@ -928,7 +931,7 @@ const pendingImage = (entry) =>
 const pendingItem = (entry) => ({
   key: `/${entry.scan}`,
   style: '',
-  html: `<div class="thumb">${pendingImage(entry)}${busyBox(t('busy'))}</div>${caption('')}`,
+  html: `<div class="thumb">${pendingImage(entry)}${busyBox(busyText(entry))}</div>${caption('')}`,
   shape: shapeOf(entry),
 });
 
@@ -1526,7 +1529,7 @@ function viewer(photo) {
         )
       : ''
   }
-    ${busy && !file && !turned ? busyBox(t('master_busy')) : ''}`;
+    ${busy && !file && !turned ? busyBox(busyText(photo, 'master_busy')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 

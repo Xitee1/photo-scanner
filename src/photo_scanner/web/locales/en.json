@@ -328,6 +328,7 @@
   "message_no_scans": "There are no scans of {name}.",
   "message_invalid": "This setting is not possible.",
   "busy": "Processing",
+  "waits": "Waiting for the network drive",
   "stop": "Stop",
   "stopping": "Stopping",
   "message_stopped": "Scan stopped",
