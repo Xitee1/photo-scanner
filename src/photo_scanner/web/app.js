@@ -130,6 +130,7 @@ const WORK = {
   'freshen-save': () => ({ names: view.edit.names, text: 'master_busy', isLasting: true }),
   'detect-crops': () => ({ names: [...view.selection], text: 'detecting_crop', isLasting: true }),
   separate: () => ({ names: [view.photo], text: 'searching', isLasting: true }),
+  'line-save': () => ({ names: [view.photo], text: 'separating', isLasting: true }),
   split: () => ({ names: [view.photo], text: 'saving' }),
   merge: () => ({ names: shownPhotos(), text: 'combining' }),
   move: () => ({ names: shownPhotos(), text: 'moving' }),
@@ -155,7 +156,12 @@ function named(name, begin) {
   }
 }
 /** Several places have a button that only says "Save". */
-const NAMES = { 'edit-save': 'crop', 'freshen-save': 'freshen', describe: 'describe' };
+const NAMES = {
+  'edit-save': 'crop',
+  'freshen-save': 'freshen',
+  'line-save': 'separate',
+  describe: 'describe',
+};
 const nameOf = (action, button) =>
   NAMES[action]
     ? t(NAMES[action])
@@ -4305,11 +4311,13 @@ const actions = {
     return api('POST', `${photoPath(name)}/separate`, { file });
   },
   'line-turn': turnLine,
-  'line-save'() {
+  async 'line-save'() {
     const { file, version, points } = view.edit;
-    view.edit = null;
+    const reopen = leaveEditor();
     const line = points.flat().map((share) => Number(share.toFixed(5)));
-    return api('POST', `${photoPath(view.photo)}/separate`, { file, version, line });
+    const saved = await api('POST', `${photoPath(view.photo)}/separate`, { file, version, line });
+    if (saved === undefined && isStillThere({ file, version })) reopen();
+    return saved;
   },
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
 
