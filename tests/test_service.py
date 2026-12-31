@@ -1571,7 +1571,7 @@ def test_outlines_of_the_photos_that_were_found(app):
     assert [one["sides"] for one in asked] == [("left",), ()]
     seen.clear()
     go_on(app)
-    assert all(outlines == asked for outlines in seen)
+    assert seen[0] == [] and [one["sides"] for one in seen[-1]] == [("left",), ()]
     assert len(app.photos_state()["photos"]) == 2
     app.scanner.on_line = app.stop
     scan(app, "photo")
@@ -1599,10 +1599,32 @@ def test_asks_before_a_photo_at_the_edge_is_scanned(app, monkeypatch):
     app.scan_anyway(question)
     app.scan_anyway(question)  # from another window
     wait(app)
-    assert len(areas) == 2 and areas[1] != app.profile.glass  # without another search
+    glass = app.profile.glass
+    assert len(areas) == 3 and areas[1] == glass != areas[2]  # with another search
     [first, other] = state(app)["scans"]
     assert not first.get("cut_off") and other["cut_off"]
     assert not troubles(app) and not app.scanner_state()["question"]
+
+
+def test_scans_what_lies_there_after_it_was_moved(app):
+    whole = draw_photo(80, 60)
+    lay_together(app, (whole, 34, 100, 0))
+    scan(app, "photo")
+    lay_together(app, (whole, 110, 200, 0))  # as the message has said
+    go_on(app)
+    [entry] = state(app)["scans"]
+    left, top = entry["position_mm"]
+    assert left == pytest.approx(110 - 40 - 3, abs=1) and top == pytest.approx(200 - 30 - 3, abs=1)
+    assert state(app)["check"] == [] and state(app)["master"]["size_mm"][0] > 70
+
+
+def test_nothing_lies_there_any_more(app):
+    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
+    scan(app, "photo")
+    lay_together(app)
+    go_on(app)
+    assert troubles(app) == ["nothing_found"] and not app.scanner_state()["question"]
+    assert not photos(app)
 
 
 @pytest.mark.parametrize("reason", ["scan", "note", "folder", "photo", "scanner", "unplugged"])
