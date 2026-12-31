@@ -743,6 +743,9 @@ def test_new_scans_are_in_view(app, page, album, direction):
     looked = threading.Event()
     app.scanner.on_line = look_at_others
     page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
+    # The page follows every scan that begins, until somebody looks at something else after that.
+    expect(page.locator("#side").get_by_role("button", name="Stop")).to_be_visible()
+    page.wait_for_timeout(800)  # its own movement to the scan before counts for a moment
     album.evaluate("area => area.scrollTo(0, 300)")
     until(lambda: top(album) == 300, "it does not scroll")
     before = place_in(album, tile(page, "foto-0014"))
