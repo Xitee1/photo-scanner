@@ -1,5 +1,6 @@
 """Settings of the app and of every scanner, kept in YAML files."""
 
+import functools
 import logging
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
 PHOTOS_DIR = Path(os.environ.get("PHOTOS_DIR", "/photos"))
 MODELS_DIR = Path(os.environ.get("MODELS_DIR", "/usr/share/photo-scanner"))
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "info")
+log = logging.getLogger(__name__)
 
 # "auto" adds the scan to its photo if that was on the glass just before
 ButtonAction = Literal["auto", "photo", "scan", "note", "replace", "none"]
@@ -165,7 +167,17 @@ def own(path: Path) -> None:
     """Hand a file to the user who runs the container, the app itself runs as root."""
     uid, gid = os.environ.get("PUID"), os.environ.get("PGID")
     if uid and os.geteuid() == 0:
-        os.chown(path, int(uid), int(gid or uid))
+        try:
+            os.chown(path, int(uid), int(gid or uid))
+        except FileNotFoundError:
+            raise
+        except OSError as error:  # a NAS may give all files the owner that it wants
+            _tell_owner_stays(path.parent, str(error.strerror))
+
+
+@functools.cache  # once for every folder
+def _tell_owner_stays(folder: Path, reason: str) -> None:
+    log.warning("cannot change the owner of files in %s: %s", folder, reason)
 
 
 def make_folder(path: Path) -> None:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from photo_scanner.settings import make_folder
+from photo_scanner.settings import make_folder, own, write_text
 
 log = logging.getLogger(__name__)
 
@@ -43,8 +43,9 @@ class Shelf:
         path = self._folder / f"{scan.version}.npy"
         if not scan.is_kept:
             np.save(path, scan.image)
+            own(path)
         # Comes last, so the picture belonging to it is complete.
-        (self._folder / f"{scan.version}.json").write_text(json.dumps(details), encoding="utf-8")
+        write_text(self._folder / f"{scan.version}.json", json.dumps(details))
         if not scan.is_kept:  # the memory gets free
             scan.image, scan.is_kept = np.load(path, mmap_mode="r"), True
 
