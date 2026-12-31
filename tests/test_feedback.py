@@ -17,9 +17,8 @@ from tests.test_folders import put
 from tests.test_service import being_read, draw_photo, photos, scan
 
 pytestmark = browsing.pytestmark
-app, browser, address, page = (  # the fixtures
+app, address, page = (  # the fixtures
     browsing.app,
-    browsing.browser,
     browsing.address,
     browsing.page,
 )

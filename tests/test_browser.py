@@ -3,7 +3,6 @@
 import importlib
 import os
 import re
-import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -13,31 +12,20 @@ from datetime import datetime
 import numpy as np
 import pytest
 import uvicorn
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, expect
 
 from photo_scanner import images, processing
 from photo_scanner.backs import Reading
 from photo_scanner.scanner import ScannerError
 from photo_scanner.service import Request, RequestError
 from tests import test_service as drawn
-from tests.conftest import WHITE_PAPER, draw_snow, only_if
+from tests.conftest import CHROMIUM, WHITE_PAPER, draw_snow, only_if
 from tests.test_folders import put
 from tests.test_service import being_read, draw_photo, lay_together, photos, wait
 
-CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
 app = drawn.app  # the fixture
 expect.set_options(timeout=30_000)  # only as long as it takes, but computers may be busy
-
-
-@pytest.fixture(scope="session")
-def browser():
-    with sync_playwright() as playwright:
-        # In a container it runs as root, and the shared memory is small there.
-        options = ["--no-sandbox", "--disable-dev-shm-usage"]
-        browser = playwright.chromium.launch(executable_path=CHROMIUM, args=options)
-        yield browser
-        browser.close()
 
 
 @pytest.fixture

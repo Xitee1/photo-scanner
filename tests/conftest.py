@@ -3,6 +3,7 @@
 import os
 import queue
 import re
+import shutil
 import socket
 import threading
 import time
@@ -13,11 +14,13 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
+from playwright.sync_api import sync_playwright
 
 from photo_scanner import images, service, workers
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.processing import Scan
 
+CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 DPI = 300
 LID = (0.942, 0.950, 0.944)
 PAPER = (0.93, 0.90, 0.83)
@@ -194,6 +197,17 @@ def all_files(folder: Path) -> dict[str, bytes]:
     """The files in a folder, without the id that a photo keeps after a deletion was undone."""
     files = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
     return {name: re.sub(rb"\s*<scan:Id>\w+</scan:Id>", b"", data) for name, data in files.items()}
+
+
+@pytest.fixture(scope="session")
+def browser():
+    """There can only be one, whichever files use it."""
+    with sync_playwright() as playwright:
+        # In a container it runs as root, and the shared memory is small there.
+        options = ["--no-sandbox", "--disable-dev-shm-usage"]
+        browser = playwright.chromium.launch(executable_path=CHROMIUM, args=options)
+        yield browser
+        browser.close()
 
 
 @pytest.fixture
