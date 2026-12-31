@@ -70,6 +70,10 @@ button {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+/* These would be cut off by what is around them. */
+:is(.segments button, .chip.filter, .menu button):focus-visible {
+  outline-offset: -3px;
+}
 main:focus,
 .dialog:focus {
   outline: 0;
@@ -187,6 +191,12 @@ main:focus,
 }
 .segments button + button {
   border-left: 1px solid var(--outline);
+}
+.segments button:first-child {
+  border-radius: 20px 0 0 20px;
+}
+.segments button:last-child {
+  border-radius: 0 20px 20px 0;
 }
 .segments button[aria-checked='true'] {
   background: var(--secondary);
@@ -1238,9 +1248,20 @@ input[type='range'] {
 .pick:focus-visible {
   opacity: 1;
 }
-.item.selected .thumb {
-  outline: 3px solid var(--primary);
-  outline-offset: -3px;
+/* It lies above the picture, also above one that is being turned. */
+.item.selected .thumb::after,
+.thumb:has(.open:focus-visible)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--primary);
+  pointer-events: none;
+}
+.thumb:has(.open:focus-visible)::after {
+  box-shadow: inset 0 0 0 2px var(--surface);
+}
+.thumb .open {
+  outline: 0;
 }
 .item.selected .pick {
   color: var(--primary);

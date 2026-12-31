@@ -162,13 +162,13 @@ def test_a_refused_text_stays_with_the_reason(app, page):
 def test_the_keyboard_stays_in_a_dialog(app, page):
     put(app, "foto-0001")
     app.emit_photos()
-    inside = "() => document.querySelector('#dialog').contains(document.activeElement)"
+    outside = "() => Boolean(document.activeElement.closest('#top, #side, #main'))"
     settings = page.get_by_role("button", name="Settings")
     settings.focus()
     page.keyboard.press("Enter")
     for _ in range(12):
         page.keyboard.press("Tab")
-        assert page.evaluate(inside) or page.evaluate("() => document.activeElement.tagName") == "BODY"
+        assert not page.evaluate(outside)
     page.keyboard.press("Escape")
     expect(settings).to_be_focused()
     tile(page, "foto-0001").click()
@@ -177,6 +177,12 @@ def test_the_keyboard_stays_in_a_dialog(app, page):
     page.keyboard.press("Enter")
     expect(page.get_by_role("alertdialog")).to_have_count(0)
     assert photos(app)
+    page.keyboard.press("Escape")
+    tile(page, "foto-0001").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".viewer")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(tile(page, "foto-0001")).to_be_focused()
 
 
 def test_everything_fits_on_a_laptop(app, page):

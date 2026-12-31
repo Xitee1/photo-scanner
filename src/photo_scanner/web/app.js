@@ -41,6 +41,7 @@ const view = {
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
   check: false, // only photos that have something to check
   top: 0, // how far the overview is scrolled
+  isByKey: false, // the photo was opened with the keyboard
   seen: null, // the photo that was open last, the overview goes on there
 };
 let loaded = false; // the photos of the folder have arrived
@@ -3075,6 +3076,11 @@ function chooseSlot(slot) {
 
 function open(name, file = null) {
   chooseSlot(null);
+  // Whoever has opened a photo with the keyboard goes on with it, also after going back.
+  if (name && !view.photo) view.isByKey = document.activeElement.matches(':focus-visible');
+  const left = !name && view.photo;
+  if (view.isByKey && (name || left))
+    view.returnFocus = name ? '#main' : `.open[data-value="${CSS.escape(left)}"]`;
   if (view.photo) view.seen = view.photo;
   Object.assign(view, { photo: name, file, glass: false, trash: null });
   Object.assign(view, { edit: null, picker: null, wrong: {} });
