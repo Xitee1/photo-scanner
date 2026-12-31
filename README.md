@@ -61,8 +61,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   and deleted if they are empty.
 - **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
   at once.
-- **Tick off photos** that you are done with, in the open photo also with the key `E`, or several at
-  once. Only you set and remove this mark.
+- **Tick off photos** that you are done with, one or several at once, also with the key `E`. Only you
+  set and remove this mark.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
   lack a date or tags, that are not freshened up or not done, or that have something to check.
 - **Sorting** by the last scan, the date taken or the name, in both directions. A photo stays in its

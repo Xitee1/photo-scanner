@@ -1370,7 +1370,7 @@ def test_photos_are_ticked_off_one_after_the_other(app, page):
     expect(items).to_have_count(3)
     page.get_by_role("button", name="Select", exact=True).first.click()
     page.get_by_role("button", name="Select all").click()
-    done.click()
+    page.keyboard.press("e")
     expect(items).to_have_count(0)
     message = page.locator("#snackbar")
     expect(message).to_contain_text("3 photos marked as done")

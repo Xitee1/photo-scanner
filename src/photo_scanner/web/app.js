@@ -1016,23 +1016,24 @@ function renderTop() {
       aria-label="${t('zoom')}" />${icon('image')}</div>`;
   const isGone = ({ name, raws }) => raws === 'gone' && view.selection.has(name);
   const lacksRaws = server.photos.some(isGone) ? t('raws_needed') : '';
+  // In the same order as for an open photo.
   const selection = `<div class="selection">
     ${iconButton('clear-selection', 'close', t('clear_selection'))}
     <span>${t('selected', { n: view.selection.size })}</span>
     ${view.selection.size < server.photos.filter(isFound).length ? button('select-all', t('select_all'), 'text') : ''}
     <span class="spacer"></span>
-    ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
-    ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
-    ${iconButton('ask-describe', 'editNote', t('describe'))}
     ${iconButton('detect-crops', 'crop', t('detect_crops'), '', lacksRaws)}
     ${iconButton('freshen-selection', 'magic', t('freshen'), '', lacksRaws)}
-    ${iconButton('download-selection', 'download', t('download'))}
+    ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
+    ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
+    ${doneButton('done-selection', selectedPhotos().every(({ done }) => done), 'aria-keyshortcuts="e"')}
     ${
       selectedWithScans().length
         ? pinButton('keep-selection', selectedWithScans().every((photo) => photo.keep_scans))
         : ''
     }
-    ${doneButton('done-selection', selectedPhotos().every(({ done }) => done))}
+    ${iconButton('download-selection', 'download', t('download'))}
+    ${iconButton('ask-describe', 'editNote', t('describe'))}
     ${iconButton('ask-move', 'move', t('move'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'layers', t('merge'), '', lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
@@ -5365,7 +5366,8 @@ document.addEventListener('keydown', (event) => {
   else if (view.glass) keys = { Escape: 'glass' };
   else if (view.trash) keys = { Escape: 'trash' };
   else if (view.review) keys = { Escape: 'review' };
-  else if (!view.photo && view.selection.size) keys.Delete = 'ask-delete-selection';
+  else if (!view.photo && view.selection.size)
+    Object.assign(keys, { e: 'done-selection', Delete: 'ask-delete-selection' });
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot && !isWaiting(view.photo)) {
