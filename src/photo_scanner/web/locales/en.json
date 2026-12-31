@@ -182,6 +182,7 @@
   "message_described": "Saved",
   "message_date_entered": "{name}: {date} entered from the stamp on the back",
   "message_invalid_date": "A date can be 1965, 07.1965, 14.07.1965 or 1960–1965, for example.",
+  "message_too_close": "Two photos are too close together.",
   "message_nothing_found": "There is no photo on the glass.",
   "message_no_photo_yet": "Scan a photo first.",
   "message_not_connected": "No scanner found.",

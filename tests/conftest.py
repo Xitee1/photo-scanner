@@ -70,6 +70,26 @@ def place(photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0) -> 
     return Scan(samples, (DPI, DPI), 40, 40)
 
 
+def lay_out(*photos: tuple, dpi: int = 100) -> np.ndarray:
+    """The whole glass with photos, each with its middle in mm and its clockwise angle."""
+    px = dpi / MM_PER_INCH
+    size = round(216 * px), round(297 * px)
+    glass = np.full((*size[::-1], 3), LID, np.float32)
+    for photo, x, y, angle in photos:
+        scale = dpi / DPI
+        photo = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        h, w = photo.shape[:2]
+        matrix = cv2.getRotationMatrix2D(((w - 1) / 2, (h - 1) / 2), -angle, 1)
+        matrix[:, 2] += x * px - (w - 1) / 2, y * px - (h - 1) / 2
+        cover = cv2.warpAffine(np.ones((h, w), np.float32), matrix, size)
+        below = cv2.warpAffine(cover, np.float64([[1, 0, 0.3 * px], [0, 1, 0.8 * px]]), size)
+        glass *= 1 - 0.25 * cv2.GaussianBlur(below, (0, 0), 0.5 * px)[..., None]
+        turned = cv2.warpAffine(photo, matrix, size)
+        glass = glass * (1 - cover[..., None]) + turned * cover[..., None]
+    glass += np.random.default_rng(5).normal(0, 0.004, glass.shape)
+    return np.clip(glass, 0, 1).astype(np.float32)
+
+
 @pytest.fixture
 def photo() -> np.ndarray:
     return draw_photo()

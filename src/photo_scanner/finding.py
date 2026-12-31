@@ -1,0 +1,516 @@
+"""Finds photos on the white lid, also if they lie close together or touch."""
+
+import math
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from photo_scanner.images import MM_PER_INCH
+from photo_scanner.scanner import Area
+
+MIN_PHOTO_MM = 15
+MARKED = 0.05  # difference from the lid from which something is part of a photo or its shadow
+TINTED = 0.012  # difference between the colours, cream paper has more
+# To look for the lid between two photos
+GAP_DPI = 100
+SHADED = 0.12  # how much darker the lid may be there
+STEP = 0.05  # a larger change along the gap is the edge of a paper
+ANGLES = np.arange(0, 180, 0.2)
+SLIT, NOTCH = 0.6, 0.25  # share of the gap that is open if the photos touch at one end
+TRIES = 12  # lines that are looked at closely
+TOUCHING_MM = 6  # that they touch at least then
+COVER_MM = 2  # pieces on the lid that are thinner are ignored when streaks are measured
+THIN_MM = 3  # thinner pieces of a photo are no photo of their own
+
+
+@dataclass(frozen=True)
+class _Lid:
+    """How far a picture differs from the lid."""
+
+    marked: np.ndarray  # parts of photos and their shadows
+    light: np.ndarray  # brightness, 1 for the lid
+    tint: np.ndarray
+
+
+@dataclass(frozen=True)
+class _Cut:
+    """A straight line, ``normal`` points to one of its sides."""
+
+    point: np.ndarray
+    normal: np.ndarray
+
+    def side(self, shape: tuple[int, ...]) -> np.ndarray:
+        """True for the pixels on the side of the normal."""
+        x, y = np.arange(shape[1]) - self.point[0], np.arange(shape[0]) - self.point[1]
+        return x[None] * self.normal[0] + y[:, None] * self.normal[1] > 0
+
+
+@dataclass(frozen=True)
+class Shape:
+    """A photo in a picture."""
+
+    contour: np.ndarray
+    is_unclear: bool  # may be several photos that lie too close together
+
+    def mask(self, shape: tuple[int, ...]) -> np.ndarray:
+        mask = np.zeros(shape[:2], np.uint8)
+        return cv2.drawContours(mask, [self.contour], -1, 1, cv2.FILLED)
+
+
+@dataclass(frozen=True)
+class Print:
+    """A photo on the glass, in mm."""
+
+    area: Area
+    corners: tuple[tuple[float, float], ...]
+    is_unclear: bool = False
+
+
+def _odd(value: float) -> int:
+    return max(1, round(value)) | 1
+
+
+def _kernel(size: float) -> np.ndarray:
+    return np.ones((_odd(size), _odd(size)), np.uint8)
+
+
+def lid_colour(image: np.ndarray, dpi: float) -> np.ndarray:
+    """The most frequent bright and neutral colour at the edges, where a photo may be close."""
+    px = dpi / MM_PER_INCH
+    near, far = max(1, round(0.7 * px)), max(2, round(1.5 * px))
+    sides = [image[:near], image[-near:], image[:, :near], image[:, -near:]]
+    sides += [image[far : 2 * far], image[-2 * far : -far]]
+    edge = np.concatenate([side.reshape(-1, image.shape[2]) for side in sides])
+    bright = edge[(edge.min(axis=1) > 0.7) & (np.ptp(edge, axis=1) < 0.05)]
+    if len(bright) < 0.02 * len(edge):
+        return np.median(edge, axis=0)
+    level = bright.mean(axis=1)
+    counts, bins = np.histogram(level, bins=60, range=(0.7, 1.0))
+    # Shadows and paper take part of the edge, but the lid is the same everywhere.
+    best = int(np.convolve(counts, [1, 1, 1], "same").argmax())
+    return np.median(bright[np.abs(level - bins[best] - 0.0025) < 0.0075], axis=0)
+
+
+def _compare(image: np.ndarray, dpi: float) -> _Lid:
+    """``image`` holds display values from 0 to 1."""
+    px = dpi / MM_PER_INCH
+    lid = lid_colour(image, dpi)
+    # Streaks run along the columns, so every column gets its own lid colour.
+    # The limit is above the strongest streaks and below the cream tone of old paper.
+    is_lid = np.abs(image - lid).max(axis=2) < 0.035
+    columns = np.broadcast_to(lid, (image.shape[1], image.shape[2])).copy()
+    enough = is_lid.sum(axis=0) > 1.5 * px
+    if enough.any():
+        masked = np.where(is_lid[..., None], image, np.nan)[:, enough]
+        columns[enough] = np.nanmedian(masked, axis=0)
+    difference = image - columns
+    marked = np.abs(difference).max(axis=2) > MARKED
+    tint = np.zeros(marked.shape, np.float32)
+    if image.shape[2] == 3:
+        tint = np.abs(difference - difference.mean(axis=2, keepdims=True)).max(axis=2)
+        tint = cv2.GaussianBlur(tint.astype(np.float32), (0, 0), max(0.5, 0.15 * px))
+        marked |= tint > TINTED
+    marked = cv2.morphologyEx(marked.astype(np.uint8), cv2.MORPH_OPEN, _kernel(0.8 * px))
+    return _Lid(marked, (image / columns).mean(axis=2).astype(np.float32), tint)
+
+
+def _outlines(marked: np.ndarray, px: float) -> Iterator[np.ndarray]:
+    """Bright parts of a photo do not differ from the lid, so small openings are closed."""
+    closed = cv2.morphologyEx(marked, cv2.MORPH_CLOSE, _kernel(3 * px))
+    contours = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    frames = [one for one in contours if _thickness(one) > MIN_PHOTO_MM * px and _is_frame(one)]
+    if frames:  # the picture inside belongs to it
+        for frame in frames:
+            cv2.drawContours(closed, [cv2.convexHull(frame)], -1, 1, cv2.FILLED)
+        contours = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    yield from contours
+
+
+def _thickness(contour: np.ndarray) -> float:
+    return min(cv2.minAreaRect(contour)[1])
+
+
+# --- The lid between two photos --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Row:
+    """Pixels of a turned picture that show the lid, on a line across a photo."""
+
+    width: int  # of the lid across the line
+    share: float  # of the line that is open
+    angle: float
+    row: float
+    first: int  # begins at the open end
+    last: int
+
+    def rank(self, long: float) -> tuple[int, float]:
+        """The best come first. Short ones may only cut off the shadow at a corner."""
+        if self.share < 1:
+            return 1, self.share
+        return 2 if abs(self.last - self.first) >= long else 0, self.width
+
+
+def _has_step(light: np.ndarray, start: np.ndarray, end: np.ndarray) -> bool:
+    """Whether the edge of a paper crosses the line. Then it is a bright part of one photo."""
+    count = max(4, round(float(np.linalg.norm(end - start))))
+    line = (start + (end - start) * np.linspace(0, 1, count)[:, None]).astype(np.float32)
+    values = cv2.remap(light, line[None, :, 0], line[None, :, 1], cv2.INTER_LINEAR)[0]
+    return bool(np.abs(values[2:] - values[:-2]).max() > STEP)
+
+
+def _open_rows(blob: np.ndarray, blocked: np.ndarray, px: float) -> list[_Row]:
+    """Lines across the blob that begin on the lid outside, for every angle."""
+    # Every such line passes an opening not far from the outline. Most photos have none.
+    core = cv2.erode(blob, _kernel(5 * px))
+    ring = core - cv2.erode(core, np.ones((3, 3), np.uint8))
+    openings = np.argwhere(ring > blocked)[:, ::-1]
+    if not 0 < len(openings) < 0.3 * ring.sum():  # or it is a bright paper
+        return []
+    outline = np.argwhere(blob)[:, ::-1]
+    outline = cv2.convexHull(outline.astype(np.int32))[:, 0]
+    reach = np.arange(math.ceil(math.hypot(*blob.shape)) // 2 + 1)
+    reach = np.concatenate([-reach[:0:-1], reach])
+    limit = np.array(blob.shape)[::-1] - 1
+    long, found = MIN_PHOTO_MM * px, []
+    for angle in ANGLES:
+        along, normal, middle = _axes(angle, blob.shape)
+        heights = (outline - middle) @ normal
+        rows = np.unique(np.rint((openings - middle) @ normal))
+        rows = rows[(rows > heights.min()) & (rows < heights.max())]
+        points = middle + rows[:, None, None] * normal + reach[:, None] * along
+        x, y = np.moveaxis(np.clip(np.rint(points), 0, limit).astype(int), 2, 0)
+        inside, photo = blob[y, x] > 0, blocked[y, x] > 0
+        first, last = inside.argmax(axis=1), len(reach) - 1 - inside[:, ::-1].argmax(axis=1)
+        across = last - first + 1
+        is_free = ~photo.any(axis=1)
+        left = np.where(is_free, across, photo.argmax(axis=1) - first)
+        right = np.where(is_free, across, last - (len(reach) - 1 - photo[:, ::-1].argmax(axis=1)))
+        share = np.maximum(left, right) / across
+        room = np.minimum(rows - heights.min(), heights.max() - rows)
+        is_slit = (room >= long) & (across >= long) & ~is_free & (share >= NOTCH)
+        # If less is in the way, it may be the shadow at the edge of a single photo.
+        is_slit &= across * (1 - share) >= TOUCHING_MM * px
+        is_clear = is_free & inside.any(axis=1) & (across >= THIN_MM * px)
+        ends = np.stack([first, last], axis=1)
+        for wanted in (is_clear, is_slit):
+            for index in _groups(wanted, rows):
+                best = index[int(share[index].argmax())]
+                row = rows[index].mean() if is_free[best] else rows[best]
+                begin, end = reach[ends[best]]
+                if right[best] > left[best]:
+                    begin, end = end, end - right[best] + 1
+                elif not is_free[best]:
+                    end = begin + left[best] - 1
+                size = len(index)
+                found.append(_Row(size, float(share[best]), angle, row, int(begin), int(end)))
+    return found
+
+
+def _groups(wanted: np.ndarray, rows: np.ndarray) -> list[np.ndarray]:
+    """Rows that lie beside each other."""
+    index = np.flatnonzero(wanted)
+    if not len(index):
+        return []
+    return np.split(index, np.flatnonzero(np.diff(rows[index]) > 1) + 1)
+
+
+def _axes(angle: float, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Directions along and across a line, and the middle of the picture."""
+    a = math.radians(angle)
+    along, normal = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    return along, normal, np.array([shape[1] - 1, shape[0] - 1]) / 2
+
+
+def _find_gap(contour: np.ndarray, lid: _Lid, px: float) -> tuple[_Cut | None, bool]:
+    """A straight line between two photos on which only the lid is seen, from edge to edge.
+
+    The photos may touch at one end. If they touch along more of the line, there is no cut, but
+    the second value is True.
+    """
+    pad = round(px) + 2
+    x, y, w, h = cv2.boundingRect(contour)
+    offset = np.array([x - pad, y - pad])
+    blob = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
+    cv2.drawContours(blob, [contour - offset], -1, 1, cv2.FILLED)
+    area = slice(y, y + h), slice(x, x + w)
+    blocked = np.zeros_like(blob)
+    blocked[pad : pad + h, pad : pad + w] = (
+        (lid.light[area] < 1 - SHADED) | (lid.light[area] > 1.03) | (lid.tint[area] > TINTED)
+    )
+    blocked &= blob
+    light = np.pad(lid.light, pad, mode="edge")[y : y + h + 2 * pad, x : x + w + 2 * pad]
+
+    rows = _open_rows(blob, blocked, px)
+    rows.sort(key=lambda one: one.rank(MIN_PHOTO_MM * px), reverse=True)
+    is_notched, tries = False, 0
+    for one in rows:
+        along, normal, middle = _axes(one.angle, blob.shape)
+        out = math.copysign(px, one.last - one.first)
+        ends = one.first - out, one.last + (out if one.share >= 1 else -out)
+        start, end = (middle + one.row * normal + at * along for at in ends)
+        cut = _Cut(start + offset, normal)
+        if not _may_cut(contour, cut, (start + offset, end + offset), lid.marked.shape, px):
+            continue
+        tries += 1
+        if tries > TRIES:
+            break
+        if _has_step(light, start, end):
+            continue
+        if one.share >= 1 and _is_worth_it(contour, cut, lid.marked, px):
+            return cut, False
+        if SLIT <= one.share < 1 and _makes_rectangles(contour, cut, px):
+            return cut, False
+        is_notched |= one.share < 1
+    return None, is_notched
+
+
+def _may_cut(
+    contour: np.ndarray, cut: _Cut, ends: tuple, shape: tuple[int, ...], px: float
+) -> bool:
+    """A thin piece may be a corner of the next photo, but only if the picture ends there."""
+    distance = (contour[:, 0] - cut.point) @ cut.normal
+    if min(distance.max(), -distance.min()) > THIN_MM * px:
+        return True
+    limit = np.array(shape)[::-1] - 1
+    return all((end <= 0).any() or (end >= limit).any() for end in ends)
+
+
+def _is_worth_it(contour: np.ndarray, cut: _Cut, marked: np.ndarray, px: float) -> bool:
+    """Not if it only cuts off the shadow at the edges of a photo."""
+    x, y, w, h = cv2.boundingRect(contour)
+    own = marked[y : y + h, x : x + w] & Shape(contour - (x, y), False).mask((h, w))
+    side = _Cut(cut.point - (x, y), cut.normal).side((h, w))
+    for half in (own * side, own * ~side):
+        outlines = list(_outlines(half, px))
+        if not outlines or _is_frame(max(outlines, key=cv2.contourArea)):
+            return False
+    return True
+
+
+def _is_frame(contour: np.ndarray) -> bool:
+    """Whether it is only the shadow at two edges of a photo with a white border."""
+    return cv2.contourArea(contour) < 0.3 * math.prod(cv2.minAreaRect(contour)[1])
+
+
+# --- Photos that touch -----------------------------------------------------------------
+
+
+def _is_rectangle(contour: np.ndarray, px: float) -> bool:
+    _, (width, height), _ = cv2.minAreaRect(contour)
+    is_large = min(width, height) >= MIN_PHOTO_MM * px
+    return is_large and cv2.contourArea(contour) > 0.94 * width * height
+
+
+def _dents(contour: np.ndarray, px: float) -> list[int]:
+    """Corners of an outline that point to the inside, between two straight edges."""
+    hull = np.sort(cv2.convexHull(contour, returnPoints=False), axis=0)
+    defects = cv2.convexityDefects(contour, hull) if len(hull) > 3 else None
+    if defects is None:
+        return []
+    dents = [int(far) for _, _, far, d in defects.reshape(-1, 4) if d / 256 > 2 * px]
+    return [dent for dent in dents if _is_corner(contour[:, 0], dent, px)]
+
+
+def _is_corner(points: np.ndarray, index: int, px: float) -> bool:
+    directions = []
+    for step in (-1, 1):
+        leg = points[(index + step * np.arange(round(1.5 * px), round(6.5 * px))) % len(points)]
+        x, y, x0, y0 = cv2.fitLine(leg.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01)[:, 0]
+        if np.abs((leg[:, 0] - x0) * y - (leg[:, 1] - y0) * x).max() > 0.6 * px:
+            return False
+        directions.append((x, y))
+    return abs(np.dot(*directions)) < 0.6
+
+
+def _halves(contour: np.ndarray, cut: _Cut) -> list[np.ndarray]:
+    x, y, w, h = cv2.boundingRect(contour)
+    blob = np.zeros((h, w), np.uint8)
+    cv2.drawContours(blob, [contour - (x, y)], -1, 1, cv2.FILLED)
+    side = _Cut(cut.point - (x, y), cut.normal).side(blob.shape)
+    halves = []
+    for half in (side, ~side):
+        parts = cv2.findContours(blob * half, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+        if parts:
+            halves.append(max(parts, key=cv2.contourArea) + (x, y))
+    return halves
+
+
+def _makes_rectangles(contour: np.ndarray, cut: _Cut, px: float) -> bool:
+    halves = _halves(contour, cut)
+    return len(halves) == 2 and all(_is_rectangle(half, px) for half in halves)
+
+
+def _seam(light: np.ndarray, contour: np.ndarray, cut: _Cut, px: float) -> float:
+    """Share of the cut along which an edge is seen."""
+    along = np.array([cut.normal[1], -cut.normal[0]])
+    reach = np.arange(-300 * px, 300 * px)
+    points = cut.point + along * reach[:, None]
+    inside = [cv2.pointPolygonTest(contour, (float(x), float(y)), True) > px for x, y in points]
+    points = points[inside]
+    if len(points) < MIN_PHOTO_MM * px / 2:
+        return 0.0
+    across = np.arange(-round(px), round(px) + 1)[:, None, None] * cut.normal
+    x, y = np.moveaxis(points[None] + across, 2, 0).astype(np.float32)
+    values = cv2.remap(light, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return float((np.abs(values[2:] - values[:-2]).max(axis=0) > MARKED).mean())
+
+
+def _find_seam(contour: np.ndarray, light: np.ndarray, px: float) -> tuple[_Cut | None, bool]:
+    """Where two rectangles touch, and whether the outline is not clear."""
+    if _is_rectangle(contour, px):
+        return None, False
+    dents = _dents(contour, px)
+    points = contour[:, 0].astype(float)
+    for index, one in enumerate(dents):
+        for other in dents[index + 1 :]:
+            direction = points[other] - points[one]
+            length = float(np.linalg.norm(direction))
+            if length < MIN_PHOTO_MM * px / 2:
+                continue
+            cut = _Cut(points[one], np.array([-direction[1], direction[0]]) / length)
+            if _makes_rectangles(contour, cut, px):
+                return cut, False
+    # With only one such corner, the outline fits two pairs of rectangles.
+    found = []
+    for dent in dents:
+        for step in (-1, 1):  # go on with the edge that ends in the corner
+            near, far = (points[(dent + step * round(d * px)) % len(points)] for d in (1, 6))
+            direction = near - far
+            cut = _Cut(near, np.array([-direction[1], direction[0]]) / np.linalg.norm(direction))
+            if _makes_rectangles(contour, cut, px):
+                found.append((_seam(light, contour, cut, px), cut))
+    found.sort(key=lambda one: one[0])
+    if found and found[-1][0] > 0.7 and (len(found) == 1 or found[-1][0] > found[0][0] + 0.2):
+        return found[-1][1], False
+    return None, bool(dents)
+
+
+# --- All photos ------------------------------------------------------------------------
+
+
+def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list[Shape]:
+    """Everything on the lid. In the scan of a photo, corners of others are left as well."""
+    scale = min(1.0, GAP_DPI / dpi)
+    lid = _compare(image, dpi)
+    small, px = lid, dpi / MM_PER_INCH
+    if scale < 1:
+        size = round(image.shape[1] * scale), round(image.shape[0] * scale)
+        shrunk = cv2.resize(image, size, interpolation=cv2.INTER_AREA).reshape(*size[::-1], -1)
+        small = _compare(shrunk, dpi * scale)
+    small_px = px * scale
+    smallest = MIN_PHOTO_MM * small_px if is_glass else 1
+    shapes, todo = [], [(small.marked, lid.marked)]
+    while todo:
+        marked, fine = todo.pop()
+        contours = list(_outlines(marked, small_px))
+        for contour in contours:
+            if len(contour) < 5 or _thickness(contour) < smallest:
+                continue
+            cut, is_unclear = _find_gap(contour, small, small_px)
+            if not cut and is_glass:
+                cut, is_odd = _find_seam(contour, small.light, small_px)
+                is_unclear |= is_odd
+            mask = Shape(contour, False).mask(marked.shape)
+            if scale < 1 or cut:
+                larger = cv2.resize(mask, fine.shape[::-1], interpolation=cv2.INTER_NEAREST)
+                larger = cv2.dilate(larger, _kernel(px)) & fine
+            if cut:
+                side = cut.side(marked.shape)
+                fine_cut = _Cut((cut.point + 0.5) / scale - 0.5, cut.normal)
+                fine_side = fine_cut.side(fine.shape)
+                own = marked & mask
+                todo += [(own * side, larger * fine_side), (own * ~side, larger * ~fine_side)]
+                continue
+            if scale < 1:
+                outlines = list(_outlines(larger, px))
+                if not outlines:
+                    continue
+                contour = max(outlines, key=cv2.contourArea)
+            shapes.append(Shape(contour, is_unclear))
+    return shapes
+
+
+def covered(image: np.ndarray, dpi: float) -> np.ndarray:
+    """Mark everything that differs from the white lid, including shadows."""
+    px = dpi / MM_PER_INCH
+    mask = np.zeros(image.shape[:2], np.uint8)
+    outlines = _outlines(_compare(image, dpi).marked, px)
+    # The dark edges of the glass are thinner.
+    parts = [outline for outline in outlines if _thickness(outline) > COVER_MM * px]
+    return cv2.drawContours(mask, parts, -1, 1, cv2.FILLED)
+
+
+def only_photo(image: np.ndarray, dpi: float) -> np.ndarray | None:
+    """Outline of the photo in a scan. Everything beside it, like others, becomes lid."""
+    px = dpi / MM_PER_INCH
+    shapes = find_shapes(image, dpi, is_glass=False)
+    photo = max(shapes, key=lambda shape: cv2.contourArea(shape.contour), default=None)
+    if not photo or _thickness(photo.contour) <= MIN_PHOTO_MM * px:
+        return None
+    others = [shape.contour for shape in shapes if shape is not photo]
+    if others:
+        mask = cv2.drawContours(np.zeros(image.shape[:2], np.uint8), others, -1, 1, cv2.FILLED)
+        mask = cv2.dilate(mask, _kernel(2 * px)) > photo.mask(image.shape)
+        image[mask] = lid_colour(image, dpi)
+    return photo.contour
+
+
+def find_photos(preview: np.ndarray, dpi: float) -> list[Print]:
+    """Photos on a scan of the whole glass, from left to right."""
+    px = dpi / MM_PER_INCH
+    trim = round(1.5 * px)  # the edges of the glass are dark
+    inner = preview[trim:-trim, trim:-trim]
+    prints = []
+    for shape in find_shapes(inner, dpi):
+        x, y, w, h = cv2.boundingRect(shape.contour)
+        corners = (cv2.boxPoints(cv2.minAreaRect(shape.contour)) + trim) / px
+        prints.append(
+            Print(
+                Area((x + trim) / px, (y + trim) / px, w / px, h / px),
+                tuple((float(a), float(b)) for a, b in corners),
+                shape.is_unclear,
+            )
+        )
+    return sorted(prints, key=lambda one: (one.area.left, one.area.top))
+
+
+def passes(photos: list[Area], join: float = 0) -> list[list[Area]]:
+    """Group photos that lie next to each other, one group is one pass of the carriage.
+
+    So are those below each other with less than ``join`` mm between them.
+    """
+    groups: list[list[Area]] = []
+    for photo in sorted(photos, key=lambda area: area.top):
+        if groups and photo.top < max(other.bottom for other in groups[-1]) + join:
+            groups[-1].append(photo)
+        else:
+            groups.append([photo])
+    return groups
+
+
+def with_margin(photo: Area, others: list[Area], margin: float, glass: Area) -> Area:
+    """The lid around a photo belongs to its scan, up to the middle to the next one."""
+    left = top = right = bottom = margin
+    for other in others:
+        across = max(other.left - photo.right, photo.left - other.right)
+        down = max(other.top - photo.bottom, photo.top - other.bottom)
+        limit = max(across, down, 0) / 2
+        if across > down:
+            if other.left > photo.left:
+                right = min(right, limit)
+            else:
+                left = min(left, limit)
+        elif other.top > photo.top:
+            bottom = min(bottom, limit)
+        else:
+            top = min(top, limit)
+    x, y = max(glass.left, photo.left - left), max(glass.top, photo.top - top)
+    return Area(
+        x,
+        y,
+        min(glass.right, photo.right + right) - x,
+        min(glass.bottom, photo.bottom + bottom) - y,
+    )

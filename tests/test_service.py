@@ -21,7 +21,7 @@ from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
-from tests.conftest import DPI, place
+from tests.conftest import DPI, lay_out, place
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -1101,3 +1101,68 @@ def test_same_look_for_several_photos(app):
     assert calculated(names, look | ORIGINAL, None) == {"foto-0002"}
     now = files(app)
     assert all(now[f"{name}.tif"] == prints[f"{name}.tif"] for name in names)
+
+
+def lay_together(app: Service, *photos: tuple, streaks: dict[float, float] | None = None) -> None:
+    """Photos with their middles in mm and their angles, and columns of the glass with streaks."""
+    glass = lay_out(*photos, dpi=DPI)
+    for x, strength in (streaks or {}).items():
+        glass[:, round(x * PX) : round(x * PX) + 3] *= strength
+    app.scanner.glass = (np.clip(glass, 0, 1) * 65535).astype(np.uint16)
+
+
+def pictures(app: Service) -> dict[str, np.ndarray]:
+    photos = app.photos_state()["photos"]
+    return {p["name"]: images.read(app.library.folder / p["master"]["file"]) for p in photos}
+
+
+def looks_like(photo: np.ndarray, master: np.ndarray) -> bool:
+    edge = round(4.25 * PX)
+    picture = photo[edge:-edge, edge:-edge].mean(axis=2)
+    small = cv2.resize(images.to_float(master).mean(axis=2), picture.shape[::-1])
+    return np.corrcoef(picture.ravel(), small.ravel())[0, 1] > 0.95
+
+
+def test_known_photo_with_a_new_one_close_below(app):
+    known, new = draw_photo(), draw_photo(seed=7)
+    lay_together(app, (known, 80, 60, 1))
+    scan(app, "auto")
+    lay_together(app, (known, 80, 60, 1), (new, 81, 60 + 45 + 3, 2))
+    scan(app, "auto")
+    photos = app.photos_state()["photos"]
+    assert [len(photo["scans"]) for photo in photos] == [2, 1]
+    first, other = pictures(app).values()
+    assert looks_like(known, first) and looks_like(new, other)
+
+
+def test_adds_the_photo_that_is_open(app):
+    known, larger = draw_photo(), draw_photo(80, 60, seed=7)
+    lay_together(app, (known, 80, 60, 1))
+    scan(app, "photo")
+    lay_together(app, (larger, 80, 60, 0), (known, 80, 130, 181))
+    scan(app, "scan", "foto-0001")
+    photo = state(app)
+    assert photo["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
+    assert photo["scans"][1]["angle_on_glass"] == pytest.approx(181, abs=0.4)
+
+
+def test_streaks_of_a_photo_between_others(app):
+    places = [(draw_photo(seed=seed), 80, 40 + 47 * n, 0) for n, seed in enumerate((1, 7, 9))]
+    for streaks in ({}, {70: 0.94, 95: 1.04}):
+        lay_together(app, *places, streaks=streaks)
+        scan(app, "photo")
+    photos = list(app.library.photos().values())
+    entries = [app.library.read_sidecar(photo)["scans"][0] for photo in photos]
+    assert ["streaks" in entry for entry in entries] == [False, True, False] * 2
+    assert len(entries[4]["streaks"]) < 20_000
+    assert "streaks" not in app.photos_state()["photos"][4]["scans"][0]
+    clean, corrected = (list(pictures(app).values())[n].astype(np.float32) for n in (1, 4))
+    assert clean.shape == corrected.shape
+    assert corrected.mean(axis=(0, 2)) == pytest.approx(clean.mean(axis=(0, 2)), rel=0.01)
+
+
+def test_tells_if_photos_are_too_close(app):
+    lay_together(app, (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90))
+    scan(app, "photo")
+    assert "too_close" in [event["key"] for event in app.events]
+    assert len(app.photos_state()["photos"]) == 1

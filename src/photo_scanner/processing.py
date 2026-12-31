@@ -1,15 +1,17 @@
-"""Finds photos on the glass and turns one or more scans into a master image."""
+"""Turns one or more scans of a photo into a master image."""
 
+import base64
 import math
+import zlib
 from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 from scipy import ndimage
 
-from photo_scanner import images
+from photo_scanner import finding, images
+from photo_scanner.finding import MIN_PHOTO_MM
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.scanner import Area
 
 ANALYSIS_DPI = 300
 ALIGN_DPI = 600
@@ -21,7 +23,7 @@ SAME_PHOTO = 0.9  # similarity from which two scans show the same photo
 TILE = 768
 FLOW_ROWS, FLOW_OVERLAP = 900, 300
 WIDE_TILE = 1536  # to combine scans, they overlap here
-MIN_PHOTO_MM = 15
+STREAK_STEP = 0.001  # in the sidecar
 LINE_WIDTH_MM = 8  # structures narrower than this count as streaks
 SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
 
@@ -34,80 +36,8 @@ def _odd(value: float) -> int:
     return max(1, round(value)) | 1
 
 
-def _kernel(size: float) -> np.ndarray:
-    return np.ones((_odd(size), _odd(size)), np.uint8)
-
-
 def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
     return cv2.GaussianBlur(image, (0, 0), sigma)
-
-
-# --- Photos on the glass ---------------------------------------------------------------
-
-
-def photo_mask(image: np.ndarray, dpi: float) -> np.ndarray:
-    """Mark everything that differs from the white lid, including shadows.
-
-    ``image`` holds display values from 0 to 1.
-    """
-    px = dpi / MM_PER_INCH
-    edge = max(2, round(1.5 * px))
-    frame = np.concatenate(
-        [
-            image[edge : 2 * edge].reshape(-1, image.shape[2]),
-            image[-2 * edge : -edge].reshape(-1, image.shape[2]),
-        ]
-    )
-    lid = np.median(frame, axis=0)
-    # Streaks run along the columns, so every column gets its own lid colour.
-    # The limit is above the strongest streaks and below the cream tone of old paper.
-    is_lid = np.abs(image - lid).max(axis=2) < 0.035
-    columns = np.broadcast_to(lid, (image.shape[1], image.shape[2])).copy()
-    enough = is_lid.sum(axis=0) > 1.5 * px
-    if enough.any():
-        masked = np.where(is_lid[..., None], image, np.nan)[:, enough]
-        columns[enough] = np.nanmedian(masked, axis=0)
-    difference = image - columns
-    mask = np.abs(difference).max(axis=2) > 0.05
-    if image.shape[2] == 3:
-        tint = np.abs(difference - difference.mean(axis=2, keepdims=True)).max(axis=2)
-        mask |= _blur(tint, max(0.5, 0.15 * px)) > 0.012
-    mask = mask.astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _kernel(0.8 * px))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _kernel(3 * px))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    filled = np.zeros_like(mask)
-    for contour in contours:
-        (_, (width, height), _) = cv2.minAreaRect(contour)
-        if min(width, height) > MIN_PHOTO_MM * px:
-            cv2.drawContours(filled, [contour], -1, 1, cv2.FILLED)
-    return filled
-
-
-def find_photos(preview: np.ndarray, dpi: float) -> list[Area]:
-    """Photos on a scan of the whole glass, from left to right."""
-    px = dpi / MM_PER_INCH
-    trim = round(1.5 * px)  # the edges of the glass are dark
-    inner = preview[trim:-trim, trim:-trim]
-    contours, _ = cv2.findContours(
-        photo_mask(inner, dpi), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )
-    boxes = [cv2.boundingRect(contour) for contour in contours]
-    return sorted(
-        (Area((x + trim) / px, (y + trim) / px, w / px, h / px) for x, y, w, h in boxes),
-        key=lambda area: (area.left, area.top),
-    )
-
-
-def passes(photos: list[Area]) -> list[list[Area]]:
-    """Group photos that lie next to each other, one group is one pass of the carriage."""
-    groups: list[list[Area]] = []
-    for photo in sorted(photos, key=lambda area: area.top):
-        if groups and photo.top < max(other.bottom for other in groups[-1]):
-            groups[-1].append(photo)
-        else:
-            groups.append([photo])
-    return groups
 
 
 # --- Streaks ---------------------------------------------------------------------------
@@ -252,7 +182,7 @@ class Scan:
         scan. They change from scan to scan, so they are measured in the scan itself.
         """
         self.streaks = None
-        mask = photo_mask(self.overview(ANALYSIS_DPI), ANALYSIS_DPI)
+        mask = finding.covered(self.overview(ANALYSIS_DPI), ANALYSIS_DPI)
         rows = np.flatnonzero(mask.any(axis=1))
         if not len(rows):
             return
@@ -272,6 +202,16 @@ class Scan:
             weight += len(band)
         if weight:
             self.streaks = np.clip(total / weight, 0.8, 1.25).astype(np.float32)
+
+    def pack_streaks(self) -> str:
+        """As text for the sidecar."""
+        steps = np.rint((self.streaks - 1) / STREAK_STEP).astype("<i2")
+        return base64.b64encode(zlib.compress(steps.tobytes(), 9)).decode()
+
+    def unpack_streaks(self, text: str) -> None:
+        steps = np.frombuffer(zlib.decompress(base64.b64decode(text)), "<i2")
+        streaks = 1 + steps.reshape(-1, self.channels).astype(np.float32) * STREAK_STEP
+        self.streaks = images.resize(streaks[None], self.image.shape[1], 1)[0]
 
 
 # --- Edges of the photo ----------------------------------------------------------------
@@ -410,19 +350,16 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     px = ANALYSIS_DPI / MM_PER_INCH
     height, width = image.shape[:2]
     whole = (0.0, 0.0, scan.width, scan.height)
-    contours, _ = cv2.findContours(
-        photo_mask(image, ANALYSIS_DPI), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
-    )
-    if not contours:
+    contour = finding.only_photo(image, ANALYSIS_DPI)
+    if contour is None:
         return Geometry(0.0, whole)
-    contour = max(contours, key=cv2.contourArea)
     centre, (box_w, box_h), tilt = cv2.minAreaRect(contour)
     if abs(tilt) > 45:  # OpenCV may call either side the width
         tilt, box_w, box_h = tilt - math.copysign(90, tilt), box_h, box_w
     middle = np.array([width / 2, height / 2])
     centre = _turned(np.array([centre]), -tilt, middle)[0]
     straight = _blur(_rotated(image, -tilt), 0.8).reshape(height, width, -1)
-    lid = np.median(np.concatenate([straight[: round(px)], straight[-round(px) :]]), axis=(0, 1))
+    lid = finding.lid_colour(image, ANALYSIS_DPI)
 
     box = {
         "left": centre[0] - box_w / 2,

@@ -21,7 +21,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from photo_scanner import dates, export, images, orientation, processing, settings
+from photo_scanner import dates, export, finding, images, orientation, processing, settings
 from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.discovery import Search
@@ -41,6 +41,7 @@ from photo_scanner.workers import Heavy, queue
 
 log = logging.getLogger(__name__)
 
+HIDDEN = ("file", "streaks")  # details of a scan that the browser does not need
 PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
 REFERENCES_KEPT = 4  # small versions of photos to recognise them when they are scanned again
 REFERENCE_DPI = processing.ALIGN_DPI
@@ -87,11 +88,20 @@ def _now() -> str:
     return datetime.now().isoformat(sep=" ", timespec="seconds")
 
 
-def _cut(samples: np.ndarray, area: Area, wanted: Area, options: ScanSettings) -> np.ndarray:
-    x, y = options.dpi_x / MM_PER_INCH, options.dpi_y / MM_PER_INCH
+def _cut(samples: np.ndarray, area: Area, wanted: Area, dpi: tuple[int, int]) -> np.ndarray:
+    x, y = dpi[0] / MM_PER_INCH, dpi[1] / MM_PER_INCH
     rows = slice(round((wanted.top - area.top) * y), round((wanted.bottom - area.top) * y))
     columns = slice(round((wanted.left - area.left) * x), round((wanted.right - area.left) * x))
     return samples[rows, columns]
+
+
+def _streaks_of(samples: np.ndarray, area: Area, dpi: tuple[int, int], linear: bool) -> dict:
+    """For the scan of a photo between others, from more lid than there is in it."""
+    step = max(1, dpi[1] // processing.ANALYSIS_DPI)  # more rows are not needed
+    samples = images.samples_to_srgb(samples[::step], linear)
+    lines = Scan(samples, (dpi[0], dpi[1] / step), area.left, area.top)
+    lines.measure_streaks()
+    return {} if lines.streaks is None else {"streaks": lines.pack_streaks()}
 
 
 def network_state(scanner: NetworkScanner) -> dict:
@@ -325,7 +335,7 @@ class Service:
                 "version": unsaved.version if unsaved else info.st_mtime_ns,
                 "bytes": unsaved.image.nbytes if unsaved else info.st_size,
                 "saving": bool(unsaved),
-                **{k: v for k, v in details.get(path.name, {}).items() if k != "file"},
+                **{k: v for k, v in details.get(path.name, {}).items() if k not in HIDDEN},
             }
 
         master = None
@@ -552,16 +562,23 @@ class Service:
         started = _now()
         linear = self.profile.capabilities.linear
         preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
-        found = processing.find_photos(images.to_float(preview), self._preview_dpi)
-        if not found:
+        prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
+        if not prints:
             raise RequestError("nothing_found")
+        if request.kind != "note" and any(one.is_unclear for one in prints):
+            self._message("too_close")
+        margin, glass = self.settings.margin, self.profile.glass
+        found = [one.area for one in prints]
+        wanted = {
+            photo: finding.with_margin(photo, [o for o in found if o != photo], margin, glass)
+            for photo in found
+        }
         if request.photo:
-            found = [max(found, key=lambda area: area.width * area.height)]
+            found = [self._choose(request, preview, wanted)]
         self.live.wait_for(found)
 
-        groups = processing.passes(found)
-        margin, glass = self.settings.margin, self.profile.glass
-        areas = [self._bounds(group).grown(margin, glass) for group in groups]
+        groups = finding.passes(found, 2 * margin)
+        areas = [self._bounds([wanted[photo] for photo in group]) for group in groups]
         dpi = options.dpi_x, options.dpi_y
         self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
@@ -570,21 +587,40 @@ class Service:
         for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
             progress = self._progress(areas, index)
             samples = self._scan(area, dpi, options.color, options.depth, progress)
-            samples = images.samples_to_srgb(samples, linear)
             for photo in sorted(group, key=lambda p: p.left):
-                wanted = photo.grown(margin, glass)
-                part = _cut(samples, area, wanted, options)
+                place = wanted[photo]
+                part = images.samples_to_srgb(_cut(samples, area, place, dpi), linear)
                 entry = {
                     "scanned": started,
                     "scanner": self.profile.id,
                     "dpi": list(dpi),
-                    "color": "gray" if samples.shape[2] == 1 else "color",
-                    "depth": min(options.depth, samples.itemsize * 8),
-                    "position_mm": [round(wanted.left, 2), round(wanted.top, 2)],
+                    "color": "gray" if part.shape[2] == 1 else "color",
+                    "depth": min(options.depth, part.itemsize * 8),
+                    "position_mm": [round(place.left, 2), round(place.top, 2)],
                 }
+                if place.bottom - photo.bottom < margin > photo.top - place.top:
+                    whole = Area(place.left, area.top, place.width, area.height)
+                    entry |= _streaks_of(_cut(samples, area, whole, dpi), whole, dpi, linear)
                 if entry["color"] == "color" and self.profile.capabilities.matrix:
                     entry["matrix"] = self.profile.capabilities.matrix
                 self._take(request, part, entry, options, recent)
+
+    def _choose(self, request: Request, preview: np.ndarray, wanted: dict[Area, Area]) -> Area:
+        """The photo on the glass that belongs to the open one, or else the largest."""
+        largest = max(wanted, key=lambda photo: photo.width * photo.height)
+        if request.kind == "note" or len(wanted) == 1:
+            return largest
+        known, best = self._reference(request.photo), (0.0, largest)
+        dpi = self._preview_dpi, self._preview_dpi
+        for photo, place in wanted.items() if known else ():
+            entry = {"dpi": dpi, "position_mm": (place.left, place.top)}
+            if self.profile.capabilities.matrix:
+                entry["matrix"] = self.profile.capabilities.matrix
+            part = self._prepare(_cut(preview, self.profile.glass, place, dpi), entry, True, True)
+            with contextlib.suppress(processing.NoMatchError):
+                likeness = processing.similarity(known, part, processing.align(known, part))
+                best = max(best, (likeness, photo), key=lambda one: one[0])
+        return best[1]
 
     def _progress(self, areas: list[Area], index: int) -> Callable[[float], None]:
         heights = [area.height for area in areas]
@@ -1017,6 +1053,8 @@ class Service:
             scan.light = measured[0]
         if streaks:
             scan.measure_streaks()
+            if scan.streaks is None and entry.get("streaks"):
+                scan.unpack_streaks(entry["streaks"])
         if entry.get("matrix") and scan.channels == 3:
             scan.matrix = np.float32(entry["matrix"]).reshape(3, 3)
         return scan

@@ -4,8 +4,7 @@ import pytest
 
 from photo_scanner import images, processing
 from photo_scanner.processing import Scan
-from photo_scanner.scanner import Area
-from tests.conftest import DPI, LID, display, draw_photo, place
+from tests.conftest import DPI, display, draw_photo, place
 
 
 def similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -30,22 +29,6 @@ def test_samples_with_a_tone_curve_are_not_changed(bits):
     assert np.array_equal(images.samples_to_srgb(samples, linear=False), samples)
     linear = images.samples_to_linear(samples, linear=False)
     assert linear[[0, 128, 255]] == pytest.approx([0, 0.2158, 1], abs=1e-3)
-
-
-def test_finds_two_photos_from_left_to_right(photo):
-    glass = np.full((1170, 850, 3), LID, np.float32)
-    small = cv2.resize(photo, (315, 220), interpolation=cv2.INTER_AREA)
-    glass[60:280, 480:795] = small
-    glass[90:310, 110:425] = small
-    found = processing.find_photos(glass, 100)
-    assert [round(area.left) for area in found] == [28, 122]
-    assert all(abs(area.width - 80) < 2 and abs(area.height - 56) < 2 for area in found)
-    assert len(processing.passes(found)) == 1
-    assert len(processing.passes([found[0], Area(20, 200, 50, 50)])) == 2
-
-
-def test_empty_glass_has_no_photos():
-    assert processing.find_photos(np.full((1170, 850, 3), LID, np.float32), 100) == []
 
 
 @pytest.mark.parametrize("angle", [0, 2.3, -4])

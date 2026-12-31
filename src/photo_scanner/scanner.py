@@ -72,15 +72,6 @@ class Area:
     def bottom(self) -> float:
         return self.top + self.height
 
-    def grown(self, margin: float, glass: "Area") -> "Area":
-        left, top = max(0.0, self.left - margin), max(0.0, self.top - margin)
-        return Area(
-            left,
-            top,
-            min(glass.right, self.right + margin) - left,
-            min(glass.bottom, self.bottom + margin) - top,
-        )
-
 
 @dataclass(frozen=True)
 class Found:

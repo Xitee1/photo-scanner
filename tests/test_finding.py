@@ -1,0 +1,132 @@
+"""Photos on the glass, also close together. They are drawn in the resolution of a preview."""
+
+import cv2
+import numpy as np
+import pytest
+
+from photo_scanner import finding, processing
+from photo_scanner.scanner import Area
+from tests.conftest import LID, PAPER, draw_photo, lay_out
+
+GLASS = Area(0, 0, 216, 297)
+FIRST, OTHER, WIDE = draw_photo(100, 75), draw_photo(100, 75, seed=7), draw_photo(130, 90, border=0)
+HIGH = draw_photo(75, 100)
+
+
+def sizes(*photos: tuple) -> list[tuple[int, int]]:
+    found = finding.find_photos(lay_out(*photos), 100)
+    assert not any(one.is_unclear for one in found)
+    return [(round(one.area.width), round(one.area.height)) for one in found]
+
+
+def drop(angle: float, width: float = 100) -> float:
+    """How much lower one end of an edge lies than its middle."""
+    return width / 2 * np.sin(np.radians(angle))
+
+
+def test_empty_glass():
+    assert finding.find_photos(lay_out(), 100) == []
+
+
+@pytest.mark.parametrize("gap", [1.5, 3, 6])
+@pytest.mark.parametrize("angle", [0, 2])
+@pytest.mark.parametrize("border", [0, 4])
+def test_one_below_the_other(gap, angle, border):
+    first, other = (draw_photo(100, 75, border, seed=seed) for seed in (1, 7))
+    middle = 60 + 75 + gap + drop(angle)
+    found = sizes((first, 80, 60, 0), (other, 80, middle, angle))
+    assert len(found) == 2
+    assert all(size == pytest.approx((101, 77), abs=4) for size in found)
+
+
+@pytest.mark.parametrize("gap", [1.5, 6])
+def test_beside_each_other(gap):
+    found = sizes((HIGH, 50, 80, 0), (draw_photo(90, 130, 0), 50 + 37.5 + 45 + gap, 90, 0))
+    assert found == [pytest.approx((76, 101), abs=2), pytest.approx((91, 131), abs=2)]
+
+
+def test_three_and_all_turned():
+    small = draw_photo(75, 75)
+    assert len(sizes((small, 40, 60, 0), (HIGH, 117, 60, 0), (FIRST, 60, 150.5, 1))) == 3
+    a = np.radians(20)
+    lower = 80 - 77 * np.sin(a), 80 + 77 * np.cos(a), 20
+    assert len(sizes((FIRST, 80, 80, 20), (OTHER, *lower))) == 2
+
+
+def bright(where: slice, colour: tuple, border: float) -> np.ndarray:
+    photo = draw_photo(100, 70, border)
+    edge = round(border / 25.4 * 300)
+    photo[where, edge : photo.shape[1] - edge] = colour
+    return photo
+
+
+@pytest.mark.parametrize("border", [0, 4])
+@pytest.mark.parametrize("colour", [LID, PAPER, (1, 1, 1), (0.88, 0.88, 0.88)])
+@pytest.mark.parametrize("where", [slice(370, 430), slice(47, 290)], ids=["across", "sky"])
+def test_single_photo_does_not_fall_apart(border, colour, where):
+    found = finding.find_photos(lay_out((bright(where, colour, border), 80, 100, 1.3)), 100)
+    assert len(found) == 1
+    assert found[0].area.width == pytest.approx(102, abs=2)
+
+
+def test_white_border_like_the_lid():
+    photo = draw_photo(110, 80)
+    white = np.any(photo == np.float32(PAPER), axis=2)
+    photo[white] = (0.96, 0.965, 0.96)
+    assert len(sizes((photo, 80, 100, 2))) == 1
+
+
+@pytest.mark.parametrize(
+    ("other", "x", "y", "angle"),
+    [
+        (WIDE, 80, 60 + 37.5 + 45, 0),  # wider
+        (WIDE, 95, 60 + 37.5 + 45, 0),  # wider, with the same left edge
+        (OTHER, 110, 60 + 75, 0),  # moved to the side
+        (OTHER, 110, 60 + 70, 0),  # and covered a little
+        (OTHER, 80, 60 + 75 + drop(3), 3),  # touches only at one end
+    ],
+)
+def test_photos_that_touch(other, x, y, angle):
+    assert len(sizes((FIRST, 80, 60, 0), (other, x, y, angle))) == 2
+
+
+@pytest.mark.parametrize(("x", "y", "angle"), [(80, 60, 90), (105, 128, 10), (80, 136, 1)])
+def test_tells_if_the_outline_is_not_clear(x, y, angle):
+    found = finding.find_photos(lay_out((FIRST, 80, 60, 0), (OTHER, x, y, angle)), 100)
+    assert [one.is_unclear for one in found] == [True]
+
+
+def test_margin_ends_in_the_middle():
+    photo, below, beside = Area(20, 20, 50, 40), Area(22, 62, 50, 40), Area(76, 10, 40, 60)
+    grown = finding.with_margin(photo, [below, beside], 5, GLASS)
+    assert (grown.left, grown.top, grown.right, grown.bottom) == (15, 15, 73, 61)
+    touching = finding.with_margin(photo, [Area(20, 59, 50, 40)], 5, GLASS)
+    assert touching.bottom == photo.bottom
+    assert finding.with_margin(Area(2, 1, 50, 40), [], 5, GLASS) == Area(0, 0, 57, 46)
+
+
+def test_passes():
+    photos = [Area(20, 20, 50, 40), Area(100, 30, 50, 60), Area(20, 92, 50, 40)]
+    assert [len(group) for group in finding.passes(photos)] == [2, 1]
+    assert [len(group) for group in finding.passes(photos, 6)] == [3]
+
+
+@pytest.mark.parametrize("border", [0, 4])
+def test_other_photo_in_the_corner_is_not_in_the_master(border):
+    """The lower photo is turned, so its scan and the one of the upper photo hold a part of both."""
+    first, other = draw_photo(100, 75, border), draw_photo(100, 75, border, seed=7)
+    glass = lay_out((first, 80, 60, 0), (other, 80, 60 + 75 + 2 + drop(3), 3), dpi=300)
+    preview = cv2.resize(glass, None, fx=1 / 3, fy=1 / 3, interpolation=cv2.INTER_AREA)
+    areas = [one.area for one in finding.find_photos(preview, 100)]
+    assert len(areas) == 2
+    for area, angle in zip(sorted(areas, key=lambda area: area.top), (0, 3), strict=True):
+        place = finding.with_margin(area, [one for one in areas if one != area], 3, GLASS)
+        x0, y0, x1, y1 = (
+            round(v / 25.4 * 300) for v in (place.left, place.top, place.right, place.bottom)
+        )
+        samples = (glass[y0:y1, x0:x1] * 65535).astype(np.uint16)
+        scan = processing.Scan(samples, (300, 300), place.left, place.top)
+        geometry = processing.find_geometry(scan, cut_border=True)
+        assert geometry.angle == pytest.approx(-angle, abs=0.2)
+        cut = 8.5 if border else 1
+        assert geometry.crop[2:] == pytest.approx((100 - cut, 75 - cut), abs=0.7)
