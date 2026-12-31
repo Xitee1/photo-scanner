@@ -102,8 +102,8 @@ def _serve(name: str, send: Callable[..., None]) -> None:
                 home_at = time.monotonic() + return_seconds
         except Stopped:
             send("stopped")
-        except SaneError as error:
-            send("failed", message=str(error))
+        except (SaneError, OSError) as error:  # the second one if the disk is full
+            send("failed", message=getattr(error, "strerror", None) or str(error))
 
 
 def _wait_until(moment: float, should_stop: Callable[[], bool]) -> None:
@@ -135,8 +135,8 @@ def _scan(
             last = time.monotonic()
             send("progress")
 
-    flatbed.device.scan(command["path"], started, progress, should_stop)
-    send("finished")
+    lines = flatbed.device.scan(command["path"], started, progress, should_stop)
+    send("finished", lines=lines)
 
 
 if __name__ == "__main__":

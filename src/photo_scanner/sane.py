@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from ctypes import POINTER, Structure, byref, c_char_p, c_int, c_void_p
 from dataclasses import dataclass
 from functools import cache
+from typing import BinaryIO
 
 import numpy as np
 
@@ -121,6 +122,13 @@ def backend_of(name: str) -> str:
     return re.match(r"(?:net:(?:\[.*?\]|[^:]*):)?([^:]*)", name)[1]
 
 
+def write_all(file: BinaryIO, samples: np.ndarray) -> None:
+    """A file without a buffer may take only a part, for example shortly before the disk is full."""
+    rest = memoryview(samples).cast("B")
+    while rest:
+        rest = rest[file.write(rest) :]
+
+
 class Device:
     """An open scanner. Use only one per process."""
 
@@ -211,13 +219,16 @@ class Device:
         on_start: Callable[[int, int | None, int, int], None],
         on_progress: Callable[[], None],
         should_stop: Callable[[], bool],
-    ) -> None:
+    ) -> int:
         """Write the samples of one scan to ``path``, line after line without gaps.
+
+        Returns the number of lines.
 
         ``on_start`` receives width, height, channels and depth as soon as they are known. The
         height is None if the scanner does not know it before the end.
         """
         passes: dict[int, np.ndarray] = {}  # colours that are read one after the other
+        written = 0
         try:
             with open(path, "wb", buffering=0) as file:
                 while True:
@@ -231,16 +242,17 @@ class Device:
                         on_start(info.pixels_per_line, height, channels, info.depth)
                     if info.format in (GRAY, RGB):
                         for lines in self._read(info, should_stop):
-                            file.write(lines)
+                            write_all(file, lines)
+                            written += len(lines)
                             on_progress()
-                        return
+                        return written
                     passes[info.format] = np.concatenate(list(self._read(info, should_stop)))
                     if info.last_frame:
                         height = min(len(colour) for colour in passes.values())
                         colours = [passes[colour][:height] for colour in (RED, GREEN, BLUE)]
-                        file.write(np.stack(colours, axis=2))
+                        write_all(file, np.stack(colours, axis=2))
                         on_progress()
-                        return
+                        return height
         finally:
             self._lib.sane_cancel(self._handle)
 

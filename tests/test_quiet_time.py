@@ -52,7 +52,10 @@ class Device:
                 if (folder / "fails").exists() and len(self.part) < 800:
                     note("end")
                     raise SaneError("Invalid argument")
+            if (folder / "short").exists():
+                file.truncate(self.part.nbytes - self.part[:9].nbytes)
         note("end")
+        return len(self.part)
     def close(self):
         pass
 
@@ -147,6 +150,21 @@ def test_nothing_asks_the_scanner(app, ends):
     assert "pressed" in later and "search" in later
     passes = sum(what == "start" for _, what in times)
     assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
+
+
+def test_a_scan_with_missing_lines_is_not_used(app):
+    """A full disk may leave a file that is only a bit too short."""
+    (app.folder / "short").touch()
+    events = []
+    app.emit = events.append
+    app.request(Request("photo"))
+    end = time.monotonic() + 30
+    while app.scanner_state()["phase"] != "idle":
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    messages = [event for event in events if event["type"] == "message"]
+    assert [message["key"] for message in messages] == ["scan_failed"]
+    assert app.photos_state()["photos"] == []
 
 
 def test_every_scan_waits_for_the_carriage(app):

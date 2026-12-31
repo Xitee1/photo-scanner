@@ -1,5 +1,7 @@
 """What the app makes of the options of different backends."""
 
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -216,3 +218,20 @@ def test_finds_the_buttons(open_flatbed):
 )
 def test_backend_of_a_device(name, backend):
     assert backend_of(name) == backend
+
+
+def test_a_full_disk_is_noticed(tmp_path):
+    """Of the last lines only a part fits, and the system does not call this an error."""
+    code = f"""
+import resource, numpy as np
+from photo_scanner.sane import write_all
+resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))
+with open({str(tmp_path / "scan.raw")!r}, "wb", buffering=0) as file:
+    write_all(file, np.zeros((3, 100, 3), np.uint8))
+    try:
+        write_all(file, np.zeros((3, 100, 3), np.uint8))
+    except OSError as error:
+        print(file.tell(), error.strerror)
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.stdout == "1000 File too large\n", result.stderr
