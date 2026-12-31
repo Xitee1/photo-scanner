@@ -29,8 +29,16 @@ class Trash:
         folder = self.folder / key
         make_folder(folder)
         write_text(folder / _LIST, yaml.safe_dump(details, sort_keys=False, allow_unicode=True))
-        for path in files:
-            path.rename(folder / path.name)
+        moved = []
+        try:
+            for path in files:
+                path.rename(folder / path.name)
+                moved.append(path)
+        except OSError:
+            for path in moved:
+                (folder / path.name).rename(path)
+            self.remove(key)
+            raise
         return key
 
     def add(self, key: str, details: dict) -> None:

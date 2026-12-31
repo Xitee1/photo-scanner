@@ -51,6 +51,13 @@ class Automatic(TypedDict, total=False):
     crop_mm: list[float]
 
 
+class Reference(TypedDict):
+    """A scan that is not one of the photo any more, but that rotation and crop still refer to."""
+
+    file: str  # from the folder of the photos
+    entry: "ScanEntry"
+
+
 class MasterEntry(TypedDict, total=False):
     cut_border: bool
     detect_turn: bool
@@ -63,6 +70,8 @@ class MasterEntry(TypedDict, total=False):
     automatic: Automatic
     edited: bool
     freshen: Look
+    first: Reference  # until the master is made again
+    empty: bool  # the only scan was deleted, the photo waits for a new one
     combined_from: list[str]
     dpi: int
     size_mm: list[float]

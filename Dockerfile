@@ -17,15 +17,18 @@ RUN curl -fsSL --retry 3 -o /orientation.onnx \
 FROM python:3.13-slim-trixie
 LABEL org.opencontainers.image.source="https://github.com/Xitee1/photo-scanner" \
     org.opencontainers.image.licenses="GPL-3.0-or-later"
-# The cameras among the backends are left out. Looking for network scanners takes long and does
-# not reach beyond the container.
+# Cameras are left out, and backends must not search the network. The app opens network scanners
+# with airscan by their address, for this it does not have to be in the list.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libarchive-tools libltdl7 libpng16-16t64 libsane1 libsane-common libusb-1.0-0 libxml2 \
         sane-airscan \
     && rm -rf /var/lib/apt/lists/* \
-    && sed -i -E '/^(qcam|v4l)$/d' /etc/sane.d/dll.conf \
-    && sed -i 's/^net autodiscovery/#&/' /etc/sane.d/*.conf
+    && sed -i -E '/^(qcam|v4l|escl|dell1600n_net)$/d' /etc/sane.d/dll.conf \
+    && rm /etc/sane.d/dll.d/airscan \
+    && sed -i 's/^#discovery = enable/discovery = disable/' /etc/sane.d/airscan.conf \
+    && sed -i 's/^net autodiscovery/#&/' /etc/sane.d/*.conf \
+    && echo 'networking=no' >> /etc/sane.d/pixma.conf
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY --from=driver /out/ /
 COPY --from=model /orientation.onnx /orientation.LICENSE /usr/share/photo-scanner/
@@ -38,5 +41,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
 RUN uv sync --frozen --no-dev --no-editable
 
+# onnxruntime would report its use to Microsoft otherwise.
+ENV ORT_DISABLE_TELEMETRY=1
 EXPOSE 8330
 CMD ["photo-scanner"]

@@ -1,0 +1,138 @@
+"""Small versions of all pictures, kept on the disk.
+
+The folder with the photos may be slow, for example on another computer, and the files are large.
+So a file is read only once, for all sizes, and hardly ever two at the same time.
+"""
+
+import hashlib
+import logging
+import os
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+from photo_scanner import images
+from photo_scanner.settings import make_folder, own
+
+log = logging.getLogger(__name__)
+
+SMALL, LARGE = 400, 2000  # pixels on the longer side
+LIMIT = 2_000_000_000  # bytes, those that were not used for the longest time are deleted
+# Shown for a file that cannot be read
+_EMPTY = images.jpeg(np.full((3, 4, 3), 128, np.uint8))
+
+
+class Previews:
+    def __init__(self, folder: Path, on_ready: Callable[[str], None]) -> None:
+        self._folder = folder
+        self._on_ready = on_ready  # gets the name of the file
+        self._wanted: dict[Path, tuple[bool, int]] = {}  # selected ones first, then the latest
+        self._count = 0
+        self._running: set[Path] = set()
+        self._broken: set[str] = set()
+        self._changed = threading.Condition()
+        self._writing = threading.Lock()
+
+    def start(self) -> None:
+        # The second one keeps itself free for the picture that was just selected.
+        for only_selected in (False, True):
+            threading.Thread(target=self._work, args=(only_selected,), daemon=True).start()
+
+    def get(self, path: Path, size: int) -> bytes | None:
+        """The preview, None if it has to be made first. Then ``on_ready`` tells when it is there.
+
+        The large one is for the picture that was selected.
+        """
+        key = self._key(path, path.stat())
+        file = self._file(key, size)
+        try:
+            data = file.read_bytes()
+            os.utime(file)  # it was used now
+        except OSError:
+            if key in self._broken:
+                return _EMPTY
+            self._want(path, size == LARGE)
+            return None
+        return data
+
+    def add(self, path: Path, info: os.stat_result, image: np.ndarray, dpi: tuple | None) -> None:
+        """Make all sizes from a picture in the memory. ``info`` belongs to its file."""
+        large = images.shrink(np.ascontiguousarray(image), dpi, LARGE)
+        small = images.shrink(large, None, SMALL)
+        key = self._key(path, info)
+        with self._writing:
+            make_folder(self._folder)
+            for size, picture in ((SMALL, small), (LARGE, large)):
+                file = self._file(key, size)
+                part = file.with_suffix(".part")
+                part.write_bytes(images.jpeg(picture))
+                own(part)
+                part.replace(file)
+            self._clean()
+
+    def moved(self, old: Path, new: Path) -> None:
+        """A file has a new name."""
+        info = new.stat()
+        for size in (SMALL, LARGE):
+            file = self._file(self._key(old, info), size)
+            if file.exists():
+                file.replace(self._file(self._key(new, info), size))
+
+    @staticmethod
+    def _key(path: Path, info: os.stat_result) -> str:
+        text = f"{path}|{info.st_size}|{info.st_mtime_ns}"
+        return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+    def _file(self, key: str, size: int) -> Path:
+        return self._folder / f"{key}-{size}.jpg"
+
+    def _clean(self) -> None:
+        files = [(entry.stat(), entry.path) for entry in os.scandir(self._folder)]
+        total = sum(info.st_size for info, _ in files)
+        if total <= LIMIT:
+            return
+        for info, path in sorted(files, key=lambda file: file[0].st_mtime_ns):
+            os.unlink(path)
+            total -= info.st_size
+            if total <= 0.9 * LIMIT:
+                break
+
+    # --- Files without a preview -------------------------------------------------------
+
+    def _want(self, path: Path, selected: bool) -> None:
+        with self._changed:
+            if path in self._running:
+                return
+            self._count += 1
+            was_selected, _ = self._wanted.get(path, (False, 0))
+            self._wanted[path] = selected or was_selected, self._count
+            self._changed.notify_all()
+
+    def _next(self, only_selected: bool) -> Path | None:
+        path = max(self._wanted, key=self._wanted.get, default=None)
+        return path if path and (self._wanted[path][0] or not only_selected) else None
+
+    def _work(self, only_selected: bool) -> None:
+        while True:
+            with self._changed:
+                while not (path := self._next(only_selected)):
+                    self._changed.wait()
+                del self._wanted[path]
+                self._running.add(path)
+            try:
+                info = path.stat()
+                key = self._key(path, info)
+                try:
+                    if not all(self._file(key, size).exists() for size in (SMALL, LARGE)):
+                        self.add(path, info, images.read(path), images.read_dpi(path))
+                except Exception as error:  # whatever is wrong with a file from somewhere else
+                    log.warning("no preview of %s: %s", path.name, error)
+                    self._broken.add(key)
+            except OSError:  # deleted or renamed
+                continue
+            finally:
+                with self._changed:
+                    self._running.discard(path)
+            self._on_ready(path.name)

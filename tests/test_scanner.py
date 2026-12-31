@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from photo_scanner import backends, scanner, scanner_process, usb
+from photo_scanner import backends, network, scanner, scanner_process, usb
 from photo_scanner.capabilities import Capabilities
+from photo_scanner.network import NetworkScanner
 from photo_scanner.scanner import Scanner, _with_ids
 from photo_scanner.settings import Quality, ScannerSettings
 from photo_scanner.times import Times
@@ -31,7 +32,7 @@ def test_same_model_twice():
     first = _with_ids([device("genesys:libusb:001:004")], [])
     both = _with_ids([device("genesys:libusb:001:004"), device("genesys:libusb:001:005")], first)
     assert [found.id for found in both] == ["genesys-acme-scan-1", "genesys-acme-scan-1-2"]
-    assert [found.label for found in both] == ["Acme Scan 1", "Acme Scan 1 2"]
+    assert [found.label for found in both] == ["Acme Scan 1", "2. Acme Scan 1"]
 
 
 def test_only_devices_with_a_flatbed():
@@ -183,6 +184,52 @@ def test_uses_the_chosen_scanner(ports):
 def test_skips_a_scanner_that_cannot_be_used(ports):
     ports.names = ["broken:libusb:001:004", "two:libusb:001:005"]
     wait_for(ports, "two:libusb:001:005", 1)
+
+
+@ends_threads
+def test_network_scanner_next_to_a_local_one(ports, monkeypatch):
+    """It is off, comes, goes and comes back, and never gets in the way of the other one."""
+    awake = threading.Event()
+
+    def answers(far: NetworkScanner) -> bool:
+        return awake.wait(0.3)
+
+    monkeypatch.setattr(network, "answers", answers)
+    monkeypatch.setattr(scanner, "NETWORK_SECONDS", 0.05)
+    app = ports.scanner
+    app.app_is_open = True
+    far = NetworkScanner(label="Far", protocol="escl", url="http://far/eSCL")
+    name = "airscan:escl:airscan-far-far:http://far/eSCL"
+    app.set_network([far])
+    wait_for(ports, None, 1)
+    ports.names = ["one:libusb:001:004"]
+    wait_for(ports, "one:libusb:001:004", 2)
+    assert not app.answers(app.found[1])
+
+    begin = time.monotonic()
+    app.wanted = far.id
+    app.follow_choice()
+    wait_for(ports, None, 2)
+    assert app.target.name == name  # the app waits for it
+    assert not app.is_ready
+    awake.set()
+    wait_for(ports, name, 2)
+    assert app.is_ready
+    awake.clear()
+    wait_for(ports, None, 2)
+    app.wanted = "one-acme-one"
+    app.follow_choice()
+    wait_for(ports, "one:libusb:001:004", 2)
+    awake.set()
+    wait_until(lambda: app.answers(app.found[1]))
+    assert app.current.name == "one:libusb:001:004"  # nobody has asked for the other one
+
+    app.wanted = far.id
+    app.follow_choice()
+    wait_for(ports, name, 2)
+    app.set_network([])
+    wait_for(ports, "one:libusb:001:004", 1)
+    assert time.monotonic() - begin < 5
 
 
 def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
@@ -365,3 +412,26 @@ def test_drain_leaves_a_device_in_use_alone(monkeypatch, tmp_path):
     assert port.calls == ["claim"]
     assert backends.free_stuck_scanners({"001:007": "04b8:0142"})  # only a warning
     assert not backends.free_stuck_scanners({"001:007": "1234:5678"})
+
+
+def test_says_that_a_scanner_is_stuck(steps, monkeypatch):
+    """It is still connected, but does not answer. When it was switched off and on, it goes on."""
+    ports = {"001:007": "04b8:0142"}
+    monkeypatch.setattr(usb, "devices", lambda: dict(ports))
+    monkeypatch.setattr(usb, "drain", lambda *args: 0)
+    monkeypatch.setattr(scanner, "USB_SECONDS", 0.05)
+    steps.app.start()
+    wait_until(lambda: steps.app.connected)
+    assert not steps.app.is_stuck
+    (steps.folder / "stuck").write_text("search")
+    steps.app._process.kill()
+    wait_until(lambda: steps.app.is_stuck)
+    time.sleep(1.5)
+    assert steps.app.is_stuck and not steps.app.connected
+    del ports["001:007"]
+    wait_until(lambda: not steps.app.is_stuck)
+    (steps.folder / "stuck").unlink()
+    ports["001:007"] = "04b8:0142"
+    wait_until(lambda: steps.app.connected)
+    assert not steps.app.is_stuck
+    steps.app.close()

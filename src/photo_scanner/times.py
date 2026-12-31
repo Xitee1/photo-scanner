@@ -22,15 +22,10 @@ class Times:
         known = self._known.get("{}x{}".format(*dpi))
         return tuple(known) if known else self._start.get(dpi[0])
 
-    def reading(self, dpi: tuple[int, int], height: float) -> float | None:
-        """Seconds to read ``height`` mm once the first line is there, None if not known."""
-        times = self._get(dpi)
-        return times and times[1] * height * dpi[1] / MM_PER_INCH
-
     def scan(self, dpi: tuple[int, int], height: float) -> float | None:
-        """Seconds for a whole scan, None if not known."""
+        """Seconds for a whole scan of ``height`` mm, None if not known."""
         times = self._get(dpi)
-        return times and times[0] + self.reading(dpi, height)
+        return times and times[0] + times[1] * height * dpi[1] / MM_PER_INCH
 
     def learn(self, dpi: tuple[int, int], marks: list[tuple[float, int]]) -> None:
         """Use a finished scan: seconds since the start and the number of lines until then."""

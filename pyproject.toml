@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi",
+    "ifaddr>=0.2.0",
     "imagecodecs",
     "lxml>=6.2.1",
     "numpy",
@@ -21,6 +22,7 @@ dependencies = [
     "tifffile",
     "uvicorn[standard]",
     "watchfiles",
+    "zeroconf>=0.154.1",
 ]
 
 [project.scripts]

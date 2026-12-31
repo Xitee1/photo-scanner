@@ -72,9 +72,12 @@ services:
     image: ghcr.io/xitee1/photo-scanner:latest
     container_name: photo-scanner
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8330:8330" # only this computer, there is no login
+    # Only for the search for network scanners, which cannot leave Docker's own network. Without
+    # it, replace this line and HOST with ports: ["127.0.0.1:8330:8330"] and add network scanners
+    # by their address.
+    network_mode: host
     environment:
+      HOST: 127.0.0.1 # only this computer, there is no login
       PUID: 1000 # owner of the files
       PGID: 1000
       TZ: Europe/Berlin

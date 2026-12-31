@@ -51,7 +51,8 @@ def _serve(name: str, send: Callable[..., None]) -> None:
             elif command["command"] == "watch_buttons":
                 interval = command["interval"]
             else:
-                stop.clear()
+                if command["command"] == "scan":
+                    stop.clear()
                 commands.put(command)
         stop.set()
         commands.put(None)
@@ -64,10 +65,13 @@ def _serve(name: str, send: Callable[..., None]) -> None:
         flatbed.pressed()  # forget a button pressed before the start
     send("ready", capabilities=asdict(flatbed.capabilities))
     before: set[str] = set()
+    # From the first scan until the app says that the carriage is home, nothing is asked. A scanner
+    # may hang if it gets a question while it is not ready for one.
+    is_listening = True
 
     while True:
         try:
-            command = commands.get(timeout=interval if buttons else None)
+            command = commands.get(timeout=interval if buttons and is_listening else None)
         except queue.Empty:
             pressed = flatbed.pressed()
             for button in pressed - before:  # only once while it is held down
@@ -77,6 +81,10 @@ def _serve(name: str, send: Callable[..., None]) -> None:
         if command is None:
             flatbed.device.close()
             return
+        if command["command"] == "listen":
+            is_listening, before = True, set()
+            continue
+        is_listening = False
         try:
             _scan(flatbed, command, send, stop.is_set)
         except Stopped:
@@ -92,6 +100,8 @@ def _scan(
     should_stop: Callable[[], bool],
 ) -> None:
     flatbed.prepare(command["area"], command["dpi"], command["color"], command["depth"])
+    info = flatbed.device.parameters()
+    send("prepared", width=info.pixels_per_line, lines=info.lines)
     last = 0.0
 
     def started(width: int, height: int | None, channels: int, depth: int) -> None:

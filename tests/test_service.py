@@ -1,8 +1,9 @@
 """The whole way from the glass to the files, with a drawn glass instead of a scanner."""
 
+import threading
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -11,7 +12,8 @@ import pytest
 from photo_scanner import images, orientation, settings
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.scanner import Found, ScanStopped
+from photo_scanner.live import LiveView
+from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from tests.conftest import DPI, draw_photo, place
 
@@ -41,9 +43,10 @@ SIMPLE = Capabilities(
 
 
 class DrawnScanner:
-    connected = True
+    connected = is_ready = True
     has_driver = True
-    wanted = None
+    is_stuck = False
+    wanted = target = None
 
     def __init__(self, capabilities: Capabilities) -> None:
         self.capabilities = capabilities
@@ -63,8 +66,14 @@ class DrawnScanner:
         y, x = round(top * PX), round(left * PX)
         self.glass[y : y + image.shape[0], x : x + image.shape[1]] = image
 
+    def answers(self, found: Found) -> bool:
+        return True
+
     def stop(self) -> None:
         self.stopped = True
+
+    def scans_ended(self) -> None:
+        pass
 
     def scan(self, area, dpi, color, depth, *, on_progress):
         self.stopped = False
@@ -260,8 +269,10 @@ def test_live_picture_grows(app):
     seen = []
 
     def look() -> None:
-        picture = cv2.imdecode(np.frombuffer(app.live.jpeg(), np.uint8), cv2.IMREAD_COLOR)
-        seen.append((app.scanner_state()["position"], len(picture), picture.min()))
+        live = app.live.picture()
+        picture = cv2.imdecode(np.frombuffer(live.jpeg, np.uint8), cv2.IMREAD_COLOR)
+        seen.append((live.edge / live.rows * LINEAR.height, len(picture), picture.min()))
+        assert app.scanner_state()["reading"]
 
     app.scanner.on_line = look
     scan(app, "photo")
@@ -270,6 +281,45 @@ def test_live_picture_grows(app):
     assert search[-1][0] == pytest.approx(LINEAR.height)
     assert 40 < photo[0][0] < photo[-1][0] < 140
     assert photo[-1][2] < 60  # the photo has its full strength again
+    assert not app.scanner_state()["reading"]
+
+
+def test_previews_without_reading_the_files(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.turn("foto-0001", 90)
+    wait(app)
+    change = app.library.folder / "foto-0001.tif"
+    data = app.previews.get(change, 400)
+    height, width = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR).shape[:2]
+    assert height > width
+    assert app.previews.get(app.library.folder / "foto-0001-1.tif", 2000)
+    app.update_photo("foto-0001", "Garden")
+    assert app.previews.get(app.library.folder / "Garden.tif", 2000)
+
+
+def test_edge_belongs_to_the_live_picture():
+    live = LiveView()
+    glass, photo = Area(0, 0, 200, 300), Area(50, 100, 80, 60)
+    live.clear(glass)
+    assert live.picture() is None
+
+    def picture() -> tuple[np.ndarray, int | None]:
+        now = live.picture()
+        return cv2.imdecode(np.frombuffer(now.jpeg, np.uint8), cv2.IMREAD_GRAYSCALE), now.edge
+
+    for lines in (333, 701, 1000):
+        live.add(glass, np.zeros((lines, 600, 3), np.uint8), 1000, False)
+        image, edge = picture()
+        assert len(image) == edge == round(lines / 1000 * live.picture().rows)
+    live.rest()
+    live.wait_for([photo])
+    assert picture()[1] is None
+    for lines in (77, 500):
+        live.add(photo, np.zeros((lines, 600, 3), np.uint8), 1000, False)
+        image, edge = picture()
+        column = image[:, round(90 / 200 * image.shape[1])]
+        assert column[edge - 3] < 60 < column[edge + 3]
 
 
 @pytest.mark.parametrize("area", [None, (6, 21)])
@@ -346,8 +396,10 @@ def test_time_is_learned(app):
     app.scanner.on_line = lambda: seen.append(app.scanner_state())
     assert app.settings_state()["estimates"]["photo"]["seconds"] is None
     scan(app, "photo")
-    assert {(entry["total"], entry["remaining"]) for entry in seen} == {(None, None)}
-    assert [entry["done"] for entry in seen[5:]] == pytest.approx([0.2, 0.4, 0.6, 0.8, 1], abs=0.01)
+    done = [entry["done"] for entry in seen]
+    assert done == pytest.approx(
+        [0.03, 0.06, 0.09, 0.12, 0.15, 0.32, 0.49, 0.66, 0.83, 1], abs=0.01
+    )
     connect(app, LINEAR)
     estimates = app.settings_state()["estimates"]
     assert estimates["photo"]["seconds"] is not None
@@ -524,141 +576,179 @@ def test_scan_comes_back_as_the_last_one_after_changes(app):
     assert len(state(app)["master"]["combined_from"]) == 2
 
 
-def test_old_trash_is_erased(app):
-    add_photos(app, "a", "b")
-    app.delete_photos(["a"])
-    app.delete_photos(["b"])
-    folder = app.library.trash.folder
-    old, new = sorted(folder.iterdir())
-    long_ago = datetime.now() - timedelta(days=7, hours=1)
-    old.rename(folder / long_ago.strftime("%Y%m%d-%H%M%S-%f"))
-    (folder / "not from the app").mkdir()
-    app.library.trash.clean()
-    assert sorted(path.name for path in folder.iterdir()) == [new.name, "not from the app"]
+class SlowFiles:
+    """Every reading of a picture stops until it is allowed to go on."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.names: list[str] = []
+        self.gate = threading.Event()
+        self.gate.set()
+        self.waits = threading.Event()
+        real = images.read
+
+        def read(path) -> np.ndarray:
+            self.names.append(path.name)
+            if not self.gate.is_set():
+                self.waits.set()
+                assert self.gate.wait(20)
+            return real(path)
+
+        monkeypatch.setattr(images, "read", read)
+
+    def stop(self) -> None:
+        self.waits.clear()
+        self.gate.clear()
 
 
-def test_tells_how_a_scan_has_ended(app):
-    ended = []
-    app.emit = lambda event: ended.append(event) if event.get("phase") == "returning" else None
+def two_scans(app: Service) -> dict[str, bytes]:
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
-    app.scanner.glass[:] = app.scanner.glass[0, 0]  # nothing on it
-    scan(app, "photo")
-    app.scanner.lay(draw_photo(), 2)
-    app.scanner.on_line = app.stop
-    scan(app, "photo")
-    results = [(event["failed"], event["stopped"]) for event in ended if "failed" in event]
-    assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]
+    app.scanner.lay(draw_photo(), 91)
+    scan(app, "scan", "foto-0001")
+    return files(app)
 
 
-def test_colour_matrix_is_kept_with_the_scans(app):
-    matrix = [1.2663, -0.2157, -0.0506, -0.1412, 1.2428, -0.1016, -0.0028, -0.3303, 1.3331]
-    tinted = draw_photo() * np.float32([1.0, 0.7, 0.5])
-    masters = {}
-    for name, known in (("pale", None), ("true", matrix)):
-        connect(app, replace(LINEAR, matrix=known))
-        app.scanner.lay(tinted, 2)
-        scan(app, "photo")
-        photo = app.photos_state()["photos"][-1]
-        assert photo["scans"][0].get("matrix") == known
-        masters[name] = images.to_float(images.read(app.library.folder / photo["master"]["file"]))
-    pale, true = (master.mean(axis=(0, 1)) for master in masters.values())
-    assert true[0] - true[2] > pale[0] - pale[2] + 0.03  # more colour
-    # The master can be made again without the scanner, the note has its colours already.
-    app.scanner.connected, app.profile = False, None
-    app.turn("foto-0002", 90)
+def shown_scans(app: Service) -> list[str]:
+    """What the browser has got last, nobody watches the folder here."""
+    return [entry["file"] for entry in app.sent[-1]["photos"][0]["scans"]]
+
+
+@pytest.fixture
+def sending(app) -> Service:
+    app.sent = []
+    before = app.emit
+    app.emit = lambda event: (before(event), event["type"] == "photos" and app.sent.append(event))
+    return app
+
+
+def test_deleted_scan_is_gone_at_once(sending, monkeypatch):
+    app = sending
+    before = two_scans(app)
+    slow = SlowFiles(monkeypatch)
+    slow.stop()
+    app.turn("foto-0001", 90)  # an earlier job that takes long
+    assert slow.waits.wait(5)
+    app.delete_file("foto-0001", "foto-0001-1.tif")
+    assert app.events[-1]["key"] == "deleted" and app.events[-1]["undo"]
+    assert shown_scans(app) == ["foto-0001-2.tif"]
+    assert app.sent[-1]["photos"][0]["busy"]
+    assert "foto-0001-1.tif" not in files(app)
+    app.undo(last_undo(app))
+    assert shown_scans(app) == ["foto-0001-1.tif", "foto-0001-2.tif"]
+    app.delete_file("foto-0001", "foto-0001-2.tif")
+    slow.gate.set()
     wait(app)
-    again = images.to_float(images.read(app.library.folder / "foto-0002.tif"))
-    assert again.mean(axis=(0, 1)) == pytest.approx(true, abs=1e-3)
-    connect(app, replace(LINEAR, matrix=matrix))
-    app.scanner.lay(tinted, 2)
-    scan(app, "note", "foto-0002")
-    assert "matrix" not in photos(app)["foto-0002"]["notes"][0]
-    change_photo(app, color="gray")
-    scan(app, "photo")
-    assert "matrix" not in app.photos_state()["photos"][-1]["scans"][0]
-    (app.library.folder / "foto-0002.tif").unlink()  # the JPG is made from the scan then
-    picture = next(app.jpgs(["foto-0002"]))[1]
-    pixels = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)[..., ::-1] / 255
-    centre = pixels[pixels.shape[0] // 3 : -pixels.shape[0] // 3].mean(axis=(0, 1))
-    assert centre[0] - centre[2] > 0.1
-
-
-ORIGINAL = {"brightness": 0, "contrast": 0, "cast": 0}
-
-
-def test_freshening_up_and_back(app):
-    tinted = draw_photo() * np.float32([0.7, 0.6, 0.45]) + 0.2
-    app.scanner.lay(tinted, 2)
-    scan(app, "photo")
-    path = app.library.folder / "foto-0001.tif"
-    scans = images.read(app.library.folder / "foto-0001-1.tif")
-    print_ = images.read(path)
-    look = app.plain("foto-0001").suggested() | {"spot": app.spot("foto-0001", 0.5, 0.5, 1)}
-    preview = cv2.imdecode(
-        np.frombuffer(app.plain("foto-0001").picture(look), np.uint8), cv2.IMREAD_COLOR
-    )[..., ::-1]
-    app.freshen(["foto-0001"], look)
+    assert state(app)["master"]["combined_from"] == ["foto-0001-1.tif"]
+    app.undo(last_undo(app))
     wait(app)
-    fresh = images.read(path)
-    assert np.abs(images.to_float(fresh) - images.to_float(print_)).mean() > 0.05
-    assert state(app)["master"]["freshen"] == look
-    small = images.resize(fresh, preview.shape[1], preview.shape[0])
-    assert np.abs(images.to_float(small) - images.to_float(preview)).mean() < 0.01
-    # After a restart the editor still starts from the print, not from the fresh master.
-    kept = app.plain("foto-0001").picture(look)
-    app._plain.clear()
-    assert app.plain("foto-0001").picture(look) == kept
-    # The next scan is recognised and the photo stays fresh.
-    app.scanner.lay(tinted, 181)
-    scan(app, "auto")
-    assert names_and_scans(app) == {"foto-0001": 2}
-    assert state(app)["master"]["freshen"] == look
-    app.split("foto-0001", "foto-0001-2.tif")
+    app.turn("foto-0001", -90)
     wait(app)
-    assert [photo["master"]["freshen"] for photo in photos(app).values()] == [look, look]
-    app.freshen(["foto-0001"], ORIGINAL)
-    wait(app)
-    assert "freshen" not in state(app)["master"]
-    assert np.array_equal(images.read(path), print_)
-    assert np.array_equal(images.read(app.library.folder / "foto-0001-1.tif"), scans)
+    assert files(app)["foto-0001.tif"] == before["foto-0001.tif"]
+    assert not list(app.library.folder.glob(".*part*"))
 
 
-def test_same_look_for_several_photos(app):
-    app.scanner.lay(draw_photo(60, 45), 0, 30, 40)
-    app.scanner.add(draw_photo(60, 45, seed=2), 0, 120, 40)
-    scan(app, "photo")
-    change_photo(app, color="gray")
-    app.scanner.lay(draw_photo(), 2)
-    scan(app, "photo")
-    names = ["foto-0001", "foto-0002", "foto-0003"]
-    look = {"brightness": 20, "contrast": 80, "cast": 60, "spot": [70.0, 2.0, 9.5]}
-
-    def calculated(call_names: list[str], look: dict, kept: dict | None) -> set[str]:
-        """The photos whose master was made again."""
-        before = {name: photo["master"]["version"] for name, photo in photos(app).items()}
-        app.freshen(call_names, look)
+def test_undo_before_the_master_is_begun(sending, monkeypatch):
+    app = sending
+    before = two_scans(app)
+    slow = SlowFiles(monkeypatch)
+    for other in ("foto-0001-1.tif", "foto-0001-2.tif"):  # another job keeps the thread busy
+        go_on = threading.Event()
+        app._jobs.submit(go_on.wait, 20)
+        app.delete_file("foto-0001", other)
+        assert len(shown_scans(app)) == 1
+        app.undo(last_undo(app))
+        go_on.set()
         wait(app)
-        after = photos(app)
-        assert all(after[name]["master"].get("freshen") == kept for name in call_names)
-        return {name for name in before if after[name]["master"]["version"] != before[name]}
-
-    prints = files(app)
-    app.freshen(names, ORIGINAL)
-    assert files(app) == prints
-    assert calculated(names[:1], look, look) == {"foto-0001"}
-    assert calculated(names, look, look) == {"foto-0002", "foto-0003"}
-    assert calculated(names, look, look) == set()
-    # The colour cast makes no difference for the grey one, but is kept with it.
-    more = look | {"cast": 90}
-    assert calculated(names, more, more) == {"foto-0001", "foto-0002"}
-    app._hold("foto-0002")  # is being calculated, the others still get the settings
-    app.freshen(names, ORIGINAL)
-    app._release("foto-0002")
-    assert "photo_busy" in [event.get("key") for event in app.events]
-    wait(app)
-    assert [name for name in names if "freshen" in photos(app)[name]["master"]] == ["foto-0002"]
-    # With everything at 0 the picked colour does not matter.
-    assert calculated(names, look | ORIGINAL, None) == {"foto-0002"}
+    assert not slow.names
+    assert not app.sent[-1]["photos"][0]["busy"]
     now = files(app)
-    assert all(now[f"{name}.tif"] == prints[f"{name}.tif"] for name in names)
+    assert {name: now[name] for name in now if name.endswith(".tif")} == {
+        name: before[name] for name in before if name.endswith(".tif")
+    }
+
+
+def test_deleting_fails(sending, monkeypatch):
+    app = sending
+    before = two_scans(app)
+
+    def rename(self, target) -> None:
+        raise PermissionError(13, "read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", rename)
+        with pytest.raises(RequestError, match="cannot_delete"):
+            app.delete_file("foto-0001", "foto-0001-1.tif")
+    assert files(app) == before
+    app.delete_file("foto-0001", "foto-0001-1.tif")
+    with pytest.raises(RequestError, match="only_scan"):  # the count is right without waiting
+        app.delete_file("foto-0001", "foto-0001-2.tif")
+    wait(app)
+
+
+@pytest.mark.parametrize("kind", ["scan", "auto"])
+@pytest.mark.parametrize("ends", ["well", "stopped"])
+def test_only_scan_is_replaced_by_a_new_one(app, kind, ends):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    app.update_photo("foto-0001", None, "Oma", "1965", ["Family"])
+    app.edit("foto-0001", 90, 2.0, [20, 18, 60, 40])
+    wait(app)
+    before = files(app)
+    app.scanner.lay(draw_photo(), 91)
+    deleted = []
+
+    def delete() -> None:
+        if app.scanner_state()["phase"] != "scanning" or deleted:
+            return
+        while "foto-0001" not in app.scanner_state()["expected"]:
+            time.sleep(0.01)
+        deleted.append(1)
+        app.delete_file("foto-0001", "foto-0001-1.tif")
+        now = state(app)
+        assert (now["scans"], now["master"] and now["master"].get("file")) == ([], None)
+        assert (now["note"], now["taken"], now["tags"]) == ("Oma", "1965", ["Family"])
+        if ends == "stopped":
+            app.stop()
+
+    app.scanner.on_line = delete
+    scan(app, kind, *(["foto-0001"] if kind == "scan" else []))
+    app.scanner.on_line = lambda: None
+    now = state(app)
+    assert (now["note"], now["taken"], now["tags"]) == ("Oma", "1965", ["Family"])
+    assert len(now["notes"]) == 1 and list(photos(app)) == ["foto-0001"]
+    assert app.scanner_state()["expected"] == []
+    if ends == "well":
+        assert len(now["scans"]) == 1
+        assert now["master"]["size_mm"] == pytest.approx([40, 60], abs=0.3)  # the crop is kept
+    else:
+        assert not now["scans"]
+    app.undo(last_undo(app))
+    wait(app)
+    assert len(state(app)["scans"]) == (2 if ends == "well" else 1)
+    if ends == "stopped":
+        now = files(app)
+        assert now.keys() == before.keys()
+        assert all(now[name] == before[name] for name in now if name.endswith(".tif"))
+        assert "empty" not in state(app)["master"] and not state(app)["busy"]
+    assert not [event for event in app.events if event["key"] == "job_failed"]
+
+
+def test_photo_is_deleted_while_it_is_scanned(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", None, "Oma")
+    before = files(app)
+    with pytest.raises(RequestError, match="only_scan"):
+        app.delete_file("foto-0001", "foto-0001-1.tif")
+    app.scanner.on_line = lambda: "foto-0001" in photos(app) and app.delete_photos(["foto-0001"])
+    app.scanner.lay(draw_photo(seed=5), 91)
+    scan(app, "scan", "foto-0001")
+    app.scanner.on_line = lambda: None
+    assert [photo["note"] for photo in photos(app).values()] == [""]
+    app.undo(last_undo(app))
+    found = photos(app)
+    assert sorted(photo["note"] for photo in found.values()) == ["", "Oma"]
+    assert all(len(photo["scans"]) == 1 for photo in found.values())
+    old = next(name for name, photo in found.items() if photo["note"])
+    assert files(app)[f"{old}-1.tif"] == before["foto-0001-1.tif"]

@@ -6,7 +6,6 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
@@ -28,6 +27,7 @@ from watchfiles import awatch
 
 from photo_scanner import images
 from photo_scanner.export import zip_file
+from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
 from photo_scanner.settings import ScannerSettings, Settings, Streaks
@@ -53,6 +53,10 @@ class PhotoBody(BaseModel):
     note: str | None = None
     taken: str | None = None
     tags: list[str] | None = None
+
+
+class AddressBody(BaseModel):
+    address: str = Field(min_length=1, max_length=500)
 
 
 class NamesBody(BaseModel):
@@ -130,7 +134,7 @@ async def _watch_folder() -> None:
         check = asyncio.create_task(folder_changed())
         async for changes in awatch(folder, stop_event=stop, recursive=False):
             if any(not Path(path).name.startswith(".") for _, path in changes):
-                events.emit(await asyncio.to_thread(service.photos_state))
+                await asyncio.to_thread(service.emit_photos)
         check.cancel()
 
 
@@ -160,12 +164,26 @@ async def _events(socket: WebSocket) -> None:
     events.queues.add(queue)
     service.scanner.set_app_is_open(True)
 
-    async def send() -> None:
-        await socket.send_json({**service.settings_state(), "label": FOLDER_LABEL})
-        await socket.send_json(service.scanner_state())
-        await socket.send_json(await asyncio.to_thread(service.photos_state))
+    async def messages() -> AsyncIterator[dict]:
+        yield {**service.settings_state(), "label": FOLDER_LABEL}
+        yield service.scanner_state()
+        yield await asyncio.to_thread(service.photos_state)
         while True:
-            await socket.send_json(await queue.get())
+            yield await queue.get()
+
+    try:
+        await _send_all(socket, messages())
+    finally:
+        events.queues.discard(queue)
+        service.scanner.set_app_is_open(bool(events.queues))
+
+
+async def _send_all(socket: WebSocket, messages: AsyncIterator[dict | list]) -> None:
+    """Send everything that comes until the browser closes the connection."""
+
+    async def send() -> None:
+        async for message in messages:
+            await socket.send_json(message)
 
     sender = asyncio.create_task(send())
     try:
@@ -174,11 +192,41 @@ async def _events(socket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        events.queues.discard(queue)
-        service.scanner.set_app_is_open(bool(events.queues))
         sender.cancel()
         with contextlib.suppress(asyncio.CancelledError, RuntimeError, WebSocketDisconnect):
             await sender
+
+
+@app.websocket("/api/network")
+async def _search_network(socket: WebSocket) -> None:
+    """The scanners in the network, which is searched as long as this connection is open."""
+    await socket.accept()
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[list] = asyncio.Queue()
+
+    def found(scanners: list[dict]) -> None:
+        with contextlib.suppress(RuntimeError):  # the app has ended
+            loop.call_soon_threadsafe(queue.put_nowait, scanners)
+
+    async def messages() -> AsyncIterator[list]:
+        while True:
+            yield await queue.get()
+
+    search = await asyncio.to_thread(service.search_network, found)
+    try:
+        await _send_all(socket, messages())
+    finally:
+        await asyncio.to_thread(search.close)
+
+
+@app.post("/api/network", status_code=204)
+def _post_network(body: AddressBody) -> None:
+    service.add_scanner(body.address)
+
+
+@app.delete("/api/network/{scanner}", status_code=204)
+def _delete_network(scanner: str) -> None:
+    service.remove_scanner(scanner)
 
 
 @app.put("/api/settings")
@@ -205,7 +253,17 @@ def _delete_scan() -> None:
 
 @app.get("/api/scanner/live.jpg")
 def _get_live() -> Response:
-    return Response(service.live.jpeg(), media_type="image/jpeg")
+    """The picture, and in the headers what belongs to exactly this one."""
+    picture = service.live.picture()
+    if not picture:
+        raise HTTPException(404)
+    headers = {
+        "Live-Version": str(picture.version),
+        "Live-Rows": str(picture.rows),
+        "Live-Edge": "" if picture.edge is None else str(picture.edge),
+        "Cache-Control": "no-store",
+    }
+    return Response(picture.jpeg, media_type="image/jpeg", headers=headers)
 
 
 @app.get("/api/setup/sheet.png")
@@ -321,16 +379,14 @@ def _path(file: str) -> Path:
     return path
 
 
-@lru_cache(maxsize=600)
-def _preview(path: Path, version: int, size: int) -> bytes:
-    return images.preview(images.read(path), images.read_dpi(path), size)
-
-
 @app.get("/api/files/{file}/preview.jpg")
-def _get_preview(file: str, size: int = 400) -> Response:
-    path = _path(file)
-    size = min((400, 2000), key=lambda known: abs(known - size))
-    data = _preview(path, path.stat().st_mtime_ns, size)
+def _get_preview(file: str, size: int = SMALL) -> Response:
+    """Answers at once. If there is no preview yet, an event tells when to ask again."""
+    if size not in (SMALL, LARGE):
+        raise HTTPException(404)
+    data = service.previews.get(_path(file), size)
+    if data is None:
+        raise HTTPException(503, headers={"Cache-Control": "no-store"})
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
@@ -352,7 +408,15 @@ app.mount("/", StaticFiles(directory=WEB, html=True))
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    level = os.environ.get("LOG_LEVEL", "info")
+    logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
     # Downloads and windows that are still open get one second when the app ends.
-    uvicorn.run(app, host="0.0.0.0", port=8330, log_level="warning", timeout_graceful_shutdown=1)
+    uvicorn.run(
+        app,
+        host=os.environ.get("HOST", "0.0.0.0"),
+        port=8330,
+        log_config=None,  # the same format as all other messages
+        log_level=level.lower(),
+        timeout_graceful_shutdown=1,
+    )

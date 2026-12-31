@@ -11,14 +11,16 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from photo_scanner import backends, usb
+from photo_scanner import backends, network, usb
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
+from photo_scanner.network import NetworkScanner, slug
 from photo_scanner.sane import backend_of
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,9 @@ BREAK_SECONDS = 30
 # For a search or for opening a scanner. Loading the firmware after switching on takes about 20.
 ANSWER_SECONDS = 40
 CLOSING_SECONDS = 5
+NETWORK_SECONDS = 10  # between two looks at the added network scanners while a window is open
+# Looks in a row that a network scanner may miss during a scan before the scan is given up
+MISSED_LOOKS = 3
 # When the app ends. Docker kills everything after 10 seconds.
 ENDING_SECONDS = 6
 # Types that SANE names, but that have no flatbed
@@ -79,11 +84,12 @@ class Area:
 
 @dataclass(frozen=True)
 class Found:
-    """A scanner that is connected."""
+    """A scanner that is connected, or one that was added from the network."""
 
     id: str  # stays the same when the scanner is plugged in again, unlike the name
     label: str
     name: str  # for SANE
+    network: NetworkScanner | None = None
 
 
 def _with_ids(devices: list[dict[str, str]], known: list[Found]) -> list[Found]:
@@ -96,12 +102,12 @@ def _with_ids(devices: list[dict[str, str]], known: list[Found]) -> list[Found]:
         if model == backends.special(name).silent_model:
             continue
         label = f"{device['vendor']} {model}".strip()
-        first_id = re.sub(r"[^a-z0-9]+", "-", f"{backend_of(name)} {label}".lower()).strip("-")
+        first_id = slug(f"{backend_of(name)} {label}")
         found_id, number = first_id, 1
         while found_id in [other.id for other in found]:
             number += 1
             found_id = f"{first_id}-{number}"
-        found.append(Found(found_id, label if number == 1 else f"{label} {number}", name))
+        found.append(Found(found_id, label if number == 1 else f"{number}. {label}", name))
     return found
 
 
@@ -114,7 +120,6 @@ class Scanner:
     ) -> None:
         self.connected = False
         self.has_driver = True
-        self.found: list[Found] = []
         self.current: Found | None = None  # the one in use, or the last one
         self.capabilities: Capabilities | None = None  # of the current one
         self.wanted: str | None = None  # id of the scanner to use if there are several
@@ -122,6 +127,18 @@ class Scanner:
         self._on_button = on_button
         self._on_scanner = on_scanner
         self._on_change = on_change
+        self._local: list[Found] = []  # that SANE finds, all but the network scanners
+        self._network: list[Found] = []
+        self._awake: set[str] = set()  # ids of the network scanners that answer
+        self._missed = 0  # looks at a network scanner during a scan
+        self._must_search = True
+        self._opening: Found | None = None
+        self._gave_way = False  # opening was cut off for something more important
+        self._is_switching = False
+        self._is_home = threading.Event()  # no scan is running and the carriage does not move
+        self._is_home.set()
+        self._was_silent = False  # a scanner was listed that does not answer
+        self.is_stuck = False  # a scanner is connected, but does not answer any more
         self._events: queue.Queue[dict] = queue.Queue()
         self._process: subprocess.Popen[str] | None = None  # of the scanner in use
         self._processes: list[subprocess.Popen[str]] = []  # all that may talk to a scanner
@@ -132,11 +149,13 @@ class Scanner:
         self._lock = threading.Lock()
         self._sending = threading.Lock()
         self._wake = threading.Event()
+        self._look = threading.Event()  # at the network scanners
         self._usb_changed = time.monotonic()
 
     def start(self) -> None:
         threading.Thread(target=self._run, daemon=True, name="scanner").start()
         threading.Thread(target=self._watch_usb, daemon=True, name="usb").start()
+        threading.Thread(target=self._watch_network, daemon=True, name="network").start()
 
     def close(self) -> None:
         """End everything that talks to a scanner, without cutting off a query.
@@ -148,6 +167,7 @@ class Scanner:
         with self._starting:
             self._is_closing = True
         self._wake.set()
+        self._look.set()
         for process in self._processes:
             if process.stdin:
                 with self._sending, contextlib.suppress(OSError):
@@ -176,26 +196,96 @@ class Scanner:
             self._processes = [*running, process]
             return process
 
+    # --- Which scanner to use ----------------------------------------------------------
+
+    @property
+    def found(self) -> list[Found]:
+        return [*self._local, *self._network]
+
+    def answers(self, found: Found) -> bool:
+        return not found.network or found.id in self._awake
+
+    @property
+    def _chosen(self) -> Found | None:
+        return next((found for found in self.found if found.id == self.wanted), None)
+
+    @property
+    def target(self) -> Found | None:
+        """The scanner that is in use, or will be as soon as it answers."""
+        if self._chosen or self.connected:
+            return self._chosen or self.current
+        return self._next() or next(iter(self.found), None)
+
+    @property
+    def is_ready(self) -> bool:
+        chosen = self._chosen
+        return self.connected and (not chosen or chosen.id == self.current.id)
+
+    def _next(self) -> Found | None:
+        """A chosen scanner is waited for. Without a choice, the first that answers is used."""
+        candidates = [self._chosen] if self._chosen else self.found
+        return next((found for found in candidates if self.answers(found)), None)
+
+    def follow_choice(self) -> None:
+        """Change to the wanted scanner. Not during a scan."""
+        if self.is_ready:
+            return
+        if self.connected:
+            self._is_switching = True
+            self.restart()
+        else:
+            self._give_way()
+            self._look.set()
+            self._wake.set()
+
+    def set_network(self, scanners: list[NetworkScanner]) -> None:
+        """Know these network scanners from now on. Not during a scan with one that is gone."""
+        self._network = [Found(new.id, new.label, new.sane_name, new) for new in scanners]
+        self._awake &= {found.id for found in self._network}
+        if self.connected and self.current.network and self.current not in self._network:
+            self.restart()
+        self._look.set()
+        self._wake.set()
+
     # --- Finding the scanner -----------------------------------------------------------
 
     def _run(self) -> None:
         while not self._is_closing:
             self._wake.clear()
-            self._is_silent = False
-            self._get_drivers()
-            self.found = self._search([])
-            if self._free_silent():
-                continue
-            for found in sorted(self.found, key=lambda found: found.id != self.wanted):
-                if self._use(found):
-                    break
-                self.found.remove(found)
+            if self._must_search:
+                self._must_search = self._is_silent = False
+                self._get_drivers()
+                self._local = self._search([])
                 if self._free_silent():
-                    self._wake.set()  # search again
-                    break
-            else:
-                self._on_change()  # nothing is left in the list
-            self._wake.wait(self._pause())
+                    self._must_search = True
+                    continue
+            self.is_stuck = self._has_stuck()
+            if found := self._next():
+                self._try(found)
+                continue
+            self._on_change()
+            # Nothing has to be searched while the app only waits for a network scanner.
+            pause = None if self._local else self._pause()
+            if not self._wake.wait(pause):
+                self._must_search = True
+
+    def _try(self, found: Found) -> None:
+        """Use a scanner, and prepare what comes after it."""
+        self._gave_way = self._is_switching = False
+        used = self._use(found)
+        if found.network:
+            if not self._gave_way and (not used or self._process.returncode):
+                self._awake.discard(found.id)  # until the next look
+        elif not used:
+            self._local.remove(found)
+            self._must_search = self._free_silent()
+        elif not self._is_switching:
+            self._must_search = True
+            pause = self._pause()
+            self._local = [other for other in self._local if other != found]
+            self.is_stuck = self._has_stuck()
+            self._on_change()
+            self._wake.wait(pause)
 
     def _free_silent(self) -> bool:
         """Try once to get a scanner back that has not answered. True if it is worth a search."""
@@ -204,9 +294,21 @@ class Scanner:
         self._was_freed = True
         return backends.free_stuck_scanners(usb.devices())
 
+    def _has_stuck(self) -> bool:
+        """Whether a scanner has to be switched off and on to get it back."""
+        connected = usb.devices()
+        found = {usb.address(scanner.name) for scanner in self._local}
+        last = self.current and usb.address(self.current.name)
+        if last in connected and last not in found:
+            return True
+        if not backends.may_hang(connected.values()):
+            return False
+        is_ready = time.monotonic() - self._usb_changed > SETTLING_SECONDS
+        return self._is_silent or (self._was_silent and is_ready)
+
     def _pause(self) -> float:
         settled = time.monotonic() - self._usb_changed > SETTLING_SECONDS
-        lost = bool(self.found)  # a scanner was in use until now
+        lost = bool(self._local)  # a scanner was in use until now
         return RETRY_SECONDS if self.has_driver and (lost or not settled) else BREAK_SECONDS
 
     def _get_drivers(self) -> None:
@@ -238,6 +340,9 @@ class Scanner:
         except (ValueError, KeyError) as error:
             log.warning("the search for scanners failed: %r", error)
             return known
+        self._was_silent = any(
+            device["model"] == backends.special(device["name"]).silent_model for device in devices
+        )
         return _with_ids(devices, known)
 
     def _watch_usb(self) -> None:
@@ -252,24 +357,72 @@ class Scanner:
             self._usb_changed = time.monotonic()
             self._was_freed = False
             if not self.connected:
+                self._must_search = True
+                self._give_way()
                 self._wake.set()
-            elif removed and usb.address(self.current.name) in (None, *removed):
+            elif (
+                removed
+                and not self.current.network
+                and usb.address(self.current.name) in (None, *removed)
+            ):
                 self.restart()
             else:
                 self._update_list(added, now)
 
     def _update_list(self, added: set[str], connected: dict[str, str]) -> None:
         """Follow which other scanners there are while one is in use."""
-        addresses = {found: usb.address(found.name) for found in self.found}
-        known = [found for found in self.found if addresses[found] in (None, *connected)]
+        addresses = {found.id: usb.address(found.name) for found in self._local}
+        known = [found for found in self._local if addresses[found.id] in (None, *connected)]
         if added:
             time.sleep(RETRY_SECONDS)  # until the new device is ready
             self._get_drivers()
-            with self._lock:  # not during a scan
+            self._is_home.wait()  # some drivers ask all scanners in a search
+            with self._lock:
                 known = self._search(known)
-        if self.connected and known != self.found:
-            self.found = known
+        if self.connected and known != self._local:
+            self._local = known
             self._on_change()
+
+    # --- Network scanners --------------------------------------------------------------
+
+    def _watch_network(self) -> None:
+        """See which of the added scanners answer. Nothing else in the network is asked."""
+        with ThreadPoolExecutor(8, thread_name_prefix="network") as pool:
+            while not self._is_closing:
+                self._look.clear()
+                list(pool.map(self._look_at, self._network))
+                is_needed = self.app_is_open or self._lock.locked()
+                self._look.wait(NETWORK_SECONDS if is_needed else None)
+
+    def _look_at(self, found: Found) -> None:
+        if self.connected and self.current == found and self._lock.locked():
+            self._missed = self._missed + 1 if network.is_gone(found.network) else 0
+            if self._missed >= MISSED_LOOKS:
+                log.warning("%s does not answer any more", found.label)
+                self._process.kill()
+            return
+        self._missed = 0
+        answers = network.answers(found.network)
+        if answers == (found.id in self._awake) or found not in self._network:
+            return
+        in_use = self.connected and self.current == found
+        if in_use and self._lock.locked():
+            return  # a scan has just begun
+        log.info("%s %s", found.label, "answers" if answers else "does not answer")
+        if answers:
+            self._awake.add(found.id)
+        else:
+            self._awake.discard(found.id)
+            if in_use:
+                self.restart()
+        self._on_change()
+        self._wake.set()
+
+    def _give_way(self) -> None:
+        """Do not wait any longer for a network scanner that is just being opened."""
+        if self._opening and self._opening.network:
+            self._gave_way = True
+            self._process.kill()
 
     # --- The scanner in use ------------------------------------------------------------
 
@@ -279,11 +432,11 @@ class Scanner:
         process = self._start_process(found.name, stdin=subprocess.PIPE)
         if not process:
             return False
-        self._process = process
+        self._process, self._opening = process, found
 
         def give_up() -> None:
             log.warning("%s does not answer", found.label)
-            self._is_silent = True
+            self._is_silent = not found.network
             process.kill()
 
         limit = threading.Timer(ANSWER_SECONDS, give_up)
@@ -295,6 +448,7 @@ class Scanner:
                 case "ready":
                     limit.cancel()
                     used = True
+                    self._opening = None
                     self._was_freed = False
                     self.current = found
                     self.capabilities = Capabilities(**event["capabilities"])
@@ -315,6 +469,8 @@ class Scanner:
                     self._events.put(event)
         process.wait()
         limit.cancel()
+        self._opening = None
+        self._is_home.set()
         self._set_connected(False)
         self._events.put({"event": "failed", "message": "scanner disconnected"})
         return used
@@ -351,11 +507,19 @@ class Scanner:
             self.app_is_open = is_open
             if self.connected:
                 self._watch_buttons()
+            self._look.set()
 
     def _watch_buttons(self) -> None:
         interval = BUTTON_SECONDS if self.app_is_open else UNUSED_BUTTON_SECONDS
         with contextlib.suppress(ScannerError):
             self._send("watch_buttons", interval=interval)
+
+    def scans_ended(self) -> None:
+        """No more scan follows and the carriage is home. Until then, nothing asks the scanner."""
+        self._is_home.set()
+        if self.connected:
+            with contextlib.suppress(ScannerError):
+                self._send("listen")
 
     def stop(self) -> None:
         """Stop the running scan as soon as the driver allows it."""
@@ -376,6 +540,7 @@ class Scanner:
 
         ``on_progress`` gets the lines that have arrived and the number of all lines.
         """
+        self._is_home.clear()
         with self._lock:
             if not self.connected:
                 raise ScannerError("scanner not connected")
@@ -394,6 +559,13 @@ class Scanner:
                 while True:
                     event = self._events.get()
                     match event["event"]:
+                        case "prepared":
+                            log.info(
+                                "scan of %.1f x %.1f mm at %.1f, %.1f mm with %d x %d dpi, %s, "
+                                "%d bit: %d pixels per line, %d lines",
+                                *(area.width, area.height, area.left, area.top, *dpi),
+                                *(color, depth, event["width"], event["lines"]),
+                            )
                         case "started":
                             kind = np.dtype(f"uint{event['depth']}")
                             line = event["width"], event["channels"]

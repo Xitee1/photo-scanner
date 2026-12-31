@@ -151,14 +151,22 @@ def full_size(image: np.ndarray) -> bytes:
     return cv2.imencode(".jpg", pixels, options)[1].tobytes()
 
 
+def shrink(image: np.ndarray, dpi: tuple[float, float] | None, size: int) -> np.ndarray:
+    """An 8-bit version with square pixels that fits into ``size``."""
+    dpi = dpi or (1.0, 1.0)
+    width, height = image.shape[1] / dpi[0], image.shape[0] / dpi[1]
+    scale = min(size / max(width, height), max(dpi))
+    return to_bits(resize(image, round(width * scale), round(height * scale)), 8)
+
+
+def jpeg(image: np.ndarray, quality: int = 88) -> bytes:
+    if image.shape[2] == 3:
+        image = image[..., ::-1]
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+
+
 def preview(
     image: np.ndarray, dpi: tuple[float, float] | None, size: int, quality: int = 88
 ) -> bytes:
     """A JPEG with square pixels that fits into ``size``."""
-    dpi = dpi or (1.0, 1.0)
-    width, height = image.shape[1] / dpi[0], image.shape[0] / dpi[1]
-    scale = min(size / max(width, height), max(dpi))
-    small = to_bits(resize(image, round(width * scale), round(height * scale)), 8)
-    if small.shape[2] == 3:
-        small = small[..., ::-1]
-    return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+    return jpeg(shrink(image, dpi, size), quality)

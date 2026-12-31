@@ -27,7 +27,6 @@ const view = {
   search: '',
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
 };
-let scannerSeen = 0;
 let loaded = false; // the photos have arrived
 
 const currentPhoto = () => server.photos.find((photo) => photo.name === view.photo);
@@ -77,12 +76,20 @@ async function api(method, path, body) {
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
 const imageUrl = (entry, size) =>
   `api/files/${encodeURIComponent(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
+/** A picture whose preview may have to be made first, until then the progress bar is shown. */
+const previewImage = (entry, attributes = '') =>
+  `<img alt="" data-preview="${escape(entry.file)}" src="${imageUrl(entry, 400)}" ${attributes} />
+    ${busyBox('', 'waiting')}`;
 const fullUrl = (entry) =>
   `api/files/${encodeURIComponent(entry.file)}/full.jpg?v=${entry.version}`;
 
-function connect() {
+function openSocket(path) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-  const socket = new WebSocket(`${protocol}://${location.host}/api/events`);
+  return new WebSocket(`${protocol}://${location.host}/api/${path}`);
+}
+
+function connect() {
+  const socket = openSocket('events');
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
     showMessage(t('connection_lost'));
@@ -102,12 +109,17 @@ function receive({ type, ...data }) {
     if (isRunning() && data.phase === 'returning' && !data.stopped)
       playTone(data.failed ? 'failed' : 'ready');
     server.scanner = data;
-    scannerSeen = performance.now();
     followSetup();
     renderSide();
     renderMain();
     renderDialog();
     showLive();
+  } else if (type === 'preview') {
+    for (const image of $$(`img[data-preview="${CSS.escape(data.file)}"]`)) {
+      if (image.classList.contains('missing')) image.src = image.src; // asks again
+      delete image.dataset.isLoading;
+    }
+    sharpen();
   } else if (type === 'photos') {
     const before = currentPhoto();
     const known = new Set(server.photos.map(({ name }) => name));
@@ -155,7 +167,7 @@ const select = (name, label, options, value, disabled = '', title = '') =>
 function scannerSelect(name, label, options, value, reason) {
   if (options.length > 1) return select(name, label, options, value);
   if (options.length) return select(name, label, options, value, 'disabled', reason);
-  return select(name, label, [['', '–']], '', 'disabled', t('message_not_connected'));
+  return select(name, label, [['', '–']], '', 'disabled', notReady());
 }
 
 const input = (name, label, value) =>
@@ -299,6 +311,39 @@ function qualitySelects() {
     ${field('depth', depths, (n) => t('bits', { n }))}`;
 }
 
+const place = ({ location, host }) => location || host;
+const scannerName = ({ label, network }) => label + (network ? ` (${place(network)})` : '');
+
+/** Why the app cannot scan right now. */
+function notReady() {
+  const { scanners = [], target, connected, driver, stuck } = server.scanner;
+  if (connected) return '';
+  const scanner = scanners.find(({ id }) => id === target);
+  if (scanner)
+    return t(scanner.answers ? 'connecting' : 'not_answering', { name: escape(scanner.label) });
+  if (stuck) return t('stuck');
+  return t(driver === false ? 'no_driver' : 'disconnected');
+}
+
+/** The scanner in use, with a choice if there are several. */
+function scannerChoice() {
+  const { scanners = [], target, phase } = server.scanner;
+  const label = t('add_network_scanner');
+  if (!scanners.length) return `<button class="link" data-action="network">${label}</button>`;
+  const names = scanners.map((scanner) => [
+    scanner.id,
+    escape(scannerName(scanner) + (scanner.answers ? '' : ` – ${t('unreachable')}`)),
+  ]);
+  const [, name] = names.find(([id]) => id === target) ?? names[0];
+  const { network, answers } = scanners.find(({ id }) => id === target) ?? {};
+  const state = answers ? '' : ` · ${t('unreachable')}`;
+  const locked = phase === 'idle' ? '' : 'disabled';
+  const choice = `${select('scanner', t('scanner'), names, target, locked, name)}
+    ${network ? `<div class="caption">${escape(place(network))}${state}</div>` : ''}`; // often cut off above
+  return `<div class="choice"><div>${names.length > 1 ? choice : name}</div>
+    ${iconButton('network', 'add', label, locked)}</div>`;
+}
+
 function renderSide() {
   if (!server.settings) return;
   const { scanner, settings } = server;
@@ -329,9 +374,9 @@ function renderSide() {
 
   update(
     $('#side'),
-    `<div class="controls" data-scroll="controls">
+    `<div class="controls" data-scroll="controls">${scannerChoice()}
       <div class="glass ${running ? 'running' : ''}" title="${t(saved ? 'keep_clear' : 'glass')}">
-        <div data-live></div>${hatched(streaks)}<i class="beam" hidden></i></div>
+        <div data-live></div>${hatched(streaks)}</div>
       ${scanner.light || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
       <div class="columns">${qualitySelects()}</div>
@@ -340,43 +385,31 @@ function renderSide() {
         .join('')}
     </div>
     <div class="start">
-      ${scanner.connected ? '' : `<div class="caption">${t(scanner.driver ? 'disconnected' : 'no_driver')}</div>`}
+      ${scanner.connected ? '' : `<div class="caption">${notReady()}</div>`}
       ${scanProgress}
       ${running || scanner.queued ? stop : start}
       <div class="caption">${estimate()}</div>
     </div>`,
   );
-  animateScanner();
+  showProgress();
 }
 
-function animateScanner() {
-  const { phase, total, remaining, kind, photos, queued, stopped, stopping } = server.scanner;
-  const timed = total !== null;
-  const status = $('[data-status]');
-  if (!status) return;
-  const left = Math.max(0, (remaining ?? 0) - (performance.now() - scannerSeen) / 1000);
-  const time = timed ? t('time_left', { s: Math.max(1, Math.ceil(left)) }) : '';
+function showProgress() {
+  const { phase, done = 0, kind, photos, queued, stopped, failed, stopping } = server.scanner;
+  const percent = isRunning() ? Math.min(99, Math.floor(done * 100)) : 0;
   const key =
     kind === 'note' ? 'scanning_note' : photos > 1 ? 'scanning_photos' : 'scanning_photo';
+  const withPercent = (text) => `${text}, ${percent} %`;
   const phases = {
     idle: '',
-    searching: t(kind === 'setup' ? 'scanning_sheet' : 'searching') + time,
-    scanning: t(key, { n: photos }) + time,
+    searching: withPercent(t(kind === 'setup' ? 'scanning_sheet' : 'searching')),
+    scanning: withPercent(t(key, { n: photos })),
     returning: t(queued ? 'queued' : stopped ? 'stopped' : 'returning'),
   };
   const text = stopping ? t('stopping') : phases[phase];
-  for (const element of $$('[data-status]'))
-    if (element.textContent !== text) element.textContent = text;
-
-  const done = total ? 1 - left / total : (server.scanner.done ?? 0);
-  // The search is the first part of the bar, the scan is the rest.
-  const share = {
-    idle: 0,
-    searching: kind === 'setup' ? done : done * 0.15,
-    scanning: 0.15 + done * 0.85,
-    returning: stopped ? 0 : 1,
-  }[phase];
-  for (const bar of $$('[data-progress] i')) bar.style.width = `${share * 100}%`;
+  for (const element of $$('[data-status]')) element.textContent = text;
+  const isDone = phase === 'returning' && !stopped && !failed;
+  for (const bar of $$('[data-progress] i')) bar.style.width = `${isDone ? 100 : percent}%`;
 }
 
 const hatched = (streaks) =>
@@ -384,49 +417,75 @@ const hatched = (streaks) =>
 const between = ([from, to]) =>
   `left:${(from / glass().width) * 100}%;width:${((to - from) / glass().width) * 100}%`;
 
-/** Show what the scanner reads. The next picture is loaded before it replaces the old one. */
-let live = new Image();
-let liveVersion = null;
-let liveLoading = false;
+/**
+ * Shows what the scanner reads, and as a line up to where. It is one element for the whole scan that
+ * moves to the place where it is needed.
+ */
+const live = document.createElement('div');
+live.className = 'live';
+live.innerHTML = '<canvas></canvas><i hidden></i>';
+const liveState = { version: null, rested: 0, isLoading: false };
+
 function showLive() {
-  const { live: version, position } = server.scanner;
-  for (const beam of $$('.beam')) {
-    beam.hidden = position === null;
-    beam.style.top = `${(position / glass().height) * 98.5}%`;
+  const { live: version, reading } = server.scanner;
+  const [canvas, line] = live.children;
+  if (!reading) {
+    line.hidden = true;
+    liveState.rested = version ?? 0; // lines of older pictures do not count
   }
-  const place = $('#dialog [data-live]') ?? $('[data-live]');
   if (!version) {
     live.remove();
-    liveVersion = null;
+    canvas.width = 0; // forgets the picture
+    liveState.version = null;
     return;
   }
-  if (liveVersion && live.parentElement !== place) place.replaceChildren(live);
-  if (liveLoading || liveVersion === version) return;
-  liveLoading = true;
-  const next = new Image();
-  const height = glass().height / glass().width;
-  next.onload = () => {
-    liveLoading = false;
-    next.style.height = `${(next.naturalHeight / next.naturalWidth / height) * 100}%`;
-    live.remove();
-    live = next;
-    liveVersion = version;
-    showLive();
-  };
-  next.onerror = () => (liveLoading = false);
-  next.src = `api/scanner/live.jpg?v=${version}`;
+  const place = $('#dialog [data-live]') ?? $('[data-live]');
+  if (place && live.parentElement !== place) place.replaceChildren(live);
+  if (!liveState.isLoading && liveState.version !== version) loadLive();
+}
+
+/** Picture and line change together once the next picture is ready. */
+async function loadLive() {
+  liveState.isLoading = true;
+  const picture = await fetch('api/scanner/live.jpg', { cache: 'no-store' })
+    .then(async (response) => {
+      const read = (name) => response.headers.get(`Live-${name}`);
+      const image = await createImageBitmap(await response.blob());
+      return { image, version: Number(read('Version')), rows: Number(read('Rows')), edge: read('Edge') };
+    })
+    .catch(() => null);
+  liveState.isLoading = false;
+  if (!server.scanner.live) return;
+  if (!picture) return setTimeout(showLive, 500); // the last lines have to be shown in any case
+  const { image, version, rows, edge } = picture;
+  const [canvas, line] = live.children;
+  if (canvas.width !== image.width || canvas.height !== rows)
+    Object.assign(canvas, { width: image.width, height: rows });
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  line.hidden = !edge || version <= liveState.rested;
+  line.style.top = `${(edge / rows) * 100}%`;
+  liveState.version = version;
+  if (version < server.scanner.live) showLive();
 }
 
 // --- Overview ---------------------------------------------------------------
 
-const busyBox = (text = '') => `<div class="busy">${progressBar}${text}</div>`;
+const busyBox = (text = '', style = '') =>
+  `<div class="busy ${style}">${progressBar}${text}</div>`;
 
 /** A new scan is not upright until the master is ready. */
 const isRaw = ({ busy, scans }, entry) =>
   busy && scans.includes(entry) && entry.used === undefined;
 
+/** A new scan for this photo is on the way, or it is not clear yet whether it is for this one. */
+const isExpecting = ({ name }) => server.scanner.expected?.includes(name);
+/** Shows the progress. Without any scan it lasts until the new one is there. */
+const isBusy = (photo) =>
+  photo.busy || (!photo.master && !photo.scans.length && isExpecting(photo));
+
 function gridItem(photo) {
-  const { name, master, scans, notes, busy } = photo;
+  const { name, master, scans, notes } = photo;
+  const busy = isBusy(photo);
   const shown = master ?? scans[0];
   const [width, height] = master?.size_mm ?? [];
   const selected = view.selection.has(name);
@@ -435,7 +494,7 @@ function gridItem(photo) {
       style="${width ? `--aspect:${width / height}` : ''}">
     <div class="thumb">
       <button class="open" data-action="open" ${id} aria-label="${escape(t('open', { name }))}">
-        ${shown ? `<img alt="" loading="lazy" src="${imageUrl(shown, 400)}" />` : ''}</button>
+        ${shown ? previewImage(shown, 'loading="lazy"') : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
@@ -502,13 +561,14 @@ const stepButtons = (action) =>
     .join('');
 
 function viewer(photo) {
-  const { master, scans, notes, busy } = photo;
+  const { master, scans, notes } = photo;
+  const busy = isBusy(photo);
   const file = view.file && findFile(photo, view.file);
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
   const locked = busy ? 'disabled' : '';
   const remove = file
-    ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'), locked)
+    ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), locked);
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && !isNote && scans.length > 1;
@@ -522,7 +582,7 @@ function viewer(photo) {
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
       aria-current="${!view.slot && (file ?? null) === (entry === master ? null : entry)}"
       title="${title}">
-      <div>${entry ? `<img alt="" src="${imageUrl(entry, 400)}" />` : ''}
+      <div>${entry ? previewImage(entry) : ''}
         ${isRaw(photo, entry) ? busyBox() : overlay}</div>
       <span class="caption">${label}${caption ? `<br />${caption}` : ''}</span></button>`;
   const scanTiles = scans.map((scan) => {
@@ -545,8 +605,12 @@ function viewer(photo) {
 
   const image = `${
     shown
-      ? `<img alt="" draggable="false" src="${imageUrl(shown, 2000)}" data-full="${fullUrl(shown)}"
-          data-file="${escape(shown.file)}" data-size="${isNote ? '' : (shown.size_mm ?? '')}" />`
+      ? previewImage(
+          shown,
+          `draggable="false" decoding="sync" data-sharp="${imageUrl(shown, 2000)}"
+            data-full="${fullUrl(shown)}" data-file="${escape(shown.file)}"
+            data-size="${isNote ? '' : (shown.size_mm ?? '')}"`,
+        )
       : ''
   }
     ${busy && !file ? busyBox(t('master_busy')) : ''}`;
@@ -555,8 +619,8 @@ function viewer(photo) {
 
   return `<div class="viewer">
     <div class="toolbar">${iconButton('home', 'back', t('back'))}
-      <b>${title}</b><span class="spacer"></span>${view.slot ? '' : tools}
-      ${view.slot ? '' : iconButton('download', 'download', t('download'))}
+      <b>${title}</b><span class="spacer"></span>${view.slot || !shown ? '' : tools}
+      ${view.slot || !shown ? '' : iconButton('download', 'download', t('download'))}
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
     <div class="stage">
@@ -573,9 +637,45 @@ function viewer(photo) {
   </div>`;
 }
 
+// The addresses of the sharper pictures that were shown last. They are there without a delay.
+const sharpened = new Map();
+
+/** Put the sharper picture into the place of the small one as soon as it is ready. */
+async function sharpen() {
+  const image = $('#main .stage img[data-sharp]');
+  if (!image || image.dataset.isLoading) return;
+  const { sharp: url } = image.dataset;
+  let next = sharpened.get(url);
+  if (!next) {
+    image.dataset.isLoading = true;
+    next = new Image();
+    next.src = url;
+    const isLoaded = await next.decode().then(
+      () => true,
+      () => false,
+    );
+    if (!isLoaded) return; // an event tells when it is there
+    sharpened.set(url, next);
+    if (sharpened.size > 6) sharpened.delete(sharpened.keys().next().value);
+  }
+  delete image.dataset.sharp;
+  image.classList.remove('missing');
+  if (!zoom.full || image.src !== zoom.full.src) image.src = url;
+}
+
+for (const [type, isMissing] of [
+  ['error', true],
+  ['load', false],
+])
+  document.addEventListener(
+    type,
+    ({ target }) => target.dataset?.preview && target.classList.toggle('missing', isMissing),
+    true,
+  );
+
 /** Shows how to place the photo again, turned, or the note. */
 const freePlace = (kind, photo) => `<div class="bed"><div class="lay ${kind}">${
-  kind === 'note' ? icon('note') : photo ? `<img alt="" src="${imageUrl(photo, 400)}" />` : ''
+  kind === 'note' ? icon('note') : photo ? previewImage(photo) : ''
 }</div></div>`;
 
 function details(photo) {
@@ -663,10 +763,11 @@ function drawCanvas() {
   );
   stage.innerHTML = `<div class="canvas" style="width:${width * scale}px;height:${height * scale}px;
       transform:translate(-50%,-50%) rotate(${edit.turn}deg)">
-    <img alt="" src="${edit.image}" style="${placeScan(edit)}" />
+    ${previewImage(edit.image, `data-sharp="${imageUrl(edit.image, 2000)}" style="${placeScan(edit)}"`)}
     <div class="crop">${Object.entries(HANDLES)
       .map(([name, [x, y]]) => `<i data-handle="${name}" style="left:${x}%;top:${y}%"></i>`)
       .join('')}</div></div>`;
+  sharpen();
   const frame = $('.crop', stage);
   const place = () => {
     const [left, top, w, h] = edit.crop.map((value) => value * scale);
@@ -1538,6 +1639,7 @@ function renderMain() {
       `<div class="photo ${showDetails ? 'with-details' : ''}">${viewer(photo)}
         ${showDetails ? details(photo) : ''}</div>`,
     );
+    sharpen();
     placePicture();
   }
 }
@@ -1548,8 +1650,6 @@ function settingsDialog() {
   const { settings, scanner } = server;
   const { buttons, streaks } = settings.scanner_settings ?? {};
   const options = (keys, label) => keys.map((key) => [key, label(key)]);
-  const scanners = (scanner.scanners ?? []).map(({ id, label }) => [id, escape(label)]);
-  const isThere = scanners.some(([id]) => id === settings.scanner);
   const buttonSelects = (settings.capabilities?.buttons ?? []).map((name) =>
     select(
       `button-${name}`,
@@ -1563,7 +1663,9 @@ function settingsDialog() {
   const setup = scanner.light
     ? `${t('setup_last', { date: date(scanner.light) })}
       ${streaks ? t('streaks_from_to', { from, to }) : t('no_streaks')}.`
-    : t(scanner.current ? 'setup_never' : 'message_not_connected');
+    : scanner.current
+      ? t('setup_never')
+      : notReady();
   return `<div class="dialog" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
     <div class="heading" style="margin-top:0">${t('folder_and_files')}</div>
     ${input('folder', t('folder', { label: escape(settings.label ?? '') }), settings.folder)}
@@ -1577,13 +1679,6 @@ function settingsDialog() {
     )}
     ${select('margin', t('margin'), options([3, 5, 10], (n) => t('mm', { n })), settings.margin)}
     <div class="heading">${t('scanning')}</div>
-    ${scannerSelect(
-      'scanner',
-      t('scanner'),
-      scanners,
-      isThere ? settings.scanner : scanner.current,
-      t('only_scanner'),
-    )}
     ${select(
       'scan_button',
       t('scan_button'),
@@ -1618,7 +1713,7 @@ function setupDialog({ step: current, measured }) {
       aria-valuemin="0" aria-valuemax="${edge()}"></button>`;
   const content = {
     1: () => `<div class="place" role="img" aria-label="${t('place_sheet_text')}"><i></i></div>`,
-    2: () => `<div class="sheet"><div data-live></div><i class="beam" hidden></i></div>
+    2: () => `<div class="sheet"><div data-live></div></div>
       ${scanProgress}`,
     3: () => `<div class="sheet"><img alt="${t('high_contrast')}"
         src="api/setup/sheet.png?v=${encodeURIComponent(measured)}" />
@@ -1678,11 +1773,11 @@ function moveStreak(index, value) {
   showStreaks();
 }
 
-const confirmDialog = ({ title, text, action }) =>
+const confirmDialog = ({ title, text, action, label = t('delete') }) =>
   `<div class="dialog small" role="alertdialog" aria-label="${escape(title)}">
     <h2>${escape(title)}</h2>${text ? `<p>${escape(text)}</p>` : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
-      ${action === 'merge' ? button(action, t('combine'), 'text') : button(action, t('delete'), 'text danger')}
+      ${action === 'merge' ? button(action, t('combine'), 'text') : button(action, label, 'text danger')}
     </div></div>`;
 
 const describeDialog = () =>
@@ -1693,6 +1788,60 @@ const describeDialog = () =>
     <label class="field"><span>${t('note_text')}</span><textarea name="note"></textarea></label>
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${button('describe', t('save'), 'filled')}</div></div>`;
+
+/** The network is searched as long as this is open. */
+function networkDialog({ found, isAdding }) {
+  const added = (server.scanner.scanners ?? []).filter(({ network }) => network);
+  const row = ({ label, location, host }, tools, note = '') =>
+    `<li><div>${escape(label)}<div class="caption">
+      ${[escape(location), host, note].filter(Boolean).join(' · ')}</div></div>${tools}</li>`;
+  const others = found
+    .filter(({ url }) => !added.some(({ network }) => network.url === url))
+    .map((scanner) => {
+      const attributes = `data-value="${escape(scanner.url)}"
+        ${scanner.has_flatbed && !isAdding ? '' : 'disabled'}`;
+      const note = scanner.has_flatbed ? '' : t('no_flatbed');
+      return row(scanner, button('add-scanner', t('add'), 'outlined', { attributes }), note);
+    });
+  const known = added.map(({ id, network, answers }) => {
+    const attributes = `data-value="${id}"`;
+    const note = answers ? '' : t('unreachable');
+    return row(network, button('remove-scanner', t('remove'), 'text danger', { attributes }), note);
+  });
+  const title = t('add_network_scanner');
+  return `<div class="dialog" role="dialog" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
+    <div class="caption">${t('searching_network')}</div>
+    <div class="progress endless"><i></i></div>
+    <ul class="scanners">${others.join('')}</ul>
+    <div class="address">
+      <label class="field"><span>${t('address')}</span>
+        <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      ${button('add-address', t(isAdding ? 'connecting_to_address' : 'add'), 'filled', {
+        attributes: isAdding ? 'disabled' : '',
+      })}</div>
+    ${known.length ? `<div class="heading">${t('added')}</div>` : ''}
+    <ul class="scanners">${known.join('')}</ul>
+    <div class="actions">${button('close-dialog', t('done'), 'text')}</div></div>`;
+}
+
+function searchNetwork() {
+  const { dialog } = view;
+  dialog.socket = openSocket('network');
+  dialog.socket.onmessage = ({ data }) => {
+    dialog.found = JSON.parse(data);
+    renderDialog();
+  };
+  dialog.socket.onclose = () => setTimeout(() => view.dialog === dialog && searchNetwork(), 2000);
+}
+
+async function addScanner(address) {
+  const { dialog } = view;
+  dialog.isAdding = true;
+  render();
+  const isAdded = (await api('POST', 'network', { address })) !== undefined;
+  dialog.isAdding = false;
+  return isAdded;
+}
 
 const sidecarDialog = ({ title, text }) =>
   `<div class="dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2>
@@ -1707,14 +1856,16 @@ function renderDialog() {
     setup: setupDialog,
     confirm: confirmDialog,
     describe: describeDialog,
+    network: networkDialog,
     sidecar: sidecarDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
-  if (dialog?.kind === 'describe')
-    for (const name of ['taken', 'note']) {
-      const field = $(`#dialog [name=${name}]`);
-      if (field && field !== document.activeElement) field.value = dialog[name];
-    }
+  showProgress();
+  showLive();
+  for (const name of { describe: ['taken', 'note'], network: ['address'] }[dialog?.kind] ?? []) {
+    const field = $(`#dialog [name=${name}]`);
+    if (field && field !== document.activeElement) field.value = dialog[name];
+  }
   showStreaks();
 }
 
@@ -1868,8 +2019,9 @@ const actions = {
   },
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
-    const { kind, step: current } = view.dialog;
+    const { kind, step: current, socket } = view.dialog;
     Object.assign(view, { dialog: null, picker: null });
+    socket?.close();
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -1880,6 +2032,21 @@ const actions = {
     saveSettings((settings) => (settings[view.kind][name] = !settings[view.kind][name])),
   'toggle-sound': () => saveSettings((settings) => (settings.sound = !settings.sound)),
   setup: () => (view.dialog = { kind: 'setup', step: 1 }),
+  network() {
+    view.dialog = { kind: 'network', found: [], address: '', isAdding: false };
+    searchNetwork();
+  },
+  'add-scanner': (address) => addScanner(address),
+  async 'add-address'() {
+    const { dialog } = view;
+    if (dialog.isAdding || !dialog.address.trim()) return;
+    if (await addScanner(dialog.address)) {
+      dialog.address = '';
+      const field = $('[name=address]');
+      if (field) field.value = '';
+    }
+  },
+  'remove-scanner': (id) => api('DELETE', `network/${id}`),
   async 'scan-sheet'() {
     view.dialog = { kind: 'setup', step: 2 };
     const accepted = await api('POST', 'scans', { kind: 'setup' });
@@ -2035,7 +2202,8 @@ const actions = {
     const photo = currentPhoto();
     const file = findFile(photo, view.file);
     const what = photo.notes.includes(file) ? 'note' : 'scan';
-    if (what === 'scan' && photo.scans.length === 1) return askDeletePhoto(photo.name);
+    if (what === 'scan' && photo.scans.length === 1 && !isExpecting(photo))
+      return askDeletePhoto(photo.name, true);
     view.dialog = {
       kind: 'confirm',
       title: t(`delete_${what}_title`, { n: file.number }),
@@ -2043,17 +2211,23 @@ const actions = {
       action: 'delete-file',
     };
   },
-  'delete-file'() {
-    const { photo, file } = view;
+  async 'delete-file'() {
+    const { file } = view;
+    const photo = currentPhoto();
+    const { scans, notes } = photo;
+    const others = (entries) => entries.filter((entry) => entry.file !== file);
     Object.assign(view, { dialog: null, file: null });
-    return api('DELETE', `${photoPath(photo)}/files/${encodeURIComponent(file)}`);
+    Object.assign(photo, { scans: others(scans), notes: others(notes) }); // gone at once
+    render();
+    const done = await api('DELETE', `${photoPath(photo.name)}/files/${encodeURIComponent(file)}`);
+    if (done === undefined) Object.assign(photo, { scans, notes });
   },
 
   edit() {
     const { master, scans } = currentPhoto();
     const { size_mm: size, turn: fileTurn = 0 } = scans[0];
     view.edit = {
-      image: imageUrl(scans[0], 2000),
+      image: scans[0],
       size: fileTurn % 180 ? size.toReversed() : size,
       fileTurn,
       turn: master.turn,
@@ -2115,7 +2289,7 @@ const actions = {
   },
 };
 
-function askDeletePhoto(name) {
+function askDeletePhoto(name, isOnlyScan = false) {
   const photo = server.photos.find((entry) => entry.name === name);
   const files = [photo.master, ...photo.scans, ...photo.notes]
     .filter(Boolean)
@@ -2123,7 +2297,8 @@ function askDeletePhoto(name) {
   if (photo.sidecar) files.push(photo.sidecar);
   view.dialog = {
     kind: 'confirm',
-    title: t('delete_photo_title'),
+    title: t(isOnlyScan ? 'delete_only_scan_title' : 'delete_photo_title'),
+    ...(isOnlyScan && { label: t('delete_photo') }),
     text: t('delete_photo_text', { name, files: files.join(', ') }),
     action: 'delete-photos',
     names: [name],
@@ -2167,7 +2342,7 @@ document.addEventListener('input', ({ target }) => {
   } else if (target.name === 'tag') {
     finishTags(target);
     suggestTags(target);
-  } else if (view.dialog?.kind === 'describe') {
+  } else if (['describe', 'network'].includes(view.dialog?.kind)) {
     view.dialog[target.name] = target.value;
   } else if (target.dataset.freshen) {
     view.edit[target.dataset.freshen] = Number(target.value);
@@ -2186,8 +2361,10 @@ document.addEventListener('change', async ({ target }) => {
   if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
   if (target.dataset.freshen) return finishSlider();
   if (name === 'tag') return finishTags(target, true);
-  if (!name || name === 'search' || view.dialog?.kind === 'describe') return;
-  if ($('#side').contains(target)) {
+  if (!name || ['search', 'address'].includes(name) || view.dialog?.kind === 'describe') return;
+  if (name === 'scanner') {
+    await saveSettings((settings) => (settings.scanner = value));
+  } else if ($('#side').contains(target)) {
     await saveScannerSettings((settings) => {
       const quality = settings[view.kind];
       quality[name] = name === 'color' ? value : Number(value);
@@ -2223,6 +2400,8 @@ document.addEventListener('keydown', (event) => {
   if (view.picker && event.key === 'Escape') return pickerKey(event);
   if (event.target.closest('.picker')) return pickerKey(event);
   if (event.target.name === 'tag') return tagKey(event);
+  if (event.target.name === 'address' && event.key === 'Enter')
+    return actions['add-address']().then(render);
   if (event.target.id === 'search' && event.key === 'Escape') {
     clearSearch();
     return render();
@@ -2270,5 +2449,4 @@ setTheme(
   localStorage.getItem('theme') ??
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
 );
-setInterval(animateScanner, 100);
 connect();

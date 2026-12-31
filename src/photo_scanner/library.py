@@ -66,6 +66,8 @@ class Library:
             else:
                 photos.setdefault(stem, Photo(stem)).master = path
         for stem, path in sidecars.items():
+            if stem not in photos and sidecar.read(path).get("master", {}).get("empty"):
+                photos[stem] = Photo(stem)
             if stem in photos:
                 photos[stem].sidecar = path
         for photo in photos.values():
@@ -97,9 +99,17 @@ class Library:
         if photo.sidecar and photo.sidecar != path:
             photo.sidecar.unlink()
 
-    def rename(self, photo: Photo, new_name: str) -> None:
-        """Rename all files of a photo, the sidecar has to be written afterwards."""
+    def rename(self, photo: Photo, new_name: str) -> list[tuple[Path, Path]]:
+        """Rename all files of a photo, the sidecar has to be written afterwards.
+
+        Returns the old and the new path of every file.
+        """
         if new_name in self.photos():
             raise FileExistsError(new_name)
-        for path in photo.files:
-            path.rename(path.with_name(new_name + path.name.removeprefix(photo.name)))
+        moves = [
+            (path, path.with_name(new_name + path.name.removeprefix(photo.name)))
+            for path in photo.files
+        ]
+        for path, new_path in moves:
+            path.rename(new_path)
+        return moves

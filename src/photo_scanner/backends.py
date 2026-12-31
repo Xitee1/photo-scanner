@@ -39,8 +39,9 @@ BACKENDS = {
         options={"gamma-correction": "User defined (Gamma=1.0)"},
         linear=True,
         matrix=tuple(f"cct-{number}" for number in range(1, 10)),
-        # Without 600 dpi: a scan of 600 x 300 dpi has failed with "Invalid argument" and the
-        # scanner hung until it was switched off. The reason is not known yet.
+        # The scanner has hung in scans with 600 x 300 and with 2400 x 1200 dpi: no line came, the
+        # scan failed with "Invalid argument" and it had to be switched off. The reason is not
+        # known. 600 dpi is left out until it is tested again.
         resolutions=(300, 1200, 2400, 4800),
         button_option="monitor-button",
         buttons={2: "1", 3: "2", 4: "3"},  # 1 is the power button
@@ -69,6 +70,12 @@ BACKENDS = {
 def special(device: str) -> Backend:
     """The entry for a device, given by its SANE name."""
     return BACKENDS.get(backend_of(device), Backend())
+
+
+def may_hang(usb_ids: Iterable[str]) -> bool:
+    """Whether a scanner is connected that is known to hang sometimes."""
+    connected = set(usb_ids)
+    return any(connected.intersection(backend.usb_ids) for backend in BACKENDS.values())
 
 
 def install_drivers(usb_ids: Iterable[str]) -> None:
