@@ -1054,6 +1054,30 @@ def test_what_is_typed_stays_when_a_photo_gets_its_name(app, page, recognising, 
     expect(page.locator(".toolbar b")).to_have_text(shown)
 
 
+def test_a_date_is_cleared_while_a_photo_gets_its_name(app, page, recognising):
+    app.scanner.lay(draw_photo(), 0)
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).last.click()
+    scans_wait(app, 1)
+    page.get_by_role("button", name="Open Photo").click()
+    page.keyboard.press("i")
+    taken = page.locator(".details").get_by_label("Taken")
+    taken.fill("1965")
+    page.keyboard.press("Tab")
+    until(lambda: app.photos_state()["pending"][0]["texts"].get("taken"), "nothing was saved")
+    held = []
+    page.route(re.compile("/api/pending/"), held.append)
+    taken.fill("")
+    page.keyboard.press("Tab")
+    until(lambda: held or page.wait_for_timeout(50), "nothing was sent")
+    recognising.set()
+    until(lambda: photos(app), "it has no photo")
+    wait(app)
+    assert photos(app)["foto-0001"]["taken"] == "1965"
+    held[0].continue_()
+    until(lambda: not photos(app)["foto-0001"]["taken"], "the date is still there")
+    expect(taken).to_have_value("")
+
+
 def test_a_question_deletes_only_what_it_is_about(app, page):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)

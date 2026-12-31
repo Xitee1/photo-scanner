@@ -447,20 +447,24 @@ def _set_taken(sidecar: Sidecar, taken: str) -> None:
     sidecar["taken"] = taken
 
 
-def _enter(sidecar: Sidecar, texts: dict, was: str = "") -> None:
+def _enter(sidecar: Sidecar, texts: dict, before: dict) -> None:
     """Texts for a photo that somebody did not see yet, so nothing of it is replaced.
 
-    ``was`` is the note that they had entered before, the new one takes its place.
+    ``before`` is what they had entered until then, the new texts take its place.
     """
-    if texts.get("taken"):
-        _set_taken(sidecar, texts["taken"])
+    taken, was = texts.get("taken"), before.get("note", "")
+    is_cleared = taken == "" and before.get("taken") == sidecar.get("taken")
+    if taken or is_cleared:
+        _set_taken(sidecar, taken)
     note, known = texts.get("note"), sidecar.get("note", "")
     if note is not None and not (note and f"\n{known}".endswith(f"\n{note}")):
         if was and f"\n{known}".endswith(f"\n{was}"):
             known = known.removesuffix(was).removesuffix("\n")
         sidecar["note"] = "\n".join(filter(None, [known, note]))
-    if texts.get("tags"):
-        sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *texts["tags"]])
+    if "tags" in texts:
+        gone = {*before.get("tags", [])} - {*texts["tags"]}
+        kept = [tag for tag in sidecar.get("tags", []) if tag not in gone]
+        sidecar["tags"] = clean_tags([*kept, *texts["tags"]])
 
 
 def _enter_texts(sidecar: Sidecar, scan: Unsaved) -> None:
@@ -469,7 +473,7 @@ def _enter_texts(sidecar: Sidecar, scan: Unsaved) -> None:
     capture, waiting = _capture(scan.entry), sidecar.get("waiting", [])
     known = next((one for one in waiting if one.get("capture") == capture), {"capture": capture})
     new = {key: value for key, value in scan.texts.items() if value != known.get(key)}
-    _enter(sidecar, new, known.get("note", ""))
+    _enter(sidecar, new, known)
     sidecar["waiting"] = [one for one in waiting if one is not known] + [known | new]
 
 
@@ -3803,12 +3807,12 @@ class Service:
         note: str | None = None,
         taken: str | None = None,
         tags: list[str] | None = None,
-        was: str = "",
+        was: dict | None = None,
     ) -> None:
         """Texts for the photo of a scan that may have no name yet. They wait together with it.
 
         It may turn out to be another scan of a known photo, so nothing of that one is replaced
-        except for ``was``, the note that was entered here before.
+        except for ``was``, the texts that were entered here before.
         """
         texts: dict = {} if note is None else {"note": note}
         if taken is not None:
@@ -3826,7 +3830,10 @@ class Service:
             sidecar = self.library.read_sidecar(photo)
             known = _texts(sidecar)
             self._enter_waiting(photo, sidecar)
-            _enter(sidecar, texts, was)
+            before = dict(was or {})
+            with contextlib.suppress(RequestError):  # it is as somebody has typed it
+                before["taken"] = self.parse_date(before.get("taken", ""))
+            _enter(sidecar, texts, before)
             self._save_texts([(photo, sidecar, known)])
         self.emit_photos()
 

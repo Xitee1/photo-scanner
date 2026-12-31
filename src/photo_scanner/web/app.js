@@ -439,9 +439,9 @@ let saving = Promise.resolve();
 const unsaved = []; // changes that the app does not have yet
 const savePhoto = (name, change, onError) => {
   const entry = { name, change };
-  if (isWaiting(name) && 'note' in change) {
-    entry.was = firstNotes.get(name) ?? '';
-    firstNotes.set(name, change.note);
+  if (isWaiting(name)) {
+    entry.was = firstTexts.get(name) ?? textsOf(server.waiting.find((photo) => photo.name === name));
+    firstTexts.set(name, { ...entry.was, ...change });
   }
   unsaved.push(entry);
   const known = entered.get(nameNow(name)) ?? { open: 0 };
@@ -449,7 +449,7 @@ const savePhoto = (name, change, onError) => {
   for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
   if (namedPhotos.has(name) && 'note' in change) {
     const photo = server.photos.find((other) => other.name === nameNow(name));
-    known.note = joinNotes(photo?.note ?? '', change.note, entry.was);
+    known.note = joinNotes(photo?.note ?? '', change.note, entry.was.note);
   }
   entered.set(nameNow(name), known);
   showEntered();
@@ -462,7 +462,11 @@ const savePhoto = (name, change, onError) => {
         setTimeout(showSaving, SAVED + 50);
         return saved;
       }
-      for (const key of Object.keys(change)) if (known[key] === change[key]) delete known[key];
+      const texts = firstTexts.get(name);
+      for (const key of Object.keys(change)) {
+        if (known[key] === change[key]) delete known[key];
+        if (entry.was && texts[key] === change[key]) texts[key] = entry.was[key]; // it was refused
+      }
     })
     .finally(() => {
       known.open -= 1;
@@ -550,7 +554,8 @@ const isWaiting = (name) => titleOf(name ?? '').startsWith('.');
 const captureOf = (name) => titleOf(name).slice(1);
 const namedPhotos = new Map(); // those that have a name since, by the ones that they had here
 const nameNow = (name) => namedPhotos.get(name) ?? name;
-const firstNotes = new Map(); // the last notes that were entered for them here
+const firstTexts = new Map(); // what was entered for them, as the app has it
+const textsOf = ({ note, taken, tags } = {}) => ({ note, taken, tags });
 
 const sendWaiting = ({ name, change, was }, onError) => {
   const folder = name.split('/').slice(0, -1).join('/');
@@ -610,7 +615,7 @@ function followWaiting({ photos, pending }) {
     if (open) {
       const isFirstNote = (entry) => entry.name === from && 'note' in entry.change;
       if ('note' in change)
-        change.note = joinNotes(photo.note, change.note, unsaved.find(isFirstNote)?.was);
+        change.note = joinNotes(photo.note, change.note, unsaved.find(isFirstNote)?.was.note);
       if (change.tags) change.tags = [...new Set([...photo.tags, ...change.tags])];
       entered.set(to, { open, ...change });
     }

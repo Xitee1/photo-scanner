@@ -83,12 +83,18 @@ class PhotoBody(BaseModel):
     tags: list[str] | None = None
 
 
+class EnteredBody(BaseModel):
+    note: str = ""
+    taken: str = ""
+    tags: list[str] = []
+
+
 class WaitingPhotoBody(BaseModel):
     folder: str
     note: str | None = None
     taken: str | None = None
     tags: list[str] | None = None
-    was: str = ""  # the note that was entered before
+    was: EnteredBody = EnteredBody()  # the texts that were entered before
 
 
 class FolderBody(BaseModel):
@@ -883,7 +889,9 @@ def _get_preview(file: str, size: int = SMALL, turn: Literal[0, 90, 180, 270] = 
 @app.patch("/api/pending/{capture}", status_code=204)
 def _patch_pending(capture: str, body: WaitingPhotoBody) -> None:
     """Texts for the photo of a scan before it has a name."""
-    service.describe_scan(capture, body.folder, body.note, body.taken, body.tags, body.was)
+    service.describe_scan(
+        capture, body.folder, body.note, body.taken, body.tags, body.was.model_dump()
+    )
 
 
 @app.get("/api/pending/{scan}/preview.jpg")

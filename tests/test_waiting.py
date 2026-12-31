@@ -87,12 +87,36 @@ def test_texts_can_be_changed_before_the_scan_is_saved(app, recognising, monkeyp
     recognising.set()
     until(lambda: app._unsaved)
     assert (state(app)["note"], state(app)["taken"]) == ("Oma", "1965")
-    app.describe_scan(capture, "", "Oma and Opa", was="Oma")
+    app.describe_scan(capture, "", "Oma and Opa", was={"note": "Oma"})
     assert (state(app)["note"], state(app)["taken"]) == ("Oma and Opa", "1965")
     app.update_photo("foto-0001", None, "Opa")
     go_on.set()
     wait(app)
     assert (state(app)["note"], state(app)["taken"]) == ("Opa", "1965")
+
+
+@pytest.mark.parametrize("is_known", [False, True])
+def test_a_date_and_tags_can_be_taken_back(app, recognising, is_known):
+    """The page did not know yet that the photo has got its name."""
+    if is_known:
+        recognising.set()
+        app.scanner.lay(draw_photo(), 0)
+        scan(app, "photo")
+        app.update_photo("foto-0001", None, "Old", None, ["Opa"])
+        recognising.clear()
+    capture = scan_and_wait(app, angle=182)
+    app.describe_scan(capture, "", taken="1965", tags=["Oma", "Ulla"])
+    recognising.set()
+    wait(app)
+    assert state(app)["taken"] == "1965"
+    was = {"taken": " 1965", "tags": ["Oma", "Ulla"]}
+    for _ in range(2):  # the first answer was lost
+        app.describe_scan(capture, "", taken="", tags=["Ulla"], was=was)
+    left = ["Opa", "Ulla"] if is_known else ["Ulla"]
+    assert (state(app)["taken"], state(app)["tags"]) == ("", left)
+    app.update_photo("foto-0001", None, None, "1970")
+    app.describe_scan(capture, "", taken="", was=was)  # this is another date
+    assert state(app)["taken"] == "1970"
 
 
 def test_texts_stay_if_the_photo_gets_the_note_of_another_one(app, recognising, monkeypatch):
@@ -132,8 +156,8 @@ def test_nothing_of_a_known_photo_is_replaced(app, recognising):
     wait(app)
     assert len(state(app)["scans"]) == 2
     assert (state(app)["note"], state(app)["tags"]) == ("Old\nOma", ["Ulla", "Oma"])
-    app.describe_scan(capture, "", "Oma and Opa", was="Oma")  # was typed all the time
-    app.describe_scan(capture, "", "Oma and Opa", was="Oma")  # the first answer was lost
+    app.describe_scan(capture, "", "Oma and Opa", was={"note": "Oma"})  # was typed all the time
+    app.describe_scan(capture, "", "Oma and Opa", was={"note": "Oma"})  # the first answer was lost
     assert state(app)["note"] == "Old\nOma and Opa"
     with pytest.raises(RequestError, match="scan_gone"):
         app.describe_scan("another", "", "Oma")
