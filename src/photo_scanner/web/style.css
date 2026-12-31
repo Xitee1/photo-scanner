@@ -1758,6 +1758,22 @@ img.missing {
   display: grid;
   place-items: center;
 }
+.crop i:is([data-handle='nw'], [data-handle='se']),
+.sideways .crop i:is([data-handle='ne'], [data-handle='sw']) {
+  cursor: nwse-resize;
+}
+.crop i:is([data-handle='ne'], [data-handle='sw']),
+.sideways .crop i:is([data-handle='nw'], [data-handle='se']) {
+  cursor: nesw-resize;
+}
+.crop i:is([data-handle='n'], [data-handle='s']),
+.sideways .crop i:is([data-handle='e'], [data-handle='w']) {
+  cursor: ns-resize;
+}
+.crop i:is([data-handle='e'], [data-handle='w']),
+.sideways .crop i:is([data-handle='n'], [data-handle='s']) {
+  cursor: ew-resize;
+}
 .crop i::after {
   content: '';
   width: 10px;

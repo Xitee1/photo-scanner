@@ -1655,7 +1655,7 @@ function drawCanvas() {
     stage.clientWidth / (sideways ? height : width),
     stage.clientHeight / (sideways ? width : height),
   );
-  stage.innerHTML = `<div class="canvas" style="width:${width * scale}px;height:${height * scale}px;
+  stage.innerHTML = `<div class="canvas ${sideways ? 'sideways' : ''}" style="width:${width * scale}px;height:${height * scale}px;
       transform:translate(-50%,-50%) rotate(${edit.turn}deg)">
     ${previewImage(edit.image, `data-sharp="${imageUrl(edit.image, 2000)}" style="${placeScan(edit)}"`)}
     <div class="crop">${Object.entries(HANDLES)
