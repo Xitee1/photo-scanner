@@ -778,6 +778,12 @@ input[type='range'] {
 .scan-progress .caption {
   color: inherit;
 }
+.scan-progress .progress {
+  background: #fff3;
+}
+.scan-progress .progress i {
+  background: #bbc3ff;
+}
 .glass.running {
   background: var(--surface-high);
 }
