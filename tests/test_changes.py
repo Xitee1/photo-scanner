@@ -320,3 +320,24 @@ def test_disk_could_not_save_a_file(tmp_path, monkeypatch):
             change_all(all_changes, base)
     all_changes.settle()
     assert not check(base)
+
+
+def test_disk_could_not_save_that_it_is_done(tmp_path, monkeypatch):
+    """What was replaced must still be there, and the app must not say that all is well."""
+    base = tmp_path / "photos"
+    all_changes, real = lay_files(base), changes.flush
+    done = base / FOLDER / "done.json"
+
+    def fail(path: Path) -> None:
+        if done.exists():
+            raise OSError(errno.EIO, "Input/output error")
+        real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(changes, "flush", fail)
+        for change in (lambda: change_all(all_changes, base), all_changes.settle):
+            with pytest.raises(OSError):
+                change()
+    texts = [path.read_text() for path in base.rglob("*") if path.is_file()]
+    assert all(text in texts for text in BEFORE.values())
+    assert start(base).settle() == "done" and check(base)

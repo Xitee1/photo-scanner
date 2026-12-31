@@ -35,16 +35,8 @@ FOLDER = ".photo-scanner"
 _SECOND = 1_000_000_000  # ns
 _SAME_TIME = 2 * _SECOND  # some drives round the time of a file
 _STAGED = re.compile(r"\.[0-9a-f]{32}\.part(\.\w+)?")
-_NOT_POSSIBLE = {
-    errno.EINVAL,
-    errno.ENOTSUP,
-    errno.EOPNOTSUPP,
-    errno.ENOSYS,
-    errno.EACCES,
-    errno.EPERM,
-    errno.EBADF,
-    errno.EISDIR,
-}
+_NOT_KNOWN = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+_NOT_FOR_FOLDERS = {errno.EACCES, errno.EPERM, errno.EBADF, errno.EISDIR}
 _NO_REPLACE, _AT_FDCWD = 1, -100  # see rename(2)
 
 
@@ -124,17 +116,17 @@ def look_again(folder: Path) -> None:
 def flush(path: Path) -> None:
     """Do not leave a file or folder in the memory of the computer. Raises OSError if it could not
     be written, but not if the drive does not know how to do this."""
-    is_folder = path.is_dir()
+    ignored = _NOT_KNOWN | (_NOT_FOR_FOLDERS if path.is_dir() else set())
     try:
         file = os.open(path, os.O_RDONLY)
     except OSError as error:
-        if is_folder and error.errno in _NOT_POSSIBLE:
+        if path.is_dir() and error.errno in ignored:
             return
         raise
     try:
         os.fsync(file)
     except OSError as error:
-        if error.errno not in _NOT_POSSIBLE:
+        if error.errno not in ignored:
             raise
     finally:
         os.close(file)
@@ -307,7 +299,7 @@ class Changes:
             is_written = True
             for old, new in change.moves:
                 rename(old, new)
-            for folder in {path.parent for move in change.moves for path in move}:
+            for folder in {path.parent for path in change.paths}:
                 if folder.is_dir():
                     flush(folder)
             self._begun.rename(self._done)
@@ -403,6 +395,8 @@ class Changes:
     def _settle(self) -> str | None:
         self._check()
         result = None
+        if is_there(self._done) or is_there(self._back):
+            flush(self._done.parent)  # nothing is erased before the drive has saved this
         if is_there(self._done):
             result = "done"
             self._finish(self._done)
