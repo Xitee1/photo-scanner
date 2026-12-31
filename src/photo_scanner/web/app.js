@@ -35,7 +35,7 @@ const view = {
   kind: 'photo',
   noted: undefined, // the open photo as the server knows it
   dialog: null,
-  wrong: null, // what was typed into a field and refused, with the reason
+  wrong: {}, // what was typed into fields and refused, with the reasons, by their names
   picker: null, // the open calendar for the date
   search: '',
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
@@ -285,16 +285,29 @@ function scannerSelect(name, label, options, value, reason) {
 }
 
 /** What was typed stays in the field with the reason why it is refused. */
-const wrongIn = (name) => (view.wrong?.name === name ? view.wrong : null);
-const refuse = (name, text) => (reason) => (view.wrong = { name, text, reason });
-const wrongAttributes = (name) => (wrongIn(name) ? `aria-invalid="true" aria-describedby="wrong-${name}"` : '');
-const wrongReason = (name) =>
-  wrongIn(name) ? `<div class="wrong" id="wrong-${name}" role="alert">${escape(view.wrong.reason)}</div>` : '';
+const refuse = (name, text) => (reason) => (view.wrong[name] = { text, reason });
+const CHECKED = ['name', 'taken', 'title'];
+
+/** Also while something is typed into the next field, when nothing else is replaced. */
+function showWrong() {
+  for (const field of $$(CHECKED.map((name) => `.field input[name=${name}]`).join())) {
+    const { reason = '' } = view.wrong[field.name] ?? {};
+    const place = field.closest('.field');
+    const shown = $('.wrong', place);
+    if (shown?.textContent === reason || (!shown && !reason)) continue;
+    shown?.remove();
+    field.setAttribute('aria-invalid', Boolean(reason));
+    if (!reason) continue;
+    const text = `<div class="wrong" id="wrong-${field.name}" role="alert">${escape(reason)}</div>`;
+    $('label', place).insertAdjacentHTML('afterend', text);
+    field.setAttribute('aria-describedby', `wrong-${field.name}`);
+  }
+}
 
 const input = (name, label, value) =>
   `<div class="field"><label><span>${label}</span>
-    <input name="${name}" value="${escape(wrongIn(name)?.text ?? value)}" autocomplete="off"
-      ${wrongAttributes(name)} /></label>${wrongReason(name)}</div>`;
+    <input name="${name}" value="${escape(view.wrong[name]?.text ?? value)}"
+      autocomplete="off" /></label></div>`;
 
 const toggle = (name, label, on, action = 'toggle') =>
   `<button class="switch" role="switch" aria-checked="${on}" data-action="${action}"
@@ -2159,8 +2172,8 @@ const lastDay = (date) => date + '-12-31'.slice(3 * (date.split('-').length - 1)
 /** ``isStamped`` marks a date that comes from the back of the photo, ``suggested`` may be one. */
 const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) => `<div class="field date">
     <label><span>${t('taken')}${isStamped ? `<i title="${t('stamped')}" aria-label="${t('stamped')}">${icon('stamp')}</i>` : ''}</span>
-      <input name="taken" value="${escape(wrongIn('taken')?.text ?? value)}" placeholder=" "
-        autocomplete="off" ${wrongAttributes('taken')} /></label>${wrongReason('taken')}
+      <input name="taken" value="${escape(view.wrong.taken?.text ?? value)}" placeholder=" "
+        autocomplete="off" /></label>
     ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}"`)}
     ${iconButton('picker', 'calendar', t('choose_date'), `data-value="${place}"
       aria-expanded="${view.picker?.place === place}"`)}
@@ -2350,7 +2363,7 @@ function chooseCell(value) {
 
 async function setDate(place, date, close) {
   if (close) closePicker();
-  view.wrong = null;
+  delete view.wrong.taken;
   if (place === 'dialog') {
     view.dialog.taken = dateText(date);
     return;
@@ -2499,7 +2512,11 @@ const isTyping = (element) =>
 
 function renderMain() {
   const main = $('#main');
-  if (isTyping(main)) return;
+  if (!isTyping(main)) showMain(main);
+  showWrong();
+}
+
+function showMain(main) {
   const photo = currentPhoto();
   if (view.edit?.kind === 'freshen' && freshenedPhoto()) {
     document.body.classList.remove('details-open');
@@ -2850,6 +2867,7 @@ function renderDialog() {
     first.focus();
     first.select(); // typing replaces the suggestion
   }
+  showWrong();
   showStreaks();
 }
 
@@ -3031,7 +3049,7 @@ function open(name, file = null) {
   chooseSlot(null);
   if (view.photo) view.seen = view.photo;
   Object.assign(view, { photo: name, file, glass: false, trash: null });
-  Object.assign(view, { edit: null, picker: null, wrong: null });
+  Object.assign(view, { edit: null, picker: null, wrong: {} });
   leaveReview();
 }
 
@@ -3081,7 +3099,7 @@ const actions = {
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
     const { kind, step: current, socket, isOld, back = null } = view.dialog;
-    Object.assign(view, { dialog: back, picker: null, wrong: null });
+    Object.assign(view, { dialog: back, picker: null, wrong: {} });
     socket?.close();
     if (kind === 'folder' && !back)
       view.returnFocus = `[data-action=${isOld ? 'menu' : 'ask-folder'}]`;
@@ -3146,7 +3164,7 @@ const actions = {
   },
   async 'rename-folder'() {
     const { title } = view.dialog;
-    view.wrong = null;
+    view.wrong = {};
     const body = { folder: view.folder, title };
     const done = await api('PATCH', 'folders', body, refuse('title', title));
     if (!done) return (view.dialog.isReady = false);
@@ -3161,7 +3179,7 @@ const actions = {
   },
   async 'make-folder'() {
     const { folder, title, back } = view.dialog;
-    view.wrong = null;
+    view.wrong = {};
     const made = await api('POST', 'folders', { folder, name: title }, refuse('title', title));
     if (!made) return (view.dialog.isReady = false); // the name is selected again
     view.dialog = back;
@@ -3260,7 +3278,7 @@ const actions = {
     const { names, taken, note, tags } = view.dialog;
     if (taken.trim() || note.trim() || tags.length) {
       const body = { names, taken, note: note.trim(), tags };
-      view.wrong = null;
+      view.wrong = {};
       const done = await api('POST', 'photos/describe', body, refuse('taken', taken));
       if (done === undefined) return;
     }
@@ -3620,9 +3638,12 @@ document.addEventListener('change', async ({ target }) => {
   } else {
     const { photo } = view;
     view.isRenaming = name === 'name';
-    view.wrong = null;
+    delete view.wrong[name];
     const change = { [name]: value.trim() };
-    const result = await savePhoto(photo, change, refuse(name, value));
+    const result = await savePhoto(photo, change, (reason) => {
+      if (view.photo === photo && CHECKED.includes(name)) refuse(name, value)(reason);
+      else showMessage(reason);
+    });
     view.isRenaming = false;
     if (result && result.name !== photo && view.photo === photo)
       open(result.name, view.file?.replace(titleOf(photo), titleOf(result.name)) ?? null);

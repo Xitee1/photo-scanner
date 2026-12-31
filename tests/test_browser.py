@@ -139,6 +139,15 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(taken).to_have_value("June 1974 – August 1974")
     expect(page.locator(".details").get_by_role("alert")).to_have_count(0)
     assert photos(app)["foto-0001"]["taken"] == "1974-06/1974-08"
+    name = page.locator(".details").get_by_role("textbox", name="Name")
+    name.fill("a/b")
+    name.press("Tab")
+    page.keyboard.type("1975")  # goes on in the next field, the reason is shown all the same
+    expect(page.locator(".details").get_by_role("alert")).to_contain_text("must not contain")
+    page.keyboard.press("Tab")
+    until(lambda: photos(app)["foto-0001"]["taken"] == "1975", "the date is not saved")
+    expect(page.locator(".details").get_by_role("alert")).to_contain_text("must not contain")
+    expect(name).to_have_value("a/b")
     page.keyboard.press("Escape")
     page.get_by_role("button", name="New folder").click()
     expect(page.get_by_role("dialog").get_by_role("textbox")).to_be_focused()

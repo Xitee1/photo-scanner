@@ -269,7 +269,7 @@ main:focus {
   border: 2px solid var(--primary);
   padding-left: 15px;
 }
-.field [aria-invalid] {
+.field [aria-invalid='true'] {
   border-color: var(--error);
 }
 .field .wrong {
