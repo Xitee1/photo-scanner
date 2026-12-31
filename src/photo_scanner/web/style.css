@@ -60,6 +60,10 @@ textarea {
   color: inherit;
   letter-spacing: inherit;
 }
+::placeholder {
+  color: var(--on-surface-variant);
+  opacity: 0.85;
+}
 button {
   border: 0;
   background: none;
@@ -1295,7 +1299,7 @@ input[type='range'] {
   width: 16px;
   height: 16px;
   border-radius: 8px;
-  background: #fff;
+  background: var(--on-primary);
   z-index: -1;
 }
 .badges {
