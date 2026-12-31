@@ -3620,24 +3620,25 @@ class Service:
         master = self.library.read_sidecar(self._photo(name)).get("master", {})
         return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
 
-    def freshen(self, names: list[str], look: Look) -> None:
+    def freshen(self, names: list[str], look: Look) -> list[str]:
         """Give photos the same settings, with everything at 0 none at all. The brightness may be
         their own one.
 
-        Only those that look different then are made again.
+        Only those that look different then are made again. Returns those that did not get them.
         """
         after = look if visible(look) else None
-        is_same = True
+        is_same, failed = True, []
         for name in dict.fromkeys(names):
             with self._lock:  # only for one at a time, this takes a while for many
                 try:
                     is_same &= not self._freshen(name, after, "automatic" in look)
                 except RequestError as error:  # the others still get them
-                    is_same = False
+                    failed.append(name)
                     self._message(error.key, **error.params)
-        if is_same:
+        if is_same and not failed:
             self._message("look_unchanged")
         self.emit_photos()
+        return failed
 
     def _freshen(self, name: str, after: Look | None, is_automatic: bool) -> bool:
         """Returns whether the photo looks different then."""

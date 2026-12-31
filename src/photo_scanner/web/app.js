@@ -4408,9 +4408,18 @@ const actions = {
     const { names, isAutomatic, strength } = view.edit;
     const look = chosenLook(view.edit);
     if (isAutomatic && names.length > 1) look.automatic = strength;
-    view.edit = null;
+    const chosen = new Set(view.selection);
+    const reopen = leaveEditor();
     if (!view.photo) view.selection.clear();
-    return api('PUT', 'photos/freshen', { names, look });
+    const { failed } = (await api('PUT', 'photos/freshen', { names, look })) ?? { failed: names };
+    const left = server.photos.filter(({ name, raws }) => failed.includes(name) && raws !== 'gone');
+    if (!left.length) return failed.length < names.length ? null : undefined;
+    const isOther = left.length < names.length; // the others have the settings already
+    const first = { index: 0, shown: null, original: null, suggested: null, wanted: null };
+    const edit = { names: left.map(({ name }) => name), ...(isOther && first) };
+    if (reopen(edit) && !view.photo) view.selection = chosen;
+    if (isOther && view.edit?.isAutomatic) adjustAutomatically({ onlyBrightness: true });
+    return isOther ? null : undefined;
   },
   'edit-turn'(degrees) {
     view.edit.turn = (view.edit.turn + Number(degrees) + 360) % 360;
@@ -4434,16 +4443,39 @@ const actions = {
   },
   async 'edit-save'() {
     const { image, turn, angle, fine, crop } = view.edit;
-    view.edit = null;
-    return api('PUT', `${photoPath(view.photo)}/edit`, {
+    const reopen = leaveEditor();
+    const saved = await api('PUT', `${photoPath(view.photo)}/edit`, {
       turn,
       angle: Number((angle + fine).toFixed(3)),
       crop_mm: crop.map((value) => Number(value.toFixed(2))),
       file: image.file,
       version: image.version,
     });
+    // The crop was drawn on this scan and fits no other one.
+    if (saved === undefined && isStillThere(image)) reopen();
+    return saved;
   },
 };
+
+/**
+ * Close the editor before the answer is there. Returns what opens it again with everything that was
+ * set, if it could not be saved and nothing else was opened meanwhile.
+ */
+function leaveEditor() {
+  const { edit, photo, folder } = view;
+  view.edit = null;
+  return (changes = {}) => {
+    const { dialog, glass, trash, review, slot } = view;
+    const isElsewhere = view.photo !== photo || view.folder !== folder || view.edit;
+    if (isElsewhere || dialog || glass || trash || review || slot) return false;
+    view.edit = Object.assign(edit, changes);
+    if (edit.kind === 'freshen') followSliders();
+    return true;
+  };
+}
+
+const isStillThere = ({ file, version }) =>
+  Boolean(currentPhoto()?.scans.some((scan) => scan.file === file && scan.version === version));
 
 /** Mark all of them, or if they are marked already none. */
 function keepScans(photos) {

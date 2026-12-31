@@ -1,5 +1,6 @@
 """One can always see whether something is going on, one test for each way to show it."""
 
+import contextlib
 import threading
 from collections.abc import Iterator
 
@@ -8,7 +9,9 @@ from playwright.sync_api import Page, expect
 
 from photo_scanner import export
 from photo_scanner.backs import NOTHING
+from photo_scanner.service import RequestError
 from tests import test_browser as browsing
+from tests.conftest import until
 from tests.test_browser import tile
 from tests.test_folders import put
 from tests.test_service import being_read, draw_photo, photos, scan
@@ -151,3 +154,28 @@ def test_a_note_tells_as_long_as_it_is_read(app):
     assert photos(app)["foto-0001"]["notes"][0]["reading"]
     app._on_back("mark", NOTHING)
     assert not photos(app)["foto-0001"]["notes"][0]["reading"]
+
+
+@pytest.mark.parametrize("editor", ["Crop and rotate", "Freshen up"])
+def test_an_editor_opens_again_if_nothing_was_saved(app, page, monkeypatch, editor):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name=editor).click()
+    slider = page.get_by_role("slider").first
+    slider.fill("20")
+    change = app._change
+
+    @contextlib.contextmanager
+    def fail(*args: object, **options: object) -> Iterator[None]:
+        raise RequestError("drive_full")
+        yield
+
+    monkeypatch.setattr(app, "_change", fail)
+    page.get_by_role("button", name="Save").click()
+    expect(page.locator("#snackbar")).to_contain_text("is full")
+    expect(slider).to_have_value("20")
+    monkeypatch.setattr(app, "_change", change)
+    page.get_by_role("button", name="Save").click()
+    expect(slider).to_have_count(0)
+    until(lambda: {"edited", "freshen"} & photos(app)["foto-0001"]["master"].keys())

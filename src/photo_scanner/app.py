@@ -686,9 +686,10 @@ def _get_freshened(name: str, look: Annotated[LookBody, Query()]) -> Response:
     return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-@app.put("/api/photos/freshen", status_code=202)
-def _put_freshen(body: FreshenBody) -> None:
-    service.freshen(body.names, body.look.model_dump(exclude_none=True))
+@app.put("/api/photos/freshen")
+def _put_freshen(body: FreshenBody) -> dict:
+    """The photos that could not get the settings stay as they are, a message tells why."""
+    return {"failed": service.freshen(body.names, body.look.model_dump(exclude_none=True))}
 
 
 @app.get("/api/photos/{name:path}/spot")
