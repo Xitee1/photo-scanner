@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from photo_scanner import epson, usb
 from photo_scanner.sane import backend_of
@@ -32,7 +32,6 @@ class Backend:
     # Bulk endpoint to read from when a scanner is stuck. If a query was cut off, for example
     # because its process was killed, the scanner may not answer any more until this is done.
     drain_endpoint: int | None = None
-    max_group_pixels: int | None = None  # across the glass, including margins
 
 
 BACKENDS = {
@@ -70,11 +69,7 @@ BACKENDS = {
 
 def special(device: str) -> Backend:
     """The entry for a device, given by its SANE name."""
-    backend = BACKENDS.get(backend_of(device), Backend())
-    if device.startswith("epkowa:interpreter:"):
-        # Leave room for the extra columns in the V330's table in one USB transfer.
-        return replace(backend, max_group_pixels=65520 // 6 - 320)
-    return backend
+    return BACKENDS.get(backend_of(device), Backend())
 
 
 def may_hang(usb_ids: Iterable[str]) -> bool:

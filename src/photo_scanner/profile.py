@@ -33,7 +33,6 @@ class Profile:
         self.capabilities = capabilities
         self.glass = Area(0, 0, capabilities.width, capabilities.height)
         backend = special(found.name)
-        self.max_group_pixels = backend.max_group_pixels
         self.return_seconds = backend.return_seconds
         self.times = Times(_folder(self.id) / "times.yaml", backend.times)
         self.light = load_light(self.id)

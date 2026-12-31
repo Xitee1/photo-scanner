@@ -1055,24 +1055,6 @@ def passes(photos: list[Area], join: float = 0) -> list[list[Area]]:
     return groups
 
 
-def narrow_passes(
-    group: list[Area], wanted: dict[Area, Area], width: float
-) -> Iterator[list[Area]]:
-    """Keep neighbouring photos together up to this width in mm. Never divide a photo."""
-    together: list[Area] = []
-    for photo in sorted(group, key=lambda p: wanted[p].left):
-        area = wanted[photo]
-        if together and area.right - wanted[together[0]].left > width:
-            yield together
-            together = []
-        together.append(photo)
-        if area.width > width:
-            yield together
-            together = []
-    if together:
-        yield together
-
-
 def with_margin(photo: Area, others: list[Area], margin: float, glass: Area) -> Area:
     """The lid around a photo belongs to its scan, up to the middle to the next one."""
     left = top = right = bottom = margin

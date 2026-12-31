@@ -7,7 +7,7 @@ waits for the carriage of the one before.
 import json
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -42,7 +42,7 @@ class Device:
         return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=self.part.shape[0])
     def scan(self, path, on_start, on_progress, should_stop):
         note("start")
-        if v330 and self.top > 100:  # only the second photo
+        if v330 and self.top > 100:  # the second pass covers two photos
             note("second")
             if not reopening or (folder / "twice").exists():
                 os.write(2, b"V330 recovery: reply received after 512 zero bytes\\n"
@@ -122,13 +122,19 @@ scanner_process.main()
 @pytest.fixture
 def app(tmp_path, monkeypatch, request):
     glass = np.full((round(297 / 25.4 * 300), round(210 / 25.4 * 300), 3), 225, np.uint8)
-    for seed, top in ((0, 200), (1, 1900)):  # below each other, this takes two passes
+    places = [(500, 200), (500, 1900)]  # below each other, this takes two passes
+    abilities = ABILITIES
+    v330 = getattr(request, "param", None) == "v330"
+    if v330:
+        places.append((1500, 1900))  # next to the second photo, in the same pass
+        abilities = replace(ABILITIES, dpi_x=[75, 2400], dpi_y=[75, 150])
+    for seed, (left, top) in enumerate(places):
         photo = (place(draw_photo(60, 45, seed=seed), 1).image // 257).astype(np.uint8)
-        glass[top : top + len(photo), 500 : 500 + photo.shape[1]] = photo
+        glass[top : top + len(photo), left : left + photo.shape[1]] = photo
     np.save(tmp_path / "glass.npy", glass)
     script = tmp_path / "driver.py"
     script.write_text(
-        DRIVER.replace("CAPABILITIES", json.dumps(asdict(ABILITIES))).replace("HOME", str(HOME))
+        DRIVER.replace("CAPABILITIES", json.dumps(asdict(abilities))).replace("HOME", str(HOME))
     )
     monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
@@ -138,7 +144,7 @@ def app(tmp_path, monkeypatch, request):
     monkeypatch.setattr(scanner, "RETRY_SECONDS", 0.1)
     monkeypatch.setitem(backends.BACKENDS, "fake", backends.Backend(return_seconds=HOME))
     ports = {"001:004": "1234:5678"}
-    if getattr(request, "param", None) == "v330":
+    if v330:
         (tmp_path / "v330").touch()
         ports["001:004"] = "04b8:0142"
         monkeypatch.setattr(usb, "drain", lambda address, endpoint: 0)
@@ -190,7 +196,9 @@ def test_only_the_failed_pass_is_repeated(app, result, monkeypatch):
         repeat = steps.index("prepare", reopened)
         assert calls[repeat][0] >= calls[reopened][0] + HOME
         assert "pressed" not in steps[steps.index("timeout") : repeat]
-    assert len(app.photos_state()["photos"]) == (2 if result == "ok" else 1)
+    photos = app.photos_state()["photos"]
+    assert len(photos) == (3 if result == "ok" else 1)
+    assert all(len(photo["scans"]) == 1 for photo in photos)
     if result == "unavailable":
         assert app.scanner.is_stuck
     else:
