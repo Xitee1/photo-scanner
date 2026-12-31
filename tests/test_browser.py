@@ -536,9 +536,10 @@ def test_text_from_the_back_goes_into_the_note(app, page):
     scan(page, app, "Scan note")
     note = app.library.folder / "foto-0001-note-1.tif"
     app._being_read["first"] = note
-    app._on_back("first", Reading([], False, "At the lake"))
+    app._on_back("first", Reading(["1974-07-14"], False, "At the lake"))
     tile(page, "foto-0001").click()
-    page.get_by_role("button", name="Notes and details").click()
+    page.get_by_role("button", name="Check date").click()
+    expect(page.locator(".details").get_by_role("button", name="14 July 1974")).to_be_visible()
     field = page.get_by_role("textbox", name="Note")
     field.fill("Anna")
     suggested = page.get_by_role("group", name="Use the text from the back")

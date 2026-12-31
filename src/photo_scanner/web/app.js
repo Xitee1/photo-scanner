@@ -1418,8 +1418,15 @@ function viewer(photo) {
         attributes: `data-value="${escape(photo.name)}" title="${t(`check_${reason}_why`)}" ${locked}`,
       })
     : '';
+  const checkDate =
+    photo.check.includes('date') && !file && !view.details
+      ? button('details', t('check_date'), 'text', {
+          iconName: 'stamp',
+          attributes: `title="${t('check_date')}"`,
+        })
+      : '';
   // What is there for every picture is on the right, so that it always keeps its place.
-  const tools = `${confirm}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
+  const tools = `${confirm}${checkDate}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', needsRaws('crop'), lockedRaws) : ''}
     ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}
