@@ -1028,6 +1028,8 @@ def test_deletes_the_selected_photos_with_the_keyboard(app, page, album):
 def test_a_line_separates_what_looks_like_one_photo(app, page):
     lay_together(app, (draw_photo(), 80, 60, 0), (draw_photo(seed=7), 80, 105, 0))
     scan(page, app)
+    expect(page.locator(".start").get_by_role("alert")).to_contain_text("too close together")
+    scan(page, app, "Scan anyway")
     tile(page, "foto-0001").click()
     page.get_by_role("button", name="Scan 1").click()
     page.get_by_role("button", name="Separate photos in this scan").click()
