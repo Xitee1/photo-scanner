@@ -7,6 +7,9 @@ import yaml
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.settings import make_folder, write_text
 
+# A scanner may be slower than usual, for example while its lamp gets warm.
+SPARE_SECONDS = 30
+
 
 class Times:
     """Seconds before the first line and per line, for every resolution."""
@@ -26,6 +29,15 @@ class Times:
         """Seconds for a whole scan of ``height`` mm, None if not known."""
         times = self._get(dpi)
         return times and times[0] + times[1] * height * dpi[1] / MM_PER_INCH
+
+    def silence(self, dpi: tuple[int, int], share: float) -> float | None:
+        """Seconds without a new line after which something is wrong, None if not known.
+
+        Some scanners send nothing before the end. The time until then grows with the ``share`` of
+        the glass that is scanned, and the learned one may be that of a small photo.
+        """
+        times = self._get(dpi)
+        return times and SPARE_SECONDS + times[0] * (1 + 4 * share)
 
     def learn(self, dpi: tuple[int, int], marks: list[tuple[float, int]]) -> None:
         """Use a finished scan: seconds since the start and the number of lines until then."""

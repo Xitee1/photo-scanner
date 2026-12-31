@@ -1343,7 +1343,8 @@ class Service:
             raise ScanStopped("stopped")
         if scanner.linear:  # 8 bit without a tone curve are too few for the shadows
             depth = max(scanner.depths)
-        samples = self.scanner.scan(area, dpi, color, depth, on_progress=progress)
+        silence = self.profile.times.silence(dpi, area.height / self.profile.glass.height)
+        samples = self.scanner.scan(area, dpi, color, depth, on_progress=progress, silence=silence)
         self.live.rest()
         self.emit(self.scanner_state())
         if self._stopping:

@@ -87,7 +87,7 @@ class DrawnScanner:
     def scans_ended(self) -> None:
         pass
 
-    def scan(self, area, dpi, color, depth, *, on_progress):
+    def scan(self, area, dpi, color, depth, *, on_progress, silence=None):
         self.stopped = False
         dpi_x, dpi_y = dpi
         rows = slice(round(area.top * PX), round(area.bottom * PX))

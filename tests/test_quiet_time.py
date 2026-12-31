@@ -12,7 +12,7 @@ from dataclasses import asdict
 import numpy as np
 import pytest
 
-from photo_scanner import backends, orientation, scanner, settings, usb
+from photo_scanner import backends, orientation, scanner, settings, times, usb
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.service import Request, Service
 from tests.conftest import draw_photo, place, until
@@ -42,6 +42,8 @@ class Device:
         note("start")
         if (folder / "hangs").exists():
             time.sleep(600)
+        while (folder / "pauses").exists():
+            time.sleep(0.1)
         on_start(self.part.shape[1], self.part.shape[0], 3, 8)
         written = self.part[:-9] if (folder / "short").exists() else self.part
         with open(path, "wb", buffering=0) as file:
@@ -181,6 +183,24 @@ def test_a_scanner_that_does_not_stop(app, monkeypatch):
     assert not app.scanner_state()["stuck"]
     app.request(Request("photo"))
     until(lambda: app.photos_state()["photos"])
+
+
+def test_tells_that_a_scanner_sends_nothing(app, monkeypatch):
+    """Nobody has stopped the scan, and nothing is ended. If lines come after all, it goes on."""
+    app.request(Request("photo"))  # now the app knows how long this scanner takes
+    until(lambda: app.scanner_state()["phase"] == "idle" and app.photos_state()["photos"])
+    monkeypatch.setattr(times, "SPARE_SECONDS", 0.5)
+    (app.folder / "pauses").touch()
+    process = app.scanner._process
+    app.request(Request("photo"))
+    until(lambda: app.scanner_state()["stuck"])
+    time.sleep(0.5)
+    assert process.poll() is None and app.scanner_state()["phase"] == "searching"
+    assert app.scanner.connected
+    (app.folder / "pauses").unlink()
+    until(lambda: not app.scanner_state()["stuck"])
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    assert not app.scanner_state()["troubles"]
 
 
 def test_a_late_answer_to_a_stop(app, monkeypatch):

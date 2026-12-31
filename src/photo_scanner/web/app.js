@@ -206,6 +206,7 @@ function receive({ type, ...data }) {
       if (isSaved && view.slot !== 'note') view.kind = 'photo';
     }
     if (phase === 'returning' && data.phase === 'idle' && data.ready) playTone('ready');
+    if (isRunning() && data.stuck && !server.scanner.stuck) playTone('failed');
     server.scanner = data;
     showProgress();
     showLive();
@@ -583,6 +584,7 @@ function renderSide() {
     </div>
     <div class="start">
       ${canScan || isConnecting ? '' : troubleBox(notReady())}
+      ${running && scanner.stuck ? troubleBox(t('stuck')) : ''}
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}
@@ -677,8 +679,9 @@ function showProgress() {
     scanning: withPercent(t(key, { n: photos })),
     returning: queued ? t('queued') : isDone ? t('returning') : '',
   };
-  const text = stopping ? t(stuck ? 'stuck' : 'stopping') : phases[phase];
-  for (const element of $$('[data-status]')) element.textContent = text;
+  const text = stopping ? t('stopping') : phases[phase];
+  for (const element of $$('[data-status]')) // a dialog covers the box with the reason
+    element.textContent = stuck && isRunning() && element.closest('#dialog') ? t('stuck') : text;
   for (const bar of $$('[data-progress]')) {
     bar.hidden = !text;
     bar.firstChild.style.width = `${isDone ? 100 : percent}%`;

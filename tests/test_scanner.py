@@ -86,6 +86,15 @@ def test_scan_that_arrives_at_once(tmp_path):
     assert times.scan((300, 300), 50) == pytest.approx(7)
 
 
+def test_how_long_a_scanner_may_send_nothing(tmp_path):
+    times = Times(tmp_path / "times.yaml", backends.BACKENDS["epkowa"].times)
+    small, whole = 80 / 297, 1
+    assert 26 + 30 <= times.silence((2400, 1200), small) < 100  # the first line takes 26 s
+    assert times.silence((600, 600), small) is None  # nobody knows this scanner yet
+    times.learn((600, 600), [(20.0, 900)])  # a small photo that came as a whole
+    assert times.silence((600, 600), whole) > 20 * whole / small
+
+
 def test_usb_address():
     assert usb.address("epkowa:interpreter:001:007") == "001:007"
     assert usb.address("net:host:genesys:libusb:001:007") is None

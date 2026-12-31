@@ -130,6 +130,24 @@ def test_asks_for_the_next_photo_only_if_this_one_is_scanned(app, page, ends):
     wait(app)
 
 
+def test_a_scanner_that_sends_nothing_is_shown(app, page):
+    go_on = threading.Event()
+    app.scanner.on_line = lambda: go_on.wait(20)
+    app.scanner.lay(draw_photo(), 2)
+    side = page.locator("#side")
+    side.get_by_role("button", name="Scan", exact=True).click()
+    expect(side.get_by_role("button", name="Stop")).to_be_visible()
+    app.scanner.is_stuck = True
+    app.emit(app.scanner_state())
+    expect(side.get_by_role("alert")).to_contain_text("The scanner does not answer")
+    expect(side.get_by_role("button", name="Stop")).to_be_enabled()
+    app.scanner.is_stuck = False
+    app.emit(app.scanner_state())
+    expect(side.get_by_role("alert")).to_have_count(0)
+    go_on.set()
+    wait(app)
+
+
 def test_opens_other_folders_during_a_scan(app, page):
     app.new_folder("", "Album")
     go_on = threading.Event()

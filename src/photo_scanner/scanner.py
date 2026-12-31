@@ -542,13 +542,26 @@ class Scanner:
                 self.is_stuck = False
                 self._on_change()
 
-    def _next_event(self) -> dict:
-        """Of the running scan. A driver that does not come back cannot follow a stop."""
+    def _next_event(self, silence: float | None) -> dict:
+        """Of the running scan. A driver that does not come back cannot follow a stop.
+
+        Without a stop the user is told after ``silence`` seconds, and everything else goes on.
+        """
+        begun = time.monotonic()
         while True:
             try:
-                return self._events.get(timeout=0.5)
+                event = self._events.get(timeout=0.5)
+                if self.is_stuck and event["event"] == "progress" and not self._stopped_at:
+                    self.is_stuck = False
+                    self._on_change()
+                return event
             except queue.Empty:
                 stopped = self._stopped_at
+                is_silent = silence is not None and time.monotonic() - begun > silence
+                if not stopped and is_silent and not self.is_stuck:
+                    log.warning("%s sends nothing any more", self.current.label)
+                    self.is_stuck = True
+                    self._on_change()
                 if not stopped or time.monotonic() - stopped < STOP_SECONDS or self.is_stuck:
                     continue
                 log.warning("%s does not stop", self.current.label)
@@ -569,10 +582,12 @@ class Scanner:
         depth: int,
         *,
         on_progress: Callable[[np.ndarray, int], None],
+        silence: float | None = None,
     ) -> np.ndarray:
         """Scan ``area`` and return the samples as (height, width, channels).
 
-        ``on_progress`` gets the lines that have arrived and the number of all lines.
+        ``on_progress`` gets the lines that have arrived and the number of all lines. After
+        ``silence`` seconds without a new line the scanner counts as stuck until one comes.
         """
         self._is_home.clear()
         self._stopped_at = None
@@ -592,7 +607,7 @@ class Scanner:
                     depth=depth,
                 )
                 while True:
-                    event = self._next_event()
+                    event = self._next_event(silence)
                     match event["event"]:
                         case "prepared":
                             log.info(
