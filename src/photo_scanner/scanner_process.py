@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 
+from photo_scanner.backends import special
 from photo_scanner.flatbed import Flatbed
 from photo_scanner.sane import SaneError, Stopped, find_devices
 
@@ -68,6 +69,8 @@ def _serve(name: str, send: Callable[..., None]) -> None:
     # From the first scan until the app says that the carriage is home, nothing is asked. A scanner
     # may hang if it gets a question while it is not ready for one.
     is_listening = True
+    return_seconds = special(name).return_seconds
+    home_at = 0.0  # when the carriage is back from the last scan
 
     while True:
         try:
@@ -86,11 +89,23 @@ def _serve(name: str, send: Callable[..., None]) -> None:
             continue
         is_listening = False
         try:
-            _scan(flatbed, command, send, stop.is_set)
+            # Preparing a scan already sends commands, the scanner may hang if it still moves.
+            _wait_until(home_at, stop.is_set)
+            try:
+                _scan(flatbed, command, send, stop.is_set)
+            finally:
+                home_at = time.monotonic() + return_seconds
         except Stopped:
             send("stopped")
         except SaneError as error:
             send("failed", message=str(error))
+
+
+def _wait_until(moment: float, should_stop: Callable[[], bool]) -> None:
+    while time.monotonic() < moment:
+        if should_stop():
+            raise Stopped("stopped")
+        time.sleep(0.1)
 
 
 def _scan(
