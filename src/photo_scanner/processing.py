@@ -325,6 +325,16 @@ def _picture_edge(profile: np.ndarray, paper: _Line, px: float) -> np.ndarray:
     return result
 
 
+def _level(profile: np.ndarray, paper: _Line, border: float, px: float) -> float:
+    """How bright the paper is between its edge and where the picture may begin."""
+    rows = np.arange(len(profile))
+    offsets = np.arange(round(0.5 * px), max(round(0.5 * px) + 1, round(border - 0.5 * px)))
+    columns = np.rint(paper.at(rows))[:, None] + offsets
+    columns = np.clip(columns, 0, profile.shape[1] - 1).astype(int)
+    # The darkest tenth shows whether a part of the picture is there.
+    return float(np.percentile(profile[rows[:, None], columns].mean(axis=2), 10))
+
+
 def _corners(sides: dict[str, _Line], width: int, height: int) -> np.ndarray:
     """Corners from left/right as x(y) and top/bottom as y(x)."""
 
@@ -389,6 +399,7 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
         "bottom": straight[::-1].transpose(1, 0, 2),
     }
     paper: dict[str, _Line] = {}
+    profiles: dict[str, tuple[np.ndarray, _Line]] = {}
     hard_edge: dict[str, _Line] = {}
     picture: dict[str, _Line] = {}
     for side, view in views.items():
@@ -406,13 +417,21 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
             return _Line(line.slope, line.offset - line.slope * rows.start + begin, line.support)
 
         paper[side] = shifted(edge)
+        profiles[side] = profile, edge
         hard_edge[side] = shifted(_sharpest_step(profile, edge, px))
         if inner and inner.support > 0.4 and abs(inner.slope - edge.slope) < 0.05:
             picture[side] = shifted(inner)
 
     sides, inset = paper, 0.5
-    if len(picture) >= 3:
-        opposite = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
+    opposite = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
+    borders = [picture[side].offset - paper[side].offset for side in picture]
+    is_framed = len(picture) >= 3
+    # Snow at an edge looks like the border. Two sides are enough if the others look like one too.
+    if len(picture) == 2 and opposite[next(iter(picture))] not in picture:
+        levels = [_level(*profiles[side], min(borders), px) for side in views]
+        is_even = abs(borders[0] - borders[1]) < 0.8 * px and min(borders) > 1.5 * px
+        is_framed = is_even and min(levels) > 0.55 and max(levels) - min(levels) < 0.06
+    if is_framed:
         for side in set(opposite) - set(picture):  # assume the border is even
             other = opposite[side]
             border = picture[other].offset - paper[other].offset

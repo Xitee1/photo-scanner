@@ -4,7 +4,7 @@ import pytest
 
 from photo_scanner import images, processing
 from photo_scanner.processing import Scan
-from tests.conftest import DPI, display, draw_photo, place
+from tests.conftest import DPI, PAPER, display, draw_photo, place
 
 
 def similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -45,6 +45,22 @@ def test_cuts_off_the_paper_border(photo, angle):
 def test_keeps_the_paper_border(photo):
     geometry = processing.find_geometry(place(photo, 1.5), cut_border=False)
     assert geometry.crop[2:] == pytest.approx((100, 70), abs=1.5)
+
+
+@pytest.mark.parametrize("border", [4, 0])
+def test_snow_at_two_edges(photo, border):
+    """It is as bright as the border, so that is only seen at the other two."""
+    width, height = photo.shape[1], photo.shape[0]
+    photo = draw_photo(border=0)
+    photo[height * 5 // 9 :] = photo[:, width * 7 // 9 :] = 0.93  # snow with a slope
+    edge = round(border * DPI / 25.4)
+    if edge:
+        framed = np.full_like(photo, PAPER)
+        framed[edge:-edge, edge:-edge] = photo[edge:-edge, edge:-edge]
+        photo = framed
+    geometry = processing.find_geometry(place(photo, 1.5), cut_border=True)
+    assert geometry.angle == pytest.approx(-1.5, abs=0.2)
+    assert geometry.crop[2:] == pytest.approx((99 - 2 * border, 69 - 2 * border), abs=1)
 
 
 def test_photo_without_border():
