@@ -10,6 +10,7 @@ from tests.camera import Camera, scene, sheet
 from tests.conftest import CHROMIUM, draw_photo, only_if
 from tests.test_browser import tile, until
 from tests.test_imports import LAMP, file_of
+from tests.test_raws import put, put_original
 from tests.test_service import wait
 
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
@@ -99,3 +100,29 @@ def test_pictures_come_in_with_and_without_the_mouse(app, page):
     assert shown.shape[0] > shown.shape[1]
     assert (app.library.folder / "foto-0002-1.jpg").read_bytes() == second
     assert images.read_dpi(app.library.folder / "foto-0002.tif")
+
+
+def test_originals_of_a_camera_are_never_chosen_with_others(app, page):
+    put(app, "a")
+    put_original(app, "b")
+    put(app, "c")
+    app.emit_photos()
+    page.get_by_role("button", name="More").click()
+    page.get_by_role("menuitem", name="Delete raw scans").click()
+    delete, question = (
+        page.locator("[data-action=ask-delete-raws]"),
+        page.get_by_role("alertdialog"),
+    )
+    expect(delete).to_contain_text("of 2 photos")
+    page.locator(".open[data-value=a]").click()
+    page.locator(".open[data-value=c]").click(modifiers=["Shift"])  # b lies between them
+    page.locator(".open[data-value=a]").click(modifiers=["Shift"])
+    expect(delete).to_contain_text("of 2 photos")
+    delete.click()
+    expect(question.get_by_role("alert")).to_have_count(0)
+    question.get_by_role("button", name="Cancel").click()
+    page.locator(".open[data-value=b]").click()
+    delete.click()
+    expect(question.get_by_role("alert")).to_contain_text("1 original from the camera, of b")
+    question.get_by_role("button", name="Delete raw scans").click()
+    until(lambda: not any(photo["scans"] for photo in app.photos_state()["photos"]), "still there")

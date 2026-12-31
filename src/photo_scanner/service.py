@@ -4813,9 +4813,15 @@ class Service:
             return "more"
         return "check_turn" if master.get("check_turn") else None
 
-    def delete_raws(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
+    def delete_raws(
+        self,
+        names: Iterable[str],
+        shown: dict[str, str] | None = None,
+        originals: Collection[str] = (),
+    ) -> None:
         """Move the scans of finished photos to the trash. The masters stay as they are. Photos that
-        do not have the version any more that was shown keep their scans."""
+        do not have the version any more that was shown keep their scans, and also those with files
+        of a camera, unless they are among the ``originals``. Such a file may show a whole page."""
         with self._lock:
             names = self._from_one_folder(names)
             if not self.library.is_folder(folder_of(names[0])):
@@ -4825,9 +4831,15 @@ class Service:
             free = [n for n in names if not self._is_busy(n) and n not in self._expected()]
             self._tidied = set(free)  # nothing may change them until this is done
             self._moving.update(free)
-        self._start(self._tidying, self._delete_raws, names, free, shown)
+        self._start(self._tidying, self._delete_raws, names, free, shown, {*originals})
 
-    def _delete_raws(self, names: list[str], free: list[str], shown: dict[str, str] | None) -> None:
+    def _delete_raws(
+        self,
+        names: list[str],
+        free: list[str],
+        shown: dict[str, str] | None,
+        originals: set[str],
+    ) -> None:
         folder, ready = folder_of(names[0]), {}
 
         def tell(done: int) -> None:
@@ -4849,6 +4861,8 @@ class Service:
                     return None
                 sidecar = self.library.read_sidecar(photo)
                 if self._why_not(photo, sidecar, {path.name: files[path] for path in files}):
+                    return None
+                if name not in originals and any("view" in one for one in sidecar["scans"]):
                     return None
                 if images.digest(photo.master) != sidecar["master_digest"]:
                     return None

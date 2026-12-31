@@ -47,6 +47,15 @@ def put(app: Service, name: str, *, scans: int = 2, value: int = 1, **master: ob
     app.library.write_sidecar(name, as_made_by_the_app(app, name, data))
 
 
+def put_original(app: Service, name: str) -> None:
+    """A finished photo whose only scan is the file of a camera."""
+    put(app, name, scans=1)
+    photo = app.library.photo(name)
+    sidecar = app.library.read_sidecar(photo)
+    sidecar["scans"][0] |= {"view": [0, 0, 12, 0, 12, 10, 0, 10], "pixels": [12, 10]}
+    app.library.write_sidecar(name, sidecar)
+
+
 def files(app: Service) -> dict[str, tuple]:
     folder = app.library.folder
     return {
@@ -436,3 +445,15 @@ def test_notices_a_file_that_was_cut_off(tmp_path, file):
     for size in (0, 5, len(data) // 2, len(data) - 1):
         path.write_bytes(data[:size])
         assert not images.is_complete(path)
+
+
+def test_the_files_of_a_camera_are_only_deleted_if_they_were_named(app):
+    """They may show the whole page of an album, and there may be nothing else of it."""
+    put(app, "a")
+    put_original(app, "b")
+    assert {photo["raws"] for photo in photos(app).values()} == {"ready"}
+    delete(app, "a", "b")
+    assert (len(photos(app)["a"]["scans"]), len(photos(app)["b"]["scans"])) == (0, 1)
+    app.delete_raws(["b"], originals=["b"])
+    app._tidying.submit(lambda: None).result()
+    assert not photos(app)["b"]["scans"]

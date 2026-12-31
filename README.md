@@ -44,8 +44,9 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   snow or a white sky looks like the album page under it. Then more is kept rather than less.
 - **Detects crops again** from the raw scans, for one photo or several at once. Photos that you have
   cropped yourself stay as they are.
-- **Delete raw scans** of many finished photos at once to save space. Masters, notes and entries
-  stay, and photos that you mark keep their scans.
+- **Delete raw scans** of many finished photos at once to save space. Files of a camera are only
+  deleted if you choose them one by one. Masters, notes and entries stay, and photos that you mark
+  keep their scans.
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
   a year or a period like `1960–1965`, `1970s` or `summer 1974`. Immich and other programs read the

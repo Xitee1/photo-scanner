@@ -2242,6 +2242,9 @@ const NOT_READY = [
   ...['cut_off', 'check_crop', 'check_turn', 'more'],
 ];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
+/** The file of a camera may show a whole page, so it is never chosen together with others. */
+const hasOriginal = ({ scans }) => scans.some(({ imported }) => imported);
+const isRawByScanner = (photo) => canLoseRaws(photo) && !hasOriginal(photo);
 /** Nothing as long as only the other photos are shown. */
 const chosenForReview = () =>
   view.review.only
@@ -2296,6 +2299,7 @@ function reviewItem(photo) {
           : ''
       }
       ${isReady || isKept ? '' : `<div class="to-check">${icon('warning')}<span>${t(`raws_${raws}`)}</span></div>`}
+      ${isReady && hasOriginal(photo) ? `<div class="to-check">${icon('camera')}<span>${t('camera_original')}</span></div>` : ''}
     </div>
     <div class="name caption"><span title="${title}">${title}</span><span class="spacer"></span>
       ${iconButton('keep-photo', isKept ? 'pinned' : 'pin', t('keep_scans'), `${id} aria-pressed="${isKept}"`)}
@@ -4049,9 +4053,10 @@ function drawArea(event) {
   };
 }
 
-const confirmDialog = ({ title, text, action, label = t('delete') }) =>
+const confirmDialog = ({ title, text, warning, action, label = t('delete') }) =>
   `<div class="dialog small" role="alertdialog" tabindex="-1" aria-label="${escape(title)}">
     <h2>${escape(title)}</h2>${text ? `<p>${escape(text)}</p>` : ''}
+    ${warning ? troubleBox(escape(warning)) : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${action === 'merge' ? button(action, t('combine'), 'text') : button(action, label, 'text danger')}
     </div></div>`;
@@ -4603,47 +4608,52 @@ const actions = {
     else open(name);
   },
   pick(name, { shiftKey } = {}) {
-    const names = server.photos
-      .filter(view.review ? canLoseRaws : isFound)
-      .map((photo) => photo.name);
-    const [from, to] = [names.indexOf(view.anchor), names.indexOf(name)];
+    const photos = server.photos.filter(view.review ? canLoseRaws : isFound);
+    const [from, to] = [view.anchor, name].map((one) => photos.findIndex((photo) => photo.name === one));
     if (shiftKey && view.selection.size && from >= 0) {
-      const range = names.slice(Math.min(from, to), Math.max(from, to) + 1);
-      for (const other of range) view.selection.add(other);
+      const range = photos.slice(Math.min(from, to), Math.max(from, to) + 1);
+      const isMeant = (photo) => !view.review || photo.name === name || !hasOriginal(photo);
+      for (const photo of range.filter(isMeant)) view.selection.add(photo.name);
     } else if (!view.selection.delete(name)) view.selection.add(name);
     view.anchor = name;
   },
   'clear-selection': () => view.selection.clear(),
   'select-all'() {
-    const found = server.photos.filter(view.review ? canLoseRaws : isFound);
+    const found = server.photos.filter(view.review ? isRawByScanner : isFound);
     view.selection = new Set(found.map(({ name }) => name));
   },
   review() {
     if (view.review) return leaveReview();
     view.review = { only: null };
-    view.selection = new Set(server.photos.filter(canLoseRaws).map(({ name }) => name));
+    view.selection = new Set(server.photos.filter(isRawByScanner).map(({ name }) => name));
   },
   'review-only'(name) {
     view.review.only = view.review.only === name ? null : name;
   },
   'ask-delete-raws'() {
-    const names = chosenForReview().map(({ name }) => name);
+    const photos = chosenForReview();
+    const names = photos.map(({ name }) => name);
+    const originals = photos.filter(hasOriginal).map(({ name }) => name);
+    const n = photos.flatMap(({ scans }) => scans).filter(({ imported }) => imported).length;
+    const lost = { n, names: originals.map(titleOf).map(whole).join(', ') };
     view.dialog = {
       kind: 'confirm',
       title: t(names.length === 1 ? 'delete_raws_title_one' : 'delete_raws_title', {
         n: names.length,
       }),
       text: t('delete_raws_text'),
+      warning: n && t(n === 1 ? 'delete_original' : 'delete_originals', lost),
       action: 'delete-raws',
       label: t('delete_raws_label'),
       photos: asShown(names),
+      originals,
     };
   },
   'delete-raws'() {
-    const { photos } = view.dialog;
+    const { photos, originals } = view.dialog;
     leaveReview();
     leaveDialog();
-    return api('POST', 'photos/delete_raws', { photos });
+    return api('POST', 'photos/delete_raws', { photos, originals });
   },
   'clear-search'() {
     clearSearch();

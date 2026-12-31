@@ -189,7 +189,7 @@ def test_pictures_are_added_combined_separated_and_deleted_like_scans(app):
     originals = [(folder / f"foto-000{n}-1.jpg").read_bytes() for n in (2, 3)]
     assert originals[0] == originals[1] == file_of(both, view)
 
-    app.delete_raws(["foto-0002"])
+    app.delete_raws(["foto-0002"], originals=["foto-0002"])
     app._tidying.submit(lambda: None).result(60)
     assert not (folder / "foto-0002-1.jpg").exists()
     app.undo(next(e["undo"] for e in reversed(app.events) if e["key"] == "raws_deleted"))

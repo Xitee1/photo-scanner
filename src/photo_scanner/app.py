@@ -114,6 +114,10 @@ class ShownBody(BaseModel):
     photos: dict[str, str] = Field(min_length=1)  # versions by names, as they were shown
 
 
+class RawsBody(ShownBody):
+    originals: list[str] = []  # photos that lose the files of a camera, as they were shown
+
+
 class EraseBody(BaseModel):
     entries: dict[str, str] = Field(min_length=1)  # versions by keys, as they were shown
 
@@ -694,8 +698,8 @@ def _put_done(body: DoneBody) -> None:
 
 
 @app.post("/api/photos/delete_raws", status_code=202)
-def _post_delete_raws(body: ShownBody) -> None:
-    service.delete_raws(body.photos, body.photos)
+def _post_delete_raws(body: RawsBody) -> None:
+    service.delete_raws(body.photos, body.photos, body.originals)
 
 
 @app.post("/api/photos/delete", status_code=204)
