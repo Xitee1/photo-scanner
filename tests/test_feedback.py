@@ -206,3 +206,65 @@ def test_the_scan_tells_that_it_compares(app, page, gate, monkeypatch):
     gate.open()
     expect(side.get_by_role("alert")).to_contain_text("foto-0001 is already scanned like this")
     expect(side.locator("[data-progress]")).not_to_contain_class("endless")
+
+
+def test_what_is_saved_waits_in_line(app, page, gate, monkeypatch):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    started = []
+
+    def make(name: str) -> None:
+        started.append(name)
+        run(name)
+
+    run = app._make
+    monkeypatch.setattr(app._masters, "_run", make)
+    gate.hold(monkeypatch, app._masters, "_run")
+    monkeypatch.setattr(app._masters, "_fits", lambda need, free: not app._masters._running)
+
+    def save(name: str, contrast: int) -> None:
+        tile(page, name).click()
+        page.get_by_role("button", name="Freshen up").click()
+        page.locator("[data-freshen=contrast]").fill(str(contrast))
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator(".edit")).to_have_count(0)
+        until(lambda: photos(app)[name]["master"].get("freshen", {}).get("contrast") == contrast)
+        page.get_by_role("button", name="Back to overview").click()
+
+    save("foto-0001", 20)
+    save("foto-0002", 40)
+    save("foto-0002", 60)  # takes the place of the one before
+    working = page.locator(".item .busy:not(.waiting)")
+    expect(page.locator(".item", has=tile(page, "foto-0001"))).to_contain_text("Calculating master")
+    expect(page.locator(".item", has=tile(page, "foto-0002"))).to_contain_text("Waiting")
+    gate.open(2)
+    expect(working).to_have_count(0)
+    assert started == ["foto-0001", "foto-0002"]
+
+
+def test_a_photo_that_could_not_be_saved_is_offered_again(app, page, gate, monkeypatch):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+
+    def fail(name: str, *args: object) -> None:
+        raise RequestError("drive_full")
+
+    gate.hold(monkeypatch, app, "_make")
+    monkeypatch.setattr(app._masters, "_run", app._make)
+    monkeypatch.setattr(app, "_make_master", fail)
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Freshen up").click()
+    contrast = page.locator("[data-freshen=contrast]")
+    contrast.fill("40")
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="Back to overview").click()
+    tile(page, "foto-0002").click()
+    gate.open()
+    expect(page.locator("#snackbar")).to_contain_text(
+        "foto-0001: The drive with the photos is full"
+    )
+    expect(page.locator(".toolbar b")).to_have_text("foto-0002.tif")
+    page.get_by_role("button", name="Open again").click()
+    expect(contrast).to_have_value("40")

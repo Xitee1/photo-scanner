@@ -1523,10 +1523,10 @@ def test_same_look_for_several_photos(app):
     # The colour cast makes no difference for the grey one, but is kept with it.
     more = look | {"cast": 90}
     assert calculated(names, more, more) == {"foto-0001", "foto-0002"}
-    app._moving.add("foto-0002")  # is being calculated, the others still get the settings
-    app.freshen(names, ORIGINAL)
+    app._moving.add("foto-0002")  # is being changed, the others still get the settings
+    [failed] = app.freshen(names, ORIGINAL)
     app._moving.discard("foto-0002")
-    assert "photo_busy" in [event.get("key") for event in app.events]
+    assert failed["name"] == "foto-0002" and failed["key"] == "photo_busy"
     wait(app)
     assert [name for name in names if "freshen" in photos(app)[name]["master"]] == ["foto-0002"]
     # With everything at 0 the picked colour does not matter.

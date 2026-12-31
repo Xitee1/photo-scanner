@@ -120,17 +120,18 @@ const count = { asked: 0, shown: 0 };
 /**
  * What the actions do, for a while longer than the others. ``names`` are the photos that show it,
  * otherwise the button does. ``isLasting`` tells that it is only over once the masters are ready,
- * and nobody waits for it any more if its editor ``edit`` was closed.
+ * and nobody waits for it any more if its editor ``edit`` was closed. What was ``saved`` in an editor
+ * only shows on the photos, as the editor is closed at once and another one can be opened.
  */
 const shownPhotos = () => Object.keys(view.dialog.photos);
 const WORK = {
   'edit-automatic': () => ({ text: 'detecting_crop', edit: view.edit }),
   'freshen-automatic': () => ({ edit: view.edit }),
-  'edit-save': () => ({ names: [view.photo], text: 'master_busy', isLasting: true }),
-  'freshen-save': () => ({ names: view.edit.names, text: 'master_busy', isLasting: true }),
+  'edit-save': () => ({ names: [view.photo], text: 'master_busy', isLasting: true, saved: view.edit }),
+  'freshen-save': () => ({ names: view.edit.names, text: 'master_busy', isLasting: true, saved: view.edit }),
   'detect-crops': () => ({ names: [...view.selection], text: 'detecting_crop', isLasting: true }),
   separate: () => ({ names: [view.photo], text: 'searching', isLasting: true }),
-  'line-save': () => ({ names: [view.photo], text: 'separating', isLasting: true }),
+  'line-save': () => ({ names: [view.photo], text: 'separating', isLasting: true, saved: view.edit }),
   split: () => ({ names: [view.photo], text: 'saving' }),
   merge: () => ({ names: shownPhotos(), text: 'combining' }),
   move: () => ({ names: shownPhotos(), text: 'moving' }),
@@ -155,16 +156,10 @@ function named(name, begin) {
     current = null;
   }
 }
-/** Several places have a button that only says "Save". */
-const NAMES = {
-  'edit-save': 'crop',
-  'freshen-save': 'freshen',
-  'line-save': 'separate',
-  describe: 'describe',
-};
+/** That button only says "Save". The editors tell their names themselves, see ``saveEdit``. */
 const nameOf = (action, button) =>
-  NAMES[action]
-    ? t(NAMES[action])
+  action === 'describe'
+    ? t('describe')
     : (button?.ariaLabel ?? button?.textContent.trim().replace(/\s+/g, ' '));
 
 /** Actions that did not reach the app. They are told once the connection is there again. */
@@ -190,8 +185,10 @@ const taskOf = (name) => [...tasks].findLast(({ open }) => open.includes(name));
 
 /** Do what a button says, and show it there or on the photos until it is over. */
 async function run(action, value, event) {
-  if (!REPEATED.includes(action) && [...tasks].some(isSame(action, value))) return;
-  const task = { action, value, names: [], begun: performance.now(), seen: new Set() };
+  const isBegun = [...tasks].filter(isSame(action, value)).some((task) => buttonOf(task));
+  if (!REPEATED.includes(action) && isBegun) return;
+  const { photo, dialog } = view;
+  const task = { action, value, photo, dialog, names: [], begun: performance.now(), seen: new Set() };
   Object.assign(task, WORK[action]?.());
   task.open = task.names; // those that are not ready yet
   const button = event?.target.closest('[data-action]') ?? buttonOf(task);
@@ -222,6 +219,7 @@ function endTasks() {
     const isOver = isShown && !(task.isLasting && task.open.length);
     if (!task.isAnswered || (task.hasWorked && !isOver)) continue;
     tasks.delete(task);
+    if (task.saved && task.hasWorked) forgetSaved(task.saved);
     // For screen readers, why something was refused is in a message.
     if (isLate(task.begun)) fill($('#spoken'), task.hasWorked && task.text ? t('done') : '');
   }
@@ -285,9 +283,16 @@ function progressTexts() {
   return texts;
 }
 
-const buttonOf = ({ action, value }) => {
+/** The button that shows it. The same one for another photo or in another dialog is free. */
+const buttonOf = ({ action, value, photo, dialog, names, saved }) => {
+  if (saved) return undefined;
   const which = value === undefined ? '' : `[data-value="${CSS.escape(value)}"]`;
-  return [...$$(`[data-action="${action}"]${which}`)].find((one) => one.checkVisibility());
+  const isHere = (one) => {
+    if ($('#dialog').contains(one)) return dialog === view.dialog;
+    return $('#main').contains(one) ? photo === view.photo : !names.length;
+  };
+  const buttons = [...$$(`[data-action="${action}"]${which}`)];
+  return buttons.find((one) => one.checkVisibility() && isHere(one));
 };
 
 /** Comes after everything that replaces parts of the page. */
@@ -312,6 +317,10 @@ function showTasks() {
     const isDetecting = [...tasks].some(({ action, begun }) => action === 'edit-automatic' && isLate(begun));
     const text = isDetecting ? 'detecting_crop' : edit?.waits && isLate(edit.waits) ? 'busy' : null;
     fill(over, text ? busyBox(t(text)) : '');
+  }
+  for (const button of $$('[data-action=edit-again]')) {
+    button.disabled = Boolean(view.edit); // what is set there would be lost
+    button.title = view.edit ? t('finish_first') : '';
   }
   showSaving();
   const texts = progressTexts();
@@ -496,7 +505,11 @@ function followRename(from, to) {
   view.order = view.order.map((name) => (name === from ? to : name));
   if (view.anchor === from) view.anchor = to;
   if (view.selection.delete(from)) view.selection.add(to);
+  for (const entry of new Set([...saves.values(), ...offers.values()])) followSaved(entry, from, to);
+  if (saves.has(from)) saves.set(to, saves.get(from));
+  saves.delete(from);
   for (const task of tasks) {
+    if (task.photo === from) task.photo = to;
     for (const key of ['names', 'open'])
       task[key] = task[key].map((name) => (name === from ? to : name));
     if (task.seen.has(from)) task.seen.add(to);
@@ -554,7 +567,10 @@ async function sendChange(entry, onError) {
     await new Promise((go) => setTimeout(go, pause));
   }
 }
-addEventListener('beforeunload', (event) => unsaved.length && event.preventDefault());
+addEventListener(
+  'beforeunload',
+  (event) => (unsaved.length || notSent.length) && event.preventDefault(),
+);
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
   `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
@@ -576,7 +592,8 @@ let isOutdated = false; // the app was updated and has other ones
 /** Load the new page, but nothing that somebody has begun gets lost. */
 function followUpdate() {
   const isEntering = document.activeElement.matches('input:not([type=range]),textarea');
-  const isWaiting = unsaved.length || turns.size || Object.keys(view.wrong).length;
+  const isWaiting =
+    unsaved.length || turns.size || notSent.length || offers.size || Object.keys(view.wrong).length;
   const isReading = $('#snackbar [data-kind=error]');
   if (!isOutdated || isEntering || isWaiting || isReading) return;
   if (view.dialog || view.edit || view.picker) return;
@@ -611,6 +628,7 @@ const steady = ({ live, done, reading, outlines, ...others }) => JSON.stringify(
 function receive({ type, ...data }) {
   if (type === 'message') {
     if (data.key === 'only_one_photo' && openLine(data.params)) return;
+    if (data.photo) return masterFailed(data.photo, messageText(data));
     showMessage(messageText(data), { undo: data.undo });
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
@@ -677,6 +695,7 @@ function receive({ type, ...data }) {
     if (before) showNewFile(before);
     searchChanged();
     followTurns();
+    for (const go of whenLoaded.splice(0)) setTimeout(go);
     if (!loaded) followAddress();
     else noteArrival(known, hadPending);
     loaded = true;
@@ -1272,6 +1291,16 @@ const isBusy = (photo) =>
   photo.busy ||
   Boolean(taskOf(photo.name)) ||
   (!photo.master && !photo.scans.length && isExpecting(photo));
+/** Its crop and its look can be changed, also while its master waits or is made. */
+const canEdit = (photo) =>
+  photo.editable &&
+  Boolean(photo.master) &&
+  ![...tasks].some(({ open, saved }) => !saved && open.includes(photo.name));
+/** It waits until those before it are ready. */
+const isQueued = (photo) => {
+  const { saved } = taskOf(photo.name) ?? {};
+  return photo.queued || Boolean(saved && notSent.some(({ edit }) => edit === saved));
+};
 /** Shows the progress. */
 const showsBusy = (photo) => lasts(photo.name, isBusy(photo));
 
@@ -1315,7 +1344,7 @@ function gridItem(photo) {
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
-      ${showsBusy(photo) && !turned ? busyBox(busyText(photo)) : ''}${checkStrip(photo)}
+      ${showsBusy(photo) && !turned ? photoBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;
   return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(place) };
@@ -1360,14 +1389,16 @@ async function sendTurns() {
     const { name, file, open, sent, isSending } = entry;
     const photo = server.photos.find((other) => other.name === name);
     if (!photo) turns.delete(key);
-    if (!photo || sent || isSending || photo.busy) continue;
+    if (!photo || sent || isSending || isBusy(photo)) continue;
     // The name may change, and nothing can be entered while the picture is being turned.
     if (unsaved.some((change) => change.name === name)) continue;
     if (open % 360 === 0) {
       turns.delete(key);
       continue;
     }
-    Object.assign(entry, { isSending: true, sent: open, open: 0 });
+    // Another master may have come since the click.
+    const { version } = photo.notes.find((other) => other.file === file) ?? photo.master ?? {};
+    Object.assign(entry, { isSending: true, sent: open, open: 0, version, wasBusy: false });
     const label = t(`turn_${file ? 'note' : 'photo'}_${(open + 360) % 360 === 270 ? 'left' : 'right'}`);
     const done = await named(label, () =>
       api('POST', `${photoPath(name)}/turn`, { degrees: open, file }),
@@ -1393,8 +1424,12 @@ function followTurns() {
 }
 
 /** A scan that cannot be saved is safe on the computer until the folder is there again. */
-const busyText = ({ name, waits }, key = 'busy') =>
-  t(waits ? 'waits' : (taskOf(name)?.text ?? key));
+const busyText = (photo, key = 'busy') => {
+  if (photo.waits) return t('waits');
+  return isQueued(photo) ? t('queued_photo') : t(taskOf(photo.name)?.text ?? key);
+};
+/** Over a photo, without any movement as long as it waits. */
+const photoBox = (photo, text) => busyBox(text, isQueued(photo) ? 'quiet' : '');
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
@@ -2036,9 +2071,9 @@ function viewer(photo) {
   const isNote = notes.includes(file);
   const locked = busy ? busyText(photo) : '';
   const turned = turnedBy(photo.name, isNote ? file.file : undefined);
-  const lockedTurn = turned ? '' : locked;
+  const lockedTurn = turned || canEdit(photo) ? '' : locked;
   const isGone = photo.raws === 'gone';
-  const lockedRaws = isGone ? t('raws_needed') : locked;
+  const lockedRaws = isGone ? t('raws_needed') : canEdit(photo) ? '' : locked;
   const remove = file
     ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), '', locked);
@@ -2087,7 +2122,7 @@ function viewer(photo) {
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
   const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
-    ${isShown && !turned ? busyBox(busyText(photo, 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
+    ${isShown && !turned ? photoBox(photo, busyText(photo, 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
@@ -2103,7 +2138,7 @@ function viewer(photo) {
       ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
-      ${tile(master, t('master'), '', busy ? t('master_busy') : '', '', showsBusy(photo) ? busyBox() : '')}<hr />
+      ${tile(master, t('master'), '', busy ? busyText(photo, 'master_busy') : '', '', showsBusy(photo) ? photoBox(photo, '') : '')}<hr />
       ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }), '', isReading(note) ? t('reading_back') : '')).join('')}
@@ -2495,7 +2530,7 @@ const isGray = () => freshenedPhoto().master?.color === 'gray';
 /** Open the editor for photos that get the same settings, or automatically their own ones. */
 function startFreshening(names) {
   const chosen = server.photos.filter(({ name }) => names.includes(name));
-  const waiting = chosen.filter(({ master, scans, busy }) => busy || (scans.length && !master));
+  const waiting = chosen.filter((photo) => (photo.busy || photo.scans.length) && !canEdit(photo));
   const finished = chosen.filter((photo) => !waiting.includes(photo) && !photo.master?.crop_mm);
   const list = (photos) => photos.map(({ name }) => titleOf(name)).join(', ');
   if (waiting.length) showMessage(t('not_downloaded', { names: list(waiting) }));
@@ -3767,14 +3802,21 @@ const READING = 80; // ms for every letter
  * A new message takes the place of the last one of its kind, only those with an undo button stay.
  * They stay for as long as it takes to read them, and while the mouse or the keyboard is there.
  */
-function showMessage(text, { undo, isError = false } = {}) {
+function showMessage(text, { undo, again = '', isError = false } = {}) {
   const message = document.createElement('div');
   message.innerHTML = `<span>${escape(text)}</span>
-    ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${escape(undo)}"` }) : ''}`;
+    ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${escape(undo)}"` }) : ''}
+    ${
+      again
+        ? button('edit-again', t('open_again'), 'text', { attributes: `data-value="${again}"` }) +
+          iconButton('drop-offer', 'close', t('close'), `data-value="${again}"`)
+        : ''
+    }`;
   const kind = isError ? 'error' : 'text';
-  Object.assign(message.dataset, { undo: undo ?? '', kind });
-  if (!undo) $(`#snackbar [data-undo=""][data-kind=${kind}]`)?.remove();
+  Object.assign(message.dataset, { undo: undo ?? '', kind, again });
+  if (!undo && !again) $(`#snackbar [data-undo=""][data-again=""][data-kind=${kind}]`)?.remove();
   $('#snackbar').append(message);
+  if (again) return; // or what was set would be lost
   const leave = () => {
     if (message.matches(':hover, :focus-within')) return setTimeout(leave, 1000);
     message.remove();
@@ -4317,11 +4359,13 @@ const actions = {
   'line-turn': turnLine,
   async 'line-save'() {
     const { file, version, points } = view.edit;
-    const reopen = leaveEditor();
-    const line = points.flat().map((share) => Number(share.toFixed(5)));
-    const saved = await api('POST', `${photoPath(view.photo)}/separate`, { file, version, line });
-    if (saved === undefined && isStillThere({ file, version })) reopen();
-    return saved;
+    const shares = points.flat().map((share) => Number(share.toFixed(5)));
+    const saving = saveEdit([view.photo], 'separate', ([name], fail) =>
+      api('POST', `${photoPath(name)}/separate`, { file, version, line: shares }, fail),
+    );
+    const { entry, answer, reason } = await saving;
+    if (answer === undefined) notSaved(entry, entry.names, reason);
+    return answer;
   },
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
 
@@ -4472,21 +4516,19 @@ const actions = {
   'freshen-pick': () => (view.edit.picking = !view.edit.picking),
   'freshen-help': () => (view.edit.help = !view.edit.help),
   async 'freshen-save'() {
-    const { names, isAutomatic, strength } = view.edit;
+    const { isAutomatic, strength, names: all } = view.edit;
     const look = chosenLook(view.edit);
-    if (isAutomatic && names.length > 1) look.automatic = strength;
-    const chosen = new Set(view.selection);
-    const reopen = leaveEditor();
+    if (isAutomatic && all.length > 1) look.automatic = strength;
+    const saving = saveEdit(all, 'freshen', (names, fail) =>
+      api('PUT', 'photos/freshen', { names, look }, fail),
+    );
     if (!view.photo) view.selection.clear();
-    const { failed } = (await api('PUT', 'photos/freshen', { names, look })) ?? { failed: names };
-    const left = server.photos.filter(({ name, raws }) => failed.includes(name) && raws !== 'gone');
-    if (!left.length) return failed.length < names.length ? null : undefined;
-    const isOther = left.length < names.length; // the others have the settings already
-    const first = { index: 0, shown: null, original: null, suggested: null, wanted: null };
-    const edit = { names: left.map(({ name }) => name), ...(isOther && first) };
-    if (reopen(edit) && !view.photo) view.selection = chosen;
-    if (isOther && view.edit?.isAutomatic) adjustAutomatically({ onlyBrightness: true });
-    return isOther ? null : undefined;
+    const { entry, answer, reason } = await saving;
+    if (!answer) return notSaved(entry, entry.names, reason);
+    const { failed } = answer;
+    const reasons = [...new Set(failed.map(messageText))].join(' ');
+    if (failed.length) notSaved(entry, failed.map(({ name }) => name), reasons);
+    return failed.length < entry.names.length ? null : undefined;
   },
   'edit-turn'(degrees) {
     view.edit.turn = (view.edit.turn + Number(degrees) + 360) % 360;
@@ -4510,39 +4552,138 @@ const actions = {
   },
   async 'edit-save'() {
     const { image, turn, angle, fine, crop } = view.edit;
-    const reopen = leaveEditor();
-    const saved = await api('PUT', `${photoPath(view.photo)}/edit`, {
+    const change = {
       turn,
       angle: Number((angle + fine).toFixed(3)),
       crop_mm: crop.map((value) => Number(value.toFixed(2))),
-      file: image.file,
       version: image.version,
-    });
-    // The crop was drawn on this scan and fits no other one.
-    if (saved === undefined && isStillThere(image)) reopen();
-    return saved;
+    };
+    const saving = saveEdit([view.photo], 'crop', ([name], fail) =>
+      api('PUT', `${photoPath(name)}/edit`, { ...change, file: image.file }, fail),
+    );
+    const { entry, answer, reason } = await saving;
+    if (answer === undefined) notSaved(entry, entry.names, reason);
+    return answer;
+  },
+  'drop-offer': (id) => dropOffer(id),
+  /** Go to a photo that could not be saved, with everything that was set for it. */
+  async 'edit-again'(id) {
+    const entry = offers.get(id);
+    dropOffer(id);
+    if (view.folder !== entry.folder) {
+      await goTo(entry.folder);
+      if (!loaded) await new Promise((go) => whenLoaded.push(go));
+    }
+    if (entry.photo && !server.photos.some(({ name }) => name === entry.photo))
+      return showMessage(t('message_unknown_photo', { name: titleOf(entry.photo) }), { isError: true });
+    open(entry.photo);
+    openAgain(entry);
   },
 };
 
+// --- Saving what was set in an editor ----------------------------------------
+
+/** What was set, until the masters show it, by the names of the photos. A later one replaces it. */
+const saves = new Map();
+/** What the app does not have yet, one after the other in the order in which it was saved. */
+const notSent = [];
+let sending = Promise.resolve();
+/** What could not be saved and can be opened again, by the ids of the messages that say so. */
+const offers = new Map();
+const whenLoaded = []; // goes on when the photos of a folder are there
+
 /**
- * Close the editor before the answer is there. Returns what opens it again with everything that was
- * set, if it could not be saved and nothing else was opened meanwhile.
+ * Close the editor and save what was set, after everything that was saved before. ``send`` gets the
+ * names of the photos, as they may have others meanwhile, and what takes the reason of a refusal.
  */
-function leaveEditor() {
+async function saveEdit(names, title, send) {
   const { edit, photo, folder } = view;
+  const entry = { edit, photo, folder, names, selection: new Set(view.selection) };
   view.edit = null;
-  return (changes = {}) => {
-    const { dialog, glass, trash, review, slot } = view;
-    const isElsewhere = view.photo !== photo || view.folder !== folder || view.edit;
-    if (isElsewhere || dialog || glass || trash || review || slot) return false;
-    view.edit = Object.assign(edit, changes);
-    if (edit.kind === 'freshen') followSliders();
-    return true;
-  };
+  for (const name of names) {
+    saves.set(name, entry);
+    for (const [id, offer] of offers) if (offer.names.includes(name)) dropOffer(id);
+  }
+  notSent.push(entry);
+  let reason;
+  const answer = sending.then(async () => {
+    notSent.splice(notSent.indexOf(entry), 1);
+    render();
+    return named(t(title), () => send(entry.names, (text) => (reason = text)));
+  });
+  sending = answer.catch(() => {});
+  return { entry, answer: await answer, reason };
 }
 
-const isStillThere = ({ file, version }) =>
-  Boolean(currentPhoto()?.scans.some((scan) => scan.file === file && scan.version === version));
+function forgetSaved(edit) {
+  for (const [name, entry] of saves) if (entry.edit === edit) saves.delete(name);
+}
+
+function followSaved(entry, from, to) {
+  const follow = (name) => (name === from ? to : name);
+  Object.assign(entry, { names: entry.names.map(follow), photo: follow(entry.photo) });
+  if (entry.edit.names) entry.edit.names = entry.edit.names.map(follow);
+}
+
+/** A crop or a line was drawn on this scan and fits no other one. */
+function fits({ edit, names }) {
+  const photos = server.photos.filter(({ name }) => names.includes(name));
+  if (edit.kind === 'freshen') return photos.some(({ raws }) => raws !== 'gone');
+  const { file, version } = edit.image ?? edit;
+  return photos.some(({ scans }) =>
+    scans.some((scan) => scan.file === file && scan.version === version),
+  );
+}
+
+/** Open the editor with what was set, unless something else is open meanwhile. */
+function openAgain(entry) {
+  const { edit, photo, folder, names, selection } = entry;
+  const { dialog, glass, trash, review, slot } = view;
+  if (view.photo !== photo || view.folder !== folder || view.edit) return false;
+  if (dialog || glass || trash || review || slot || !fits(entry)) return false;
+  view.edit = edit;
+  if (edit.kind !== 'freshen') {
+    if (edit.kind === 'line') view.file = edit.file;
+    return true;
+  }
+  if (names.length < edit.names.length) {
+    // The others have the settings already.
+    const first = { index: 0, shown: null, original: null, suggested: null, wanted: null };
+    Object.assign(edit, { names, ...first });
+    if (edit.isAutomatic) adjustAutomatically({ onlyBrightness: true });
+  }
+  if (!photo) view.selection = new Set(selection);
+  followSliders();
+  return true;
+}
+
+/** Open the editor again, or offer it if somebody is busy with something else. */
+function notSaved(entry, names, reason = t('not_saved')) {
+  const edit = { ...entry.edit, isLoading: false, wanted: null, waits: null };
+  const left = { ...entry, edit, names: entry.names.filter((name) => names.includes(name)) };
+  for (const name of left.names) if (saves.get(name) === entry) saves.delete(name);
+  if (openAgain(left)) return void showMessage(reason, { isError: true });
+  const isNamed = left.names.every((name) => reason.includes(titleOf(name)));
+  const text = isNamed ? reason : `${left.names.map(titleOf).join(', ')}: ${reason}`;
+  if (left.folder === view.folder && !fits(left)) return void showMessage(text, { isError: true });
+  const id = String(Math.random());
+  offers.set(id, left);
+  showMessage(text, { isError: true, again: id });
+  showTasks();
+}
+
+/** What was saved is there, but the master could not be made with it. */
+function masterFailed(name, reason) {
+  const entry = saves.get(name);
+  if (entry) return notSaved(entry, [name], reason);
+  const title = titleOf(name);
+  showMessage(reason.includes(title) ? reason : `${title}: ${reason}`, { isError: true });
+}
+
+function dropOffer(id) {
+  offers.delete(id);
+  $(`#snackbar [data-again="${id}"]`)?.remove();
+}
 
 /** Mark all of them, or if they are marked already none. */
 function keepScans(photos) {

@@ -353,6 +353,14 @@ def _rounded(geometry: Geometry) -> Automatic:
     return {"angle": round(geometry.angle, 3), "crop_mm": crop}
 
 
+def _place_of(sidecar: Sidecar) -> tuple:
+    """What the picture of a master shows, apart from how it is freshened."""
+    master = sidecar.get("master", {})
+    numbers = (master.get("angle", 0), *master.get("crop_mm", []))
+    files = tuple(sorted(entry["file"] for entry in sidecar.get("scans", [])))
+    return master.get("turn", 0), *(round(number, 2) for number in numbers), files
+
+
 def _accept_edges(sidecar: Sidecar) -> None:
     for entry in sidecar.get("scans", []):
         entry.pop("cut_off", None)
@@ -1279,7 +1287,10 @@ class Service:
             "raws": self._raws_state(photo, sidecar, album.files),
             "busy": photo.name in self._waiting
             or photo.name in self._moving
-            or any(path in self._unsaved for path in photo.scans.values()),
+            or not self._has_files(photo),
+            # Its master waits for others, and it can be edited until it is there.
+            "queued": self._masters.is_waiting(photo.name),
+            "editable": photo.name not in self._moving and self._has_files(photo),
             "waits": any(self._unsaved[path].is_told for path in self._unsaved.keys() & files),
             "master": master,
             "scans": [file_state(path, number) for number, path in photo.scans.items()],
@@ -2859,6 +2870,7 @@ class Service:
 
     def _make(self, name: str) -> None:
         """A job for the threads that make the masters."""
+        self.emit_photos()  # it does not wait any more
         try:
             if name in self._separations:
                 self._separate(name, *self._separations[name])
@@ -2877,7 +2889,8 @@ class Service:
     def _tell_once(self, name: str, error: RequestError) -> None:
         """What has failed is tried again and again, but nobody wants to read it every time."""
         if name not in self._told:
-            self._message(error.key, **error.params)
+            message = {"key": error.key, "params": error.params, "undo": None}
+            self.emit({"type": "message", **message, "photo": name})
         if name in self._halted:
             self._told.add(name)
 
@@ -2968,6 +2981,7 @@ class Service:
         master_path = self.library.folder / f"{name}{self.settings.suffix}"
         image = images.to_bits(result, depth)
         new.files[master_path] = self._prepare_file(master_path, image, (dpi, dpi))
+        digest = images.digest(new.files[master_path])  # reads all of it, so without the lock
         check()
 
         master.update(
@@ -2999,7 +3013,6 @@ class Service:
             # Files of others may tell more than their picture.
             scanned = {entry["file"] for entry in sidecar["scans"] if "scanned" in entry}
             infos = {place: size_and_time(temporary) for place, temporary in new.files.items()}
-            digest = images.digest(new.files[master_path])
             for path, file in new.reads.items():
                 for entry in sidecar["scans"]:
                     if entry["file"] == path.name:
@@ -3025,6 +3038,7 @@ class Service:
                 self._changes[name] += 1
                 raise _Changed from error
             self._deletions.pop(name, None)
+            plain.place = _place_of(now)
             self._keep_plain(name, master_path, plain)
             self._emptied.pop(name, None)
             return lambda: self._judge(name, sidecar, added)
@@ -3134,6 +3148,17 @@ class Service:
         """A photo to change. ``calculating`` allows it also while the master is made, or while a
         new scan is on the way."""
         return self._checked(name, self.library.find(name), calculating)
+
+    def _photo_to_edit(self, name: str) -> Photo:
+        """One whose crop or look is changed. This may happen while its master waits or is made,
+        because it is made again then. Only new scans need their files first."""
+        photo = self._photo(name, calculating=True)
+        if not self._has_files(photo):
+            raise RequestError("photo_busy", name=name)
+        return photo
+
+    def _has_files(self, photo: Photo) -> bool:
+        return not any(path in self._unsaved for path in photo.scans.values())
 
     def _photos(self, names: list[str], *, calculating: Collection[str] = ()) -> list[Photo]:
         """The same for several with a single look at their folder. ``calculating`` are those for
@@ -3545,7 +3570,7 @@ class Service:
         shown: tuple[str, str] | None = None,
     ) -> None:
         """``shown`` are the name and the version of the scan on which the crop was drawn."""
-        photo = self._photo(name)
+        photo = self._photo_to_edit(name)
         self._check_raws(photo)
         if not photo.scans:
             raise RequestError("no_scans", name=name)
@@ -3563,11 +3588,12 @@ class Service:
         _accept_edges(sidecar)
         with self._change(masters=[name]) as change:
             self._put_sidecar(change, photo, sidecar)
+        self._told.discard(name)  # somebody waits for it now
         self._ask_rebuild(name)
 
     def detect(self, name: str) -> Automatic:
         """How a photo would be cropped by itself now, for the editor."""
-        photo = self._photo(name)
+        photo = self._photo_to_edit(name)
         self._check_raws(photo)
         if not photo.scans:
             raise RequestError("no_scans", name=name)
@@ -3586,12 +3612,15 @@ class Service:
     @_alone
     def detect_crops(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
         """Look for the edges of photos again. Those that somebody has cropped stay as they are."""
-        photos = self._photos(self._from_one_folder(names))
+        names = self._from_one_folder(names)
+        photos = self._photos(names, calculating=names)
         self._check_shown(photos, shown)
         detection = Detection(set())
         for photo in photos:
             try:
                 self._check_raws(photo)
+                if not self._has_files(photo):
+                    raise RequestError("photo_busy", name=photo.name)
                 if not photo.scans:
                     raise RequestError("no_scans", name=photo.name)
                 need, most = self._memory_for(photo.scans.values()), all_memory()
@@ -3707,34 +3736,44 @@ class Service:
 
     def plain(self, name: str) -> Plain:
         """The small version of a master that is not freshened, for the editor."""
-        photo = self._photo(name)
+        photo = self._photo_to_edit(name)
         self._check_raws(photo)
         if not photo.scans or not photo.master:
             raise RequestError("no_scans", name=name)
+        if known := self._known_plain(photo):  # does not wait for another photo
+            return known
         with self._plain_lock:
-            known = self._plain.get((name, photo.master.stat().st_mtime_ns))
-            if known:
+            if known := self._known_plain(photo):
                 return known
             sidecar = self.library.read_sidecar(photo)
-            master = sidecar.get("master", {})
-            if "freshen" in master:  # then only the scans show the print
+            place, master = _place_of(sidecar), sidecar.get("master", {})
+            # Only the scans show the print then, or what was changed since the master was made.
+            if "freshen" in master or name in self._waiting:
                 result = np.rot90(self._combine(name, sidecar).picture, -master["turn"] // 90)
-                plain = Plain(images.to_bits(result, self._depth(sidecar)))
+                plain = Plain(images.to_bits(result, self._depth(sidecar)), place)
             else:
-                plain = Plain(images.read(photo.master))
+                plain = Plain(images.read(photo.master), place)
             self._keep_plain(name, photo.master, plain)
             return plain
 
+    def _known_plain(self, photo: Photo) -> Plain | None:
+        """The master may be older than what was saved, but then it has to show the same place."""
+        known = self._plain.get((photo.name, photo.master.stat().st_mtime_ns))
+        if known and photo.name in self._waiting:
+            return known if known.place == _place_of(self.library.read_sidecar(photo)) else None
+        return known
+
     def spot(self, name: str, x: float, y: float, size: float) -> list[float]:
         """The Lab colour of a place in the master that is not freshened."""
-        master = self.library.read_sidecar(self._photo(name)).get("master", {})
+        master = self.library.read_sidecar(self._photo_to_edit(name)).get("master", {})
         return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
 
-    def freshen(self, names: list[str], look: Look) -> list[str]:
+    def freshen(self, names: list[str], look: Look) -> list[dict]:
         """Give photos the same settings, with everything at 0 none at all. The brightness may be
         their own one.
 
-        Only those that look different then are made again. Returns those that did not get them.
+        Only those that look different then are made again. Returns those that did not get them,
+        and why.
         """
         after = look if visible(look) else None
         is_same, failed = True, []
@@ -3743,8 +3782,7 @@ class Service:
                 try:
                     is_same &= not self._freshen(name, after, "automatic" in look)
                 except RequestError as error:  # the others still get them
-                    failed.append(name)
-                    self._message(error.key, **error.params)
+                    failed.append({"name": name, "key": error.key, "params": error.params})
         if is_same and not failed:
             self._message("look_unchanged")
         self.emit_photos()
@@ -3752,7 +3790,7 @@ class Service:
 
     def _freshen(self, name: str, after: Look | None, is_automatic: bool) -> bool:
         """Returns whether the photo looks different then."""
-        photo = self._photo(name)
+        photo = self._photo_to_edit(name)
         self._check_raws(photo)
         if not photo.scans:
             raise RequestError("no_scans", name=name)
@@ -3765,9 +3803,11 @@ class Service:
             master["freshen"] = after
         is_gray = master.get("color") == "gray"
         is_other = is_automatic or visible(before, is_gray) != visible(after, is_gray)
+        is_other |= name in self._waiting  # the master that is being made would bring back the old
         with self._change(masters=[name] if is_other else []) as change:
             self._put_sidecar(change, photo, sidecar)
         if is_other:
+            self._told.discard(name)  # somebody waits for it now
             self._ask_rebuild(name)
         return is_other
 

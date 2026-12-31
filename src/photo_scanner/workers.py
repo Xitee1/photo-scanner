@@ -166,6 +166,10 @@ class Heavy:
             self._queued[name] = need
             self._changed.notify_all()
 
+    def is_waiting(self, name: str) -> bool:
+        """Whether a job has not begun yet. One that runs already may have to be done again."""
+        return name in self._queued and name not in self._running
+
     def close(self) -> None:
         """Begin nothing any more."""
         with self._changed:

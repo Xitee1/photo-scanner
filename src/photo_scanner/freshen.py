@@ -76,7 +76,8 @@ def _remove_cast(image: np.ndarray, points: list[np.ndarray], strength: float) -
 class Plain:
     """The small version of a master that is not freshened, and what is measured on it."""
 
-    def __init__(self, master: np.ndarray) -> None:
+    def __init__(self, master: np.ndarray, place: tuple = ()) -> None:
+        self.place = place  # the crop and the scans that it shows
         scale = min(1, SIZE / max(master.shape[:2]))
         size = round(master.shape[1] * scale), round(master.shape[0] * scale)
         self._samples = images.resize(master, *size)

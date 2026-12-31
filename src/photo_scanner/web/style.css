@@ -1578,6 +1578,11 @@ input[type='range'] {
   background: #bbc3ff;
   animation: busy 1.1s infinite linear;
 }
+/* Nothing moves as long as a photo waits for others. */
+.busy.quiet .progress i {
+  width: 0;
+  animation: none;
+}
 .stage .waiting {
   width: 200px;
 }
@@ -2520,6 +2525,13 @@ body:has(.edit) #snackbar {
 #progress > div {
   gap: 12px;
   font-variant-numeric: tabular-nums;
+}
+#snackbar .button:disabled {
+  opacity: 0.38;
+}
+#snackbar .icon-button {
+  margin-right: -12px;
+  color: inherit;
 }
 #snackbar .button {
   color: var(--inverse-primary);

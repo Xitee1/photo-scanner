@@ -688,7 +688,7 @@ def _get_freshened(name: str, look: Annotated[LookBody, Query()]) -> Response:
 
 @app.put("/api/photos/freshen")
 def _put_freshen(body: FreshenBody) -> dict:
-    """The photos that could not get the settings stay as they are, a message tells why."""
+    """The photos that could not get the settings stay as they are, and each tells why."""
     return {"failed": service.freshen(body.names, body.look.model_dump(exclude_none=True))}
 
 
