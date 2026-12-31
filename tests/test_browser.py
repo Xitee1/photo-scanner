@@ -14,6 +14,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 from photo_scanner import images
 from photo_scanner.backs import Reading
+from photo_scanner.scanner import ScannerError
 from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import WHITE_PAPER, draw_snow, only_if
@@ -105,6 +106,28 @@ def test_a_fault_stays_above_the_button(app, page):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)
     expect(fault).to_have_count(0)
+
+
+@pytest.mark.parametrize("ends", ["well", "stopped", "failed"])
+def test_asks_for_the_next_photo_only_if_this_one_is_scanned(app, page, ends):
+    def end() -> None:
+        if ends == "failed":
+            raise ScannerError("Error during device I/O")
+        if ends == "stopped":
+            app.stop()
+
+    app.profile.return_seconds = 3
+    app.scanner.on_line = end
+    app.scanner.lay(draw_photo(), 2)
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
+    until(lambda: app.scanner_state()["phase"] == "returning", "the scan does not end")
+    status = page.locator("#side [data-status]")
+    expect(status).to_have_text("Done, you can place the next photo" if ends == "well" else "")
+    expect(page.locator("#side").get_by_role("alert")).to_have_count(int(ends == "failed"))
+    expect(page.locator("#snackbar").get_by_text("Scan stopped")).to_have_count(
+        int(ends == "stopped")
+    )
+    wait(app)
 
 
 def test_opens_other_folders_during_a_scan(app, page):

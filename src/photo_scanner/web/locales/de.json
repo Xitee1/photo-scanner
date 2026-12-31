@@ -327,7 +327,6 @@
   "busy": "Wird berechnet",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",
-  "stopped": "Gestoppt, du kannst neu scannen",
   "message_stopped": "Scan gestoppt",
   "turn_photo_left": "Foto nach links drehen",
   "turn_photo_right": "Foto nach rechts drehen",
