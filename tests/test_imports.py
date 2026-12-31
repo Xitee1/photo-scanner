@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from photo_scanner import camera, images, raw
+from photo_scanner import camera, images, papers, raw
 from photo_scanner.errors import RequestError
 from tests import test_service as drawn
 from tests.camera import FOCAL, MODEL, PX, SIZE, Camera, lay, raw_file, scene, sheet, table
@@ -313,6 +313,15 @@ def test_a_raw_file_is_developed_without_any_improvement(app):
     (photo,) = app.photos_state()["photos"]
     assert photo["scans"][0]["file"] == "foto-0001-1.cr2" and photo["master"]["depth"] == 16
     assert (app.library.folder / "foto-0001-1.cr2").read_bytes() == data
+
+
+def test_a_doubtful_outline_never_wins_over_a_clear_one():
+    """Seen with a real photo on white paper, one edge was found in two places."""
+    clear = np.array([[179, 50], [1307, 60], [1302, 859], [176, 849]], float)
+    doubtful = np.array([[182, 50], [1307, 60], [1302, 859], [136, 848]], float)
+    found = [papers.Paper(doubtful, 0.48), papers.Paper(clear, 1.0)]
+    (chosen,) = papers._chosen(np.full((933, 1400, 3), 80, np.float32), found)
+    assert chosen.corners is clear
 
 
 def test_the_light_survives_the_sidecar():

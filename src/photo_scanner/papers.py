@@ -25,6 +25,7 @@ STEP = 2.5  # difference in colour at the edge of a paper, in units of Lab
 SHARP = 1.7  # how much more it has to change there than beside it
 SEEN, SURE = 0.45, 0.7  # share of an edge that is seen at least, and if there is no doubt
 STEEPEST = 32  # degrees that a corner may differ from a right angle
+ALIKE = 0.85  # share of two outlines that is the same if both are meant for one photo
 SAME = 0.006  # distance between the corners of the same photo, compared to the longer side
 PAPER_TINT = 28  # that white paper has at most in the light of a lamp, wood has more
 PLAIN = 4.5  # difference in colour on the page of an album, in units of Lab
@@ -435,7 +436,14 @@ def _chosen(lab: np.ndarray, papers: list[Paper]) -> list[Paper]:
     single: list[Paper] = []
     same = SAME * max(lab.shape)
     for paper in papers:
-        if all(np.abs(paper.corners - other.corners).max() > same for other in single):
+        # One with a doubtful edge is never better than nearly the same one without a doubt.
+        is_worse = any(
+            paper.support < SURE <= other.support
+            and _shared(paper, other) > ALIKE * max(paper.area, other.area)
+            for other in single
+        )
+        is_new = all(np.abs(paper.corners - other.corners).max() > same for other in single)
+        if is_new and not is_worse:
             single.append(paper)
     single.sort(key=lambda paper: paper.area, reverse=True)
 
