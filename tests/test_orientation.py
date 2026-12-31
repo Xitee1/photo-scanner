@@ -1,4 +1,4 @@
-"""Needs the model, which is in the image. Elsewhere, ORIENTATION_MODEL tells where it is."""
+"""Needs the model, which is in the image. Elsewhere, MODELS_DIR tells where it is."""
 
 from concurrent.futures import ThreadPoolExecutor
 

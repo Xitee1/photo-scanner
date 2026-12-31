@@ -23,13 +23,14 @@ import numpy as np
 
 from photo_scanner import dates, images
 from photo_scanner.images import MM_PER_INCH
+from photo_scanner.text import Line, TextReader
 from photo_scanner.workers import free_memory
 
 log = logging.getLogger(__name__)
 
 SIZE, DPI = 2000, 300  # of the picture for the recognition, at most
 SECONDS = 180  # that it may take
-MEMORY = 900_000_000  # that has to be free, it needs about 600 MB
+MEMORY = 900_000_000  # that has to be free, it needs about 700 MB
 CONFIDENT = 0.9
 _THREADS = 2
 # How far the dots of a dot matrix printer are enlarged in pixels, so that they touch each other.
@@ -61,13 +62,6 @@ _MAKERS = [
     "POLAROID",
 ]
 _BRANDS = {"FUJI", "AGFA", "ORWO"}  # too short for a comparison
-
-
-@dataclass(frozen=True)
-class Line:
-    text: str
-    score: float  # how sure the recognition is, from 0 to 1
-    corners: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -129,17 +123,6 @@ def judge(lines: list[Line], has_marks: bool, today: date | None = None) -> Read
 # --- The recognition, in its own process -----------------------------------------------
 
 
-def _read(engine: Callable, image: np.ndarray) -> list[Line]:
-    result = engine(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
-    if result.txts is None:
-        return []
-    return [
-        Line(text, float(score), tuple((float(x), float(y)) for x, y in corners))
-        for text, score, corners in zip(result.txts, result.scores, result.boxes, strict=True)
-        if text.strip()
-    ]
-
-
 def _darkness(gray: np.ndarray) -> np.ndarray:
     """How much darker than the paper around it everything is, from 0 to 255."""
     height, width = gray.shape
@@ -170,17 +153,10 @@ def _has_marks(darkness: np.ndarray, lines: list[Line], dpi: float) -> bool:
 
 def look(gray: np.ndarray, dpi: float, today: date | None = None) -> Reading:
     """Read an 8-bit picture of the back of a photo, which may lie in any direction."""
-    from rapidocr import RapidOCR  # loads much
-
-    params = {
-        "Global.log_level": "error",
-        "EngineConfig.onnxruntime.intra_op_num_threads": _THREADS,
-        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-    }
-    engine = RapidOCR(params=params)
-    gray, lines, found = _best_view(engine, gray, today)
+    read = TextReader()
+    gray, lines, found = _best_view(read, gray, today)
     darkness = _darkness(gray)
-    faint = _read(engine, np.clip(255 - 7 * darkness, 0, 255).astype(np.uint8))
+    faint = read(np.clip(255 - 7 * darkness, 0, 255).astype(np.uint8))
     if not found:
         lines = faint
     else:
@@ -192,7 +168,7 @@ def look(gray: np.ndarray, dpi: float, today: date | None = None) -> Reading:
 
 
 def _best_view(
-    engine: Callable, gray: np.ndarray, today: date | None
+    read: TextReader, gray: np.ndarray, today: date | None
 ) -> tuple[np.ndarray, list[Line], list[str]]:
     """The picture turned so that a date can be read, its lines, and the dates of all views.
 
@@ -203,7 +179,7 @@ def _best_view(
     for quarters, size in enumerate(_DOTS):
         view = np.ascontiguousarray(np.rot90(gray, quarters))
         dots = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
-        lines = _read(engine, cv2.GaussianBlur(cv2.erode(view, dots), (0, 0), 1.5))
+        lines = read(cv2.GaussianBlur(cv2.erode(view, dots), (0, 0), 1.5))
         days = [day for line in lines for one in dates.find(line.text, today) for day in one.dates]
         if (days and not found) or not quarters:
             best = view, lines
@@ -222,6 +198,7 @@ def _overlap(one: Line, other: Line) -> bool:
 
 def main() -> None:
     os.nice(10)  # scans and masters come first
+    cv2.setNumThreads(_THREADS)
     dpi = float(sys.argv[1])
     data = np.frombuffer(sys.stdin.buffer.read(), np.uint8)
     # The recognition may print something, so keep the real stdout for the answer.
@@ -282,8 +259,6 @@ class Reader:
             [*_PROCESS, str(dpi)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            # onnxruntime would report its use to Microsoft otherwise.
-            env={**os.environ, "ORT_DISABLE_TELEMETRY": "1"},
         )
         try:
             answer, _ = self._process.communicate(picture, timeout=SECONDS)

@@ -212,8 +212,8 @@ This project is released under the [GPL-3.0](LICENSE). It builds on:
   [hean01/iscan](https://github.com/hean01/iscan), and makes all buttons work.
 - [deep-image-orientation-detection](https://github.com/duartebarbosadev/deep-image-orientation-detection)
   (MIT)
-- [RapidOCR](https://github.com/RapidAI/RapidOCR) with models from
-  [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (both Apache 2.0)
+- Text models from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), used in the same way as in
+  [RapidOCR](https://github.com/RapidAI/RapidOCR) (both Apache 2.0)
 - [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0)
 
 This is an independent hobby project. It is not affiliated with or endorsed by Epson. Epson's

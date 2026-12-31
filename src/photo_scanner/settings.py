@@ -19,6 +19,7 @@ from photo_scanner.capabilities import Capabilities, closest
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
 PHOTOS_DIR = Path(os.environ.get("PHOTOS_DIR", "/photos"))
+MODELS_DIR = Path(os.environ.get("MODELS_DIR", "/usr/share/photo-scanner"))
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "info")
 
 # "auto" adds the scan to its photo if that was on the glass just before

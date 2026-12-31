@@ -8,8 +8,11 @@ import pytest
 
 from photo_scanner import dates
 from photo_scanner.backs import Line, Reader, Reading, is_maker, judge, look
+from photo_scanner.text import RECOGNITION
+from tests.conftest import only_if
 
 TODAY = date(2026, 12, 31)
+with_models = only_if(RECOGNITION.exists(), "the models are not here")
 DOTS = {  # 5 x 7, one number per row
     "0": (14, 17, 19, 21, 25, 17, 14),
     "1": (4, 12, 4, 4, 4, 4, 14),
@@ -73,37 +76,44 @@ def read(back: np.ndarray, quarters: int = 0) -> Reading:
     return look(np.rot90(back, quarters).round().astype(np.uint8).copy(), 300, TODAY)
 
 
+@with_models
 @pytest.mark.parametrize("quarters", range(4))
 def test_stamp_and_print_of_the_maker(quarters):
     assert read(maker(stamp(paper(), "04.96<18A>")), quarters) == Reading(["1996-04"], True)
 
 
+@with_models
 def test_stamp_alone():
     assert read(stamp(paper(), "12.04.96"), 1) == Reading(["1996-04-12"], True)
 
 
+@with_models
 def test_stamp_beside_handwriting():
     assert read(strokes(stamp(paper(), "04.96<18A>"))) == Reading(["1996-04"], False)
     # It is certainly the back of a photo if the maker of the paper is known.
     assert read(strokes(maker(stamp(paper(), "04.96<18A>")))) == Reading(["1996-04"], True)
 
 
+@with_models
 def test_letter():
     text = "Dear Anna,", "we came home on 12.04.1996 and", "found your letter. Many thanks!"
     assert read(typed(paper(), *text)) == Reading(["1996-04-12"], False)
 
 
+@with_models
 def test_several_dates():
     back = stamp(stamp(maker(paper()), "04.96<18A>"), "05.98", 300, 900)
     found = read(back)
     assert sorted(found.dates) == ["1996-04", "1998-05"] and not found.sure
 
 
+@with_models
 def test_day_and_month_mixed_up():
     back = maker(stamp(paper(), "04/05/96"))
     assert read(back) == Reading(["1996-05-04", "1996-04-05"], False)
 
 
+@with_models
 def test_nothing_to_read():
     assert read(strokes(paper())) == Reading([], False)
     assert read(maker(paper())) == Reading([], False)
@@ -160,6 +170,7 @@ def test_only_a_stamp_is_sure():
     assert not sure("04.96<18A>", score=0.7)
 
 
+@with_models
 def test_reads_in_the_background():
     found = []
     reader = Reader(lambda mark, reading: found.append((mark, reading)))

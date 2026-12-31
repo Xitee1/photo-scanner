@@ -1,14 +1,14 @@
 """Finds out which way up a photo belongs."""
 
-import os
 import threading
 from functools import cache
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-MODEL = Path(os.environ.get("ORIENTATION_MODEL", "/usr/share/photo-scanner/orientation.onnx"))
+from photo_scanner.settings import MODELS_DIR
+
+MODEL = MODELS_DIR / "orientation.onnx"
 SIZE, BORDER = 384, 16
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
