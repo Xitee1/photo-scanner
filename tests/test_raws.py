@@ -136,13 +136,14 @@ def test_nothing_changes_the_master_without_its_scans(app, rebuilt):
     ):
         with pytest.raises(RequestError, match="raws_gone"):
             change()
-    app.freshen(["a"], look)
+    [refused] = app.freshen(["a"], look)
+    assert refused == {"name": "a", "key": "raws_gone", "params": {"name": "a"}}
     buttons = {"1": "scan", "2": "replace"}
     app.update_scanner_settings(app.profile.settings.model_copy(update={"buttons": buttons}))
     change_scanned(app, "a")  # it was the last one
     for button in "12":
         app._on_button(button)
-    assert keys(app)[-3:] == ["raws_gone"] * 3
+    assert keys(app)[-2:] == ["raws_gone"] * 2
     now = files(app)
     assert {name for name in now if now[name] != before[name]} == {"a.tif.xmp"}
     assert "a" not in app._recent_photos("") and not rebuilt
