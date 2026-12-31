@@ -281,13 +281,13 @@ const searchBar = () =>
     <input id="search" name="search" placeholder="${t('search')}" aria-label="${t('search')}"
       autocomplete="off" />
     ${iconButton('clear-search', 'close', t('clear_search'))}</label>
-  ${['taken', 'tags']
+  <div class="filters">${['taken', 'tags']
     .map(
       (what) => `<button class="chip filter" data-action="toggle-missing" data-value="${what}"
         aria-pressed="${view.missing.has(what)}">${view.missing.has(what) ? icon('check') : ''}
         ${t(`without_${what}`)}</button>`,
     )
-    .join('')}${checkFilter()}`;
+    .join('')}${checkFilter()}</div>`;
 
 /** Only there if it is of use. */
 function checkFilter() {

@@ -361,6 +361,12 @@ input[type='range'] {
   border-radius: 9px;
   cursor: pointer;
 }
+.filters {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 .chip.filter {
   flex: none;
   font-weight: 500;
@@ -569,7 +575,7 @@ input[type='range'] {
 /* App bar */
 .search {
   position: relative;
-  flex: 0 1 300px;
+  flex: 0 100 300px; /* gives way before the filters are cut off */
   min-width: 140px;
   display: flex;
   align-items: center;
@@ -926,7 +932,25 @@ input[type='range'] {
   height: 18px;
 }
 .toolbar .button {
+  flex: none;
   color: #fff;
+}
+@container (max-width: 640px) {
+  .viewer .toolbar {
+    gap: 0;
+    padding: 0;
+  }
+  .toolbar .button {
+    width: 40px;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
+  }
+  .toolbar .button .icon {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+  }
 }
 .warning {
   color: var(--error);
@@ -995,6 +1019,7 @@ img.missing {
   height: 100%;
 }
 .viewer {
+  container-type: inline-size;
   height: 100%;
   display: grid;
   grid-template: 56px minmax(0, 1fr) auto / minmax(0, 1fr);
@@ -1692,6 +1717,9 @@ img.missing {
   .folder span,
   .zoom .icon {
     display: none;
+  }
+  .folder {
+    flex: none;
   }
 }
 @media (max-width: 1099px) {
