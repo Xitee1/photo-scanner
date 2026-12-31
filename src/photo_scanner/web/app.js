@@ -325,7 +325,7 @@ const toggle = (name, label, on, action = 'toggle') =>
 const progressBar = '<div class="progress"><i></i></div>';
 const endlessBar = '<div class="progress endless"><i></i></div>';
 const scanProgress = `<div class="caption" data-status></div>
-  <div class="progress" data-progress><i></i></div>`;
+  <div class="progress" data-progress hidden><i></i></div>`;
 
 /** While the mouse button is down nothing is replaced, or the click would get lost. */
 const press = { until: 0, postponed: false };
@@ -649,7 +649,10 @@ function showProgress() {
   const text = stopping ? t(stuck ? 'stuck' : 'stopping') : phases[phase];
   for (const element of $$('[data-status]')) element.textContent = text;
   const isDone = phase === 'returning' && !stopped && !failed;
-  for (const bar of $$('[data-progress] i')) bar.style.width = `${isDone ? 100 : percent}%`;
+  for (const bar of $$('[data-progress]')) {
+    bar.hidden = phase === 'idle';
+    bar.firstChild.style.width = `${isDone ? 100 : percent}%`;
+  }
 }
 
 /** The areas with streaks on the glass, also while they are being marked. */
