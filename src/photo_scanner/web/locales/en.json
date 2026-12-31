@@ -141,6 +141,7 @@
   "page_next": "Forward",
   "tags": "Tags",
   "remove_tag": "Remove {tag}",
+  "search_in": "Search in “{folder}”",
   "search": "Search",
   "clear_search": "Clear search",
   "nothing_to_check": "To check",

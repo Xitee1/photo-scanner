@@ -366,7 +366,8 @@ function renderTop() {
 
 const searchBar = () =>
   `<label class="search">${icon('search')}
-    <input id="search" name="search" placeholder="${t('search')}" aria-label="${t('search')}"
+    <input id="search" name="search" aria-label="${t('search')}"
+      placeholder="${view.folder === null ? ' ' : escape(t('search_in', { folder: folderName(view.folder) }))}"
       autocomplete="off" />
     ${iconButton('clear-search', 'close', t('clear_search'))}</label>
   <div class="filters">${['taken', 'tags']
@@ -954,11 +955,13 @@ function overview() {
   const pending = isFiltered() ? [] : server.pending;
   const items = [...server.photos.filter(isFound).map(gridItem), ...pending.map(pendingItem)];
   const isEmpty = !server.folders.length && !server.photos.length;
+  // The first scan is on the way.
+  const isWaiting = isEmpty && server.scanner.folder === view.folder;
   const html = `<div class="overview ${view.selection.size ? 'selecting' : ''}">${openPath()}
     <div class="contents" data-scroll="grid">
       ${folders.length ? `<div class="folders">${folders.map((folder) => folderTile(folder)).join('')}</div>` : ''}
       <div data-grid></div>
-      ${items.length || folders.length ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
+      ${items.length || folders.length || isWaiting ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
     </div></div>`;
   return { html, items };
 }

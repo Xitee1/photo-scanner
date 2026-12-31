@@ -141,6 +141,7 @@
   "page_next": "Weiter",
   "tags": "Schlagwörter",
   "remove_tag": "{tag} entfernen",
+  "search_in": "In „{folder}“ suchen",
   "search": "Suchen",
   "clear_search": "Suche leeren",
   "nothing_to_check": "Zu prüfen",
