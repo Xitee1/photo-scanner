@@ -33,7 +33,7 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   starts a new entry, also if you wanted to add it to another one by mistake. By hand, you can split
   off scans, separate a scan that shows several photos, and combine photos.
 - **Marks photos to check**, for example if one lay over the edge of the glass and is cut off.
-- **Delete raw scans** of many finished photos at once to save space. Masters, backs and entries
+- **Delete raw scans** of many finished photos at once to save space. Masters, notes and entries
   stay, and photos that you mark keep their scans.
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
