@@ -540,9 +540,8 @@ def _delete_file(name: str, file: str) -> None:
 
 
 def _path(file: str) -> Path:
-    path = service.library.folder / file
-    is_hidden = title_of(file).startswith(".")
-    if is_hidden or not service.library.is_folder(folder_of(file)) or not path.is_file():
+    path = service.library.file(file)
+    if not path:
         raise HTTPException(404)
     return path
 
@@ -578,7 +577,7 @@ def _get_full(file: str) -> Response:
 @app.get("/api/files/{file:path}")
 def _get_file(file: str) -> Response:
     path = _path(file)
-    if path.suffix == ".xmp":
+    if path.suffix.lower() == ".xmp":
         return PlainTextResponse(path.read_text(encoding="utf-8"))
     return FileResponse(path)
 

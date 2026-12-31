@@ -147,6 +147,7 @@ def _alone[**P, R](change: Callable[P, R]) -> Callable[P, R]:
 def _suggested(sidecar: Sidecar) -> list[str]:
     """Dates from the notes that the photo does not have and that nobody has refused."""
     read = [day for entry in sidecar.get("note_scans", []) for day in entry.get("dates", [])]
+    read = [day for day in read if dates.parse(day) == day]  # the file may be from anybody
     taken, dismissed = sidecar.get("taken", ""), sidecar.get("dismissed", [])
     return [
         day for day in dict.fromkeys(read) if day not in dismissed and not taken.startswith(day)

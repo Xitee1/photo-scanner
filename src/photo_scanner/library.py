@@ -131,6 +131,15 @@ class Library:
         """Of a file that belongs to a photo."""
         return self.folder / folder_of(name) / file
 
+    def file(self, name: str) -> Path | None:
+        """A file that may be shown, by its name from the base. Links could lead anywhere."""
+        folder, title = folder_of(name), title_of(name)
+        path = self.folder / folder / title
+        is_known = path.suffix.lower() in (*IMAGE_SUFFIXES, ".xmp") and _is_shown(title)
+        if not is_known or inside(folder, title) != name or not self.is_folder(folder):
+            return None
+        return path if path.is_file() and not path.is_symlink() else None
+
     def name(self, path: Path) -> str:
         """Of a file or folder, from the base."""
         return path.relative_to(self.folder).as_posix()

@@ -244,6 +244,42 @@ def test_separating_fails(app, monkeypatch, failing_at):
     assert files(app) == before and state(app) == shown and app.library.trash.keys() == []
 
 
+# --- 12. Paths ----------------------------------------------------------------------------
+
+
+def test_links_lead_nowhere(app, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    images.write(outside / "secret.tif", np.zeros((9, 9, 3), np.uint8), None, "tiff")
+    folder = app.library.folder
+    (folder / "secret.tif").symlink_to(outside / "secret.tif")
+    assert app.library.photos() == {}
+    picture(app, "a.tif")
+    (folder / ".trash").symlink_to(outside)
+    with pytest.raises(RequestError):
+        app.delete_photos(["a"])
+    assert (folder / "a.tif").exists() and len(list(outside.iterdir())) == 1
+
+
+@pytest.mark.parametrize(
+    "file", ["/etc/hostname", "../outside.tif", "a.txt", "link.tif", ".hidden.tif", "Oma/../a.tif"]
+)
+def test_shows_only_files_of_photos(app, tmp_path, file):
+    app.new_folder("", "Oma")
+    for name in ("../outside.tif", "a.tif", ".hidden.tif"):
+        picture(app, name)
+    (app.library.folder / "a.txt").write_text("private")
+    (app.library.folder / "link.tif").symlink_to(tmp_path / "outside.tif")
+    assert app.library.file("a.tif") and not app.library.file(file)
+
+
+def test_dates_of_others_are_checked(app):
+    picture(app, "a.tif")
+    days = ["1996-04", '"><img src=x onerror=alert(1)>']
+    app.library.write_sidecar("a", {"note_scans": [{"file": "a-note-1.tif", "dates": days}]})
+    assert state(app)["suggested"] == ["1996-04"]
+
+
 # --- 16. Merging --------------------------------------------------------------------------
 
 

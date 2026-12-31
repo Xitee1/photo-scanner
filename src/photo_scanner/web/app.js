@@ -1775,9 +1775,9 @@ const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) =>
       suggested.length
         ? `<div class="suggested" role="group" aria-label="${t('suggested')}">${suggested
             .map(
-              (day) => `<span class="chip"><button data-action="take-date" data-value="${day}"
+              (day) => `<span class="chip"><button data-action="take-date" data-value="${escape(day)}"
                 title="${t('suggested')}">${icon('stamp')}${dateText(day)}</button>
-                <button data-action="dismiss-date" data-value="${day}" title="${t('dismiss')}"
+                <button data-action="dismiss-date" data-value="${escape(day)}" title="${t('dismiss')}"
                   aria-label="${t('dismiss')}">${icon('close')}</button></span>`,
             )
             .join('')}</div>`
