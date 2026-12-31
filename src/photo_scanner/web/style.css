@@ -396,10 +396,9 @@ input[type='range'] {
   cursor: pointer;
 }
 .filters {
+  flex: none;
   display: flex;
   gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .chip.filter {
   flex: none;
@@ -622,8 +621,8 @@ input[type='range'] {
 /* App bar */
 .search {
   position: relative;
-  flex: 0 100 300px; /* gives way before the filters are cut off */
-  min-width: 140px;
+  flex: 0 1 300px;
+  min-width: 120px;
   display: flex;
   align-items: center;
   height: 40px;
@@ -2249,8 +2248,19 @@ body:has(.edit) #snackbar {
   color: var(--inverse-primary);
   margin-right: -8px;
 }
+/* What matters least in the app bar gives way first, and the filters stay complete. */
 @media (max-width: 1199px) {
   .zoom .icon {
+    display: none;
+  }
+}
+@media (max-width: 1080px) {
+  #top h1 {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .zoom {
     display: none;
   }
 }
