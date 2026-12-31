@@ -338,12 +338,6 @@ def test_margin_ends_in_the_middle():
     assert finding.with_margin(Area(2, 1, 50, 40), [], 5, GLASS) == Area(0, 0, 57, 46)
 
 
-def test_passes():
-    photos = [Area(20, 20, 50, 40), Area(100, 30, 50, 60), Area(20, 92, 50, 40)]
-    assert [len(group) for group in finding.passes(photos)] == [2, 1]
-    assert [len(group) for group in finding.passes(photos, 6)] == [3]
-
-
 @pytest.mark.parametrize("border", [0, 4])
 def test_other_photo_in_the_corner_is_not_in_the_master(border):
     """The lower photo is turned, so its scan and the one of the upper photo hold a part of both."""

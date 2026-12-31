@@ -1,6 +1,7 @@
 """Reading and writing image files, tone curve and previews."""
 
 import hashlib
+import mmap
 import os
 import struct
 import zlib
@@ -12,6 +13,7 @@ import numpy as np
 import tifffile
 
 MM_PER_INCH = 25.4
+SCAN_BLOCK = 32 << 20  # bytes of the raw file to read at a time
 _PARTS, _PART_SIZE = 8, 1 << 16  # that are read for a digest
 _PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -49,9 +51,26 @@ def apply_matrix(linear: np.ndarray, matrix: np.ndarray | None) -> np.ndarray:
     return linear if matrix is None else linear @ matrix.T
 
 
+def release_samples(samples: np.ndarray) -> None:
+    """Drop pages already read from the raw scan. Another photo may need them again."""
+    if isinstance(samples, np.memmap) and samples.mode == "r":
+        samples._mmap.madvise(mmap.MADV_DONTNEED)
+
+
 def samples_to_srgb(samples: np.ndarray, linear: bool) -> np.ndarray:
     """Samples from the scanner to sRGB. Without a linear scale they are sRGB already."""
-    return _ENCODE[_wide(samples)] if linear else samples
+    if not linear:
+        return samples
+    if not isinstance(samples, np.memmap):
+        return _ENCODE[_wide(samples)]
+    # Keep only this photo in memory, even when it spans all rows of a much wider scan.
+    photo = np.empty(samples.shape, np.uint16)
+    step = max(1, SCAN_BLOCK // samples.strides[0])
+    for row in range(0, len(samples), step):
+        lines = slice(row, row + step)
+        photo[lines] = _ENCODE[_wide(samples[lines])]
+        release_samples(samples)
+    return photo
 
 
 def samples_to_linear(samples: np.ndarray, linear: bool) -> np.ndarray:

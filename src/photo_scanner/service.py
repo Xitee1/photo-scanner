@@ -106,6 +106,7 @@ FAULTS = {
     "not connected": "scanner_gone",
     "Device busy": "scanner_is_used",
     "cover is open": "cover_open",
+    "not enough temporary disk space": "scan_temporary_space",
 }
 MASTER_FILE = ("master_file", "master_digest")  # tell which file the app has written
 LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
@@ -128,7 +129,7 @@ PATIENCE = 60  # seconds that recognising a scan waits for memory at most
 SAME_ANGLE, SAME_CROP_MM = 0.1, 0.3  # differences that are not worth another master
 SPOT_MM = 1  # that are measured at most when a colour is picked
 DIRECT_DPI = 400  # up to which a note is found in its own scan
-SEARCH_SHARE = 0.15  # of the progress, the rest is for the scans
+SEARCH_SHARE = 0.15  # of the progress, the rest is for the main scan
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
 
 
@@ -1878,6 +1879,9 @@ class Service:
         return Seen(preview, prints, self.profile.id)
 
     def _scan_photos(self, request: Request) -> None:
+        def progress(fraction: float) -> None:
+            self._done = max(self._done, SEARCH_SHARE + (1 - SEARCH_SHARE) * fraction)
+
         options = self._options(request.kind)
         started = _now()
         linear = self.profile.capabilities.linear
@@ -1906,47 +1910,44 @@ class Service:
             found = [photo for photo in found if photo not in seen.left_out]
         if request.photo or request.after:
             found = [self._choose(request, preview, wanted)]
-        if not is_direct:
-            self.live.wait_for(found)
-
-        groups = finding.passes(found, 2 * margin)
-        areas = [self._bounds([wanted[photo] for photo in group]) for group in groups]
+        area = self._bounds([wanted[photo] for photo in found])
         dpi = options.dpi_x, options.dpi_y
         if not is_direct:
+            self.live.wait_for(found)
             self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         run: list[str] = []
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
             self._recognising.submit(lambda: recent.extend(self._recent_photos(request.folder)))
-        for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
-            self._check_safe()
-            if is_direct:
-                samples = _cut(whole, glass, area, dpi).copy()  # the rest is not kept
-            else:
-                progress = self._progress(areas, index)
-                samples = self._scan(area, dpi, options.color, options.depth, progress)
-            for photo in sorted(group, key=lambda p: p.left):
-                place = wanted[photo]
-                part = images.samples_to_srgb(_cut(samples, area, place, dpi), linear)
-                entry = {
-                    "scanned": started,
-                    "scanner": self.profile.id,
-                    "dpi": list(dpi),
-                    "color": "gray" if part.shape[2] == 1 else "color",
-                    "depth": min(options.depth, part.itemsize * 8),
-                    "position_mm": [round(place.left, 2), round(place.top, 2)],
-                }
-                if request.kind != "note":
-                    entry["size_mm"] = [round(place.width, 1), round(place.height, 1)]
-                    entry["upright"] = self._first_look(part) if options.turn else 0
-                if place.bottom - photo.bottom < margin > photo.top - place.top:
-                    whole = Area(place.left, area.top, place.width, area.height)
-                    entry |= _streaks_of(_cut(samples, area, whole, dpi), whole, dpi, linear)
-                if entry["color"] == "color" and self.profile.capabilities.matrix:
-                    entry["matrix"] = self.profile.capabilities.matrix
-                if photo in cut_off:
-                    entry["cut_off"] = True
-                self._take(request, part, entry, options, recent, run)
+        self._check_safe()
+        if is_direct:
+            samples = _cut(whole, glass, area, dpi).copy()  # the rest is not kept
+        else:
+            samples = self._scan(area, dpi, options.color, options.depth, progress)
+        for photo in sorted(found, key=lambda p: (p.top, p.left)):
+            place = wanted[photo]
+            part = images.samples_to_srgb(_cut(samples, area, place, dpi), linear)
+            entry = {
+                "scanned": started,
+                "scanner": self.profile.id,
+                "dpi": list(dpi),
+                "color": "gray" if part.shape[2] == 1 else "color",
+                "depth": min(options.depth, part.itemsize * 8),
+                "position_mm": [round(place.left, 2), round(place.top, 2)],
+            }
+            if request.kind != "note":
+                entry["size_mm"] = [round(place.width, 1), round(place.height, 1)]
+                entry["upright"] = self._first_look(part) if options.turn else 0
+            if place.bottom - photo.bottom < margin > photo.top - place.top:
+                band = Area(place.left, area.top, place.width, area.height)
+                entry |= _streaks_of(_cut(samples, area, band, dpi), band, dpi, linear)
+            if entry["color"] == "color" and self.profile.capabilities.matrix:
+                entry["matrix"] = self.profile.capabilities.matrix
+            if photo in cut_off:
+                entry["cut_off"] = True
+            self._take(request, part, entry, options, recent, run)
+            del part
+            images.release_samples(samples)
         self._check_safe()  # otherwise the next print would be placed
 
     def _show_outlines(self, prints: list[finding.Print], left_out: Container[Area] = ()) -> None:
@@ -2064,15 +2065,6 @@ class Service:
                 likeness = processing.similarity(known, part, processing.align(known, part))
                 best = max(best, (likeness, photo), key=lambda one: one[0])
         return best[1]
-
-    def _progress(self, areas: list[Area], index: int) -> Callable[[float], None]:
-        heights = [area.height for area in areas]
-
-        def progress(fraction: float) -> None:
-            read = (sum(heights[:index]) + fraction * heights[index]) / sum(heights)
-            self._done = max(self._done, SEARCH_SHARE + (1 - SEARCH_SHARE) * read)
-
-        return progress
 
     @staticmethod
     def _bounds(group: list[Area]) -> Area:

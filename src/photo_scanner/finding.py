@@ -1270,20 +1270,6 @@ def halves(line: Line, whole: Area) -> list[tuple[Area, np.ndarray]]:
     return found
 
 
-def passes(photos: list[Area], join: float = 0) -> list[list[Area]]:
-    """Group photos that lie next to each other, one group is one pass of the carriage.
-
-    So are those below each other with less than ``join`` mm between them.
-    """
-    groups: list[list[Area]] = []
-    for photo in sorted(photos, key=lambda area: area.top):
-        if groups and photo.top < max(other.bottom for other in groups[-1]) + join:
-            groups[-1].append(photo)
-        else:
-            groups.append([photo])
-    return groups
-
-
 def with_margin(photo: Area, others: list[Area], margin: float, glass: Area) -> Area:
     """The lid around a photo belongs to its scan, up to the middle to the next one."""
     left = top = right = bottom = margin

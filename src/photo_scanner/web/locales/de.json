@@ -341,6 +341,7 @@
   "message_only_scan": "Das ist der einzige Scan von {name}.",
   "message_not_changed": "Das hat nicht geklappt, der Ordner oder die Festplatte lässt sich gerade nicht beschreiben. Es wurde nichts geändert.",
   "message_drive_full": "Das Laufwerk mit den Fotos ist voll. Schaffe dort Platz.",
+  "message_scan_temporary_space": "Auf dem Rechner ist zu wenig Platz für die Zwischendatei. Schaffe Platz und scanne noch einmal.",
   "message_scan_needs_space": "Das Laufwerk mit den Fotos ist voll. Der Scan ist auf dem Rechner gesichert und wird gespeichert, sobald dort Platz ist.",
   "message_too_many": "Ein Foto kann höchstens 999 Scans und 999 Notizen haben.",
   "message_ambiguous": "„{file}“ und „{other}“ haben denselben Namen. Benenne eine der beiden Dateien im Ordner um, dann lässt sich das Foto wieder bearbeiten.",

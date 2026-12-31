@@ -251,6 +251,36 @@ def test_recognises_photos_that_were_on_the_glass_before(app):
     assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 2, "foto-0003": 1}
 
 
+def test_one_main_scan_for_four_photos_in_reading_order(app, monkeypatch):
+    change_photo(app, dpi_x=300, dpi_y=300)
+    places = [Area(x, y, 50, 40) for x, y in [(40, 20), (120, 20), (15, 175), (120, 205)]]
+    prints = [service.finding.Print(area, (), False, ()) for area in reversed(places)]
+    monkeypatch.setattr(service.finding, "find_photos", lambda image, dpi: prints)
+    monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)
+    monkeypatch.setattr(app, "_remember", lambda *args: None)
+    areas, read = [], app.scanner.scan
+    for index, area in enumerate(places, 1):
+        rows = slice(round(area.top * PX), round(area.bottom * PX))
+        columns = slice(round(area.left * PX), round(area.right * PX))
+        app.scanner.glass[rows, columns] = index * 10000
+
+    def record(area, *args, **kwargs):
+        areas.append(area)
+        return read(area, *args, **kwargs)
+
+    monkeypatch.setattr(app.scanner, "scan", record)
+    scan(app, "photo")
+    assert areas == [app.profile.glass, Area(12, 17, 161, 231)]
+    saved = photos(app)
+    assert len(saved) == 4
+    for index, area in enumerate(places, 1):
+        (entry,) = saved[f"foto-{index:04}"]["scans"]
+        assert entry["position_mm"] == [area.left - 3, area.top - 3]
+        picture = images.read(app.library.folder / entry["file"])
+        middle = picture[len(picture) // 2, picture.shape[1] // 2, 0]
+        assert middle == pytest.approx(index * 10000, abs=4)  # rounding in the tone curve
+
+
 def test_recognises_two_photos_side_by_side(app):
     photos = [draw_photo(60, 45, seed=seed) for seed in (1, 2)]
     for angle in (0, 180):
@@ -480,6 +510,7 @@ def test_a_fault_stays_until_the_next_scan(app):
 
     works = app.scanner.scan
     faults = {
+        "not enough temporary disk space for 1717699728 bytes": "scan_temporary_space",
         "cannot read: Error during device I/O": "scan_failed",
         "cannot start: Device busy": "scanner_is_used",
         "cannot start: Scanner cover is open": "cover_open",
@@ -666,7 +697,8 @@ def test_a_note_with_few_dpi_is_scanned_only_once(app, monkeypatch, color):
     monkeypatch.setattr(service, "DIRECT_DPI", 0)
     twice, before, wanted = scan_note(app, monkeypatch)
     assert len(twice) == 2 and picture.shape == pytest.approx(wanted.shape, abs=8)
-    changing = {"file", "number", "version", "bytes", "scanned"}
+    assert entry["capture"] != before["capture"]
+    changing = {"file", "number", "version", "bytes", "scanned", "capture"}
     kept = [{k: v for k, v in one.items() if k not in changing} for one in (entry, before)]
     assert kept[0] == kept[1]
     small = [cv2.resize(one, (60, 40), interpolation=cv2.INTER_AREA) for one in (picture, wanted)]

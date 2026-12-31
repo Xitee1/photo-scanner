@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from photo_scanner import changes, images, service
+from photo_scanner import changes, images
 from photo_scanner.library import Library
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
@@ -185,12 +185,6 @@ def test_warns_as_soon_as_a_scan_is_only_in_the_memory(app, monkeypatch):
     gate, write = threading.Event(), images.write
     monkeypatch.setattr(images, "write", lambda *args: gate.wait(30) and write(*args))
     full(monkeypatch, app)
-    passes = []
-    monkeypatch.setattr(
-        service.finding,
-        "passes",
-        lambda found, gap: passes.append(found) or [[one] for one in found],
-    )
     drawn.lay_together(app, (draw_photo(), 40, 60, 0), (draw_photo(seed=7), 140, 200, 0))
     app.request(Request("photo"))
     until(lambda: app._unsaved and app.scanner_state()["phase"] == "idle")
@@ -198,7 +192,7 @@ def test_warns_as_soon_as_a_scan_is_only_in_the_memory(app, monkeypatch):
     assert not app.scanner_state()["ready"]  # so nobody places the next print
     gate.set()
     wait(app)
-    assert len(passes[0]) == 2 and len(app.library.photos()) == 1  # the other one was left out
+    assert len(app.library.photos()) == 2  # both were already scanned
     assert troubles(app) == []
 
 

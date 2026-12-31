@@ -677,7 +677,8 @@ class Scanner:
                 raise ScannerError("scanner not connected")
             while not self._events.empty():
                 self._events.get_nowait()
-            with tempfile.TemporaryDirectory(prefix="photo-scanner-") as folder:
+            # /tmp is often a RAM disk. The raw scan can be several gigabytes.
+            with tempfile.TemporaryDirectory(prefix="photo-scanner-", dir="/var/tmp") as folder:
                 path = Path(folder) / "scan.raw"
                 request = {
                     "path": str(path),

@@ -71,9 +71,16 @@ class LiveView:
         first = self._done if area == self._area else 0
         if done <= first:
             return
-        lines = slice(round(first / height * total), round(done / height * total))
-        small = images.resize(np.array(samples[lines]), width, done - first)
-        small = images.to_bits(images.samples_to_srgb(small, linear), 8)
+        # A driver can deliver the whole scan in one update. Shrink it in strips.
+        step = max(1, images.SCAN_BLOCK * height // (total * samples.strides[0]))
+        small = np.empty((done - first, width, samples.shape[2]), np.uint8)
+        for row in range(first, done, step):
+            end = min(row + step, done)
+            lines = slice(round(row / height * total), round(end / height * total))
+            strip = images.resize(samples[lines], width, end - row)
+            strip = images.to_bits(images.samples_to_srgb(strip, linear), 8)
+            small[row - first : end - first] = strip
+            images.release_samples(samples)
         with self._lock:
             self._image[rows.start + first : rows.start + done, columns] = small
             self._area, self._done = area, done

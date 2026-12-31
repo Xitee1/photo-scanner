@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import cv2, numpy as np
 from photo_scanner import backends, scanner_process
 from photo_scanner.capabilities import Capabilities
-from photo_scanner.sane import SaneError, Stopped
+from photo_scanner.sane import RGB, SaneError, Stopped
 folder = pathlib.Path(sys.argv[0]).parent
 glass = np.load(folder / "glass.npy")
 v330 = (folder / "v330").exists()
@@ -39,11 +39,12 @@ def note(what):
 
 class Device:
     def parameters(self):
-        return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=self.part.shape[0])
+        return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=len(self.part),
+                               format=RGB, depth=8)
     def scan(self, path, on_start, on_progress, should_stop):
         note("start")
-        if v330 and self.top > 100:  # the second pass covers two photos
-            note("second")
+        if v330 and not self.preview:
+            note("main")
             if not reopening or (folder / "twice").exists():
                 os.write(2, b"V330 recovery: reply received after 512 zero bytes\\n"
                             b"V330 table: 115392 bytes, no reply\\n")
@@ -67,7 +68,7 @@ class Device:
                     raise Stopped("stopped")
                 file.write(lines.tobytes())
                 on_progress()
-                if (folder / "fails").exists() and len(self.part) < 800:
+                if (folder / "fails").exists() and not self.preview:
                     note("end")
                     raise SaneError("Invalid argument", 4)
         note("end")
@@ -85,7 +86,7 @@ class Flatbed:
     def prepare(self, area, dpi, color, depth):
         note("prepare")
         left, top, width, height = area
-        self.device.top = top
+        self.device.preview = dpi[0] == self.capabilities.preview_dpi
         px = 300 / 25.4
         rows = slice(round(top * px), round((top + height) * px))
         part = glass[rows, round(left * px):round((left + width) * px)]
@@ -122,11 +123,11 @@ scanner_process.main()
 @pytest.fixture
 def app(tmp_path, monkeypatch, request):
     glass = np.full((round(297 / 25.4 * 300), round(210 / 25.4 * 300), 3), 225, np.uint8)
-    places = [(500, 200), (500, 1900)]  # below each other, this takes two passes
+    places = [(500, 200), (500, 1900)]  # a large gap between the photos
     abilities = ABILITIES
     v330 = getattr(request, "param", None) == "v330"
     if v330:
-        places.append((1500, 1900))  # next to the second photo, in the same pass
+        places.append((1500, 1900))  # next to the second photo
         abilities = replace(ABILITIES, dpi_x=[75, 2400], dpi_y=[75, 150])
     for seed, (left, top) in enumerate(places):
         photo = (place(draw_photo(60, 45, seed=seed), 1).image // 257).astype(np.uint8)
@@ -174,7 +175,7 @@ def driver_calls(app: Service) -> list[tuple[float, str]]:
 
 @pytest.mark.parametrize("app", ["v330"], indirect=True)
 @pytest.mark.parametrize("result", ["ok", "twice", "stop", "unavailable"])
-def test_only_the_failed_pass_is_repeated(app, result, monkeypatch):
+def test_the_whole_main_scan_is_repeated_without_another_preview(app, result, monkeypatch):
     monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)  # keep just the scans
     (app.folder / result).touch()
     events = []
@@ -189,15 +190,15 @@ def test_only_the_failed_pass_is_repeated(app, result, monkeypatch):
     assert steps.count("search") == 1
     assert steps.count("reopen") == 1
     assert steps.count("timeout") == (2 if result == "twice" else 1)
-    assert steps.count("start") == 2 + steps.count("second")  # preview and first photo once
-    assert steps.count("second") == (2 if result in ("ok", "twice") else 1)
+    assert steps.count("start") == 1 + steps.count("main")
+    assert steps.count("main") == (2 if result in ("ok", "twice") else 1)
     if result in ("ok", "twice"):
         reopened = steps.index("reopen")
         repeat = steps.index("prepare", reopened)
         assert calls[repeat][0] >= calls[reopened][0] + HOME
         assert "pressed" not in steps[steps.index("timeout") : repeat]
     photos = app.photos_state()["photos"]
-    assert len(photos) == (3 if result == "ok" else 1)
+    assert len(photos) == (3 if result == "ok" else 0)
     assert all(len(photo["scans"]) == 1 for photo in photos)
     if result == "unavailable":
         assert app.scanner.is_stuck
@@ -233,8 +234,7 @@ def test_nothing_asks_the_scanner(app, ends):
     asked = [moment for moment, what in times if what in ("pressed", "search")]
     assert [moment for moment in asked if moment < begin]
     assert not [moment for moment in asked if begin <= moment < last + HOME]
-    passes = sum(what == "start" for _, what in times)
-    assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
+    assert sum(what == "start" for _, what in times) == 2  # preview and main scan
 
 
 def hang(app: Service, monkeypatch) -> list[dict]:
@@ -274,6 +274,7 @@ def test_tells_that_a_scanner_sends_nothing(app, monkeypatch):
     app.request(Request("photo"))  # now the app knows how long this scanner takes
     until(lambda: app.scanner_state()["phase"] == "idle" and app.photos_state()["photos"])
     monkeypatch.setattr(times, "SPARE_SECONDS", 0.5)
+    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: {})  # same glass again
     (app.folder / "pauses").touch()
     process = app.scanner._process
     app.request(Request("photo"))
@@ -345,12 +346,13 @@ def test_a_scan_with_missing_lines_is_not_used(app):
     assert app.photos_state()["photos"] == []
 
 
-def test_every_scan_waits_for_the_carriage(app):
+def test_every_scan_waits_for_the_carriage(app, monkeypatch):
+    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: {})  # same glass again
     for _ in range(2):
         app.request(Request("photo"))
         until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     order = [call for call in driver_calls(app) if call[1] in ("prepare", "start", "end")]
-    assert [what for _, what in order] == ["prepare", "start", "end"] * 6
+    assert [what for _, what in order] == ["prepare", "start", "end"] * 4
     ends = [moment for moment, what in order if what == "end"]
     prepared = [moment for moment, what in order if what == "prepare"]
     for end, next_one in zip(ends, prepared[1:], strict=False):

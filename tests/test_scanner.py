@@ -13,6 +13,7 @@ import pytest
 from photo_scanner import backends, network, scanner, scanner_process, usb
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.network import NetworkScanner
+from photo_scanner.sane import RGB
 from photo_scanner.scanner import Area, Scanner, ScannerError, _with_ids
 from photo_scanner.settings import Quality, ScannerSettings
 from photo_scanner.times import Times
@@ -87,6 +88,32 @@ def test_scan_that_arrives_at_once(tmp_path):
     times = Times(tmp_path / "times.yaml", {})
     times.learn((300, 300), [(7.0, 900)])
     assert times.scan((300, 300), 50) == pytest.approx(7)
+
+
+@pytest.mark.parametrize("lines", [14039, -1])
+def test_checks_space_for_the_raw_file_before_starting(tmp_path, monkeypatch, lines):
+    info = SimpleNamespace(pixels_per_line=20392, lines=lines, format=RGB, depth=16)
+    device = SimpleNamespace(parameters=lambda: info, scan=lambda *args: pytest.fail("started"))
+    flatbed = SimpleNamespace(prepare=lambda *args: None, device=device)
+    command = {
+        "area": (0, 0, 215.9, 297.15),
+        "dpi": (2400, 1200),
+        "color": "color",
+        "depth": 16,
+        "path": str(tmp_path / "scan.raw"),
+    }
+
+    def space(folder):
+        assert folder == tmp_path
+        return SimpleNamespace(free=20392 * 14039 * 6 - 1)
+
+    monkeypatch.setattr(scanner_process.shutil, "disk_usage", space)
+    events = []
+    scanner_process._scan(
+        flatbed, command, lambda event, **data: events.append((event, data)), lambda: False, None
+    )
+    assert events[-1][0] == "failed"
+    assert "not enough temporary disk space" in events[-1][1]["message"]
 
 
 def test_how_long_a_scanner_may_send_nothing(tmp_path):

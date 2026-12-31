@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from photo_scanner import scanner_process
 from photo_scanner.backends import Backend
 from photo_scanner.capabilities import Capabilities
-from photo_scanner.sane import SaneError, Stopped
+from photo_scanner.sane import RGB, SaneError, Stopped
 
 class Flatbed:
     def __init__(self, name):
@@ -29,7 +29,8 @@ class Flatbed:
     def pressed(self): return set()
     def close(self): pass
     def prepare(self, area, dpi, color, depth): pass
-    def parameters(self): return SimpleNamespace(pixels_per_line=18464, lines=13929)
+    def parameters(self):
+        return SimpleNamespace(pixels_per_line=18464, lines=13929, format=RGB, depth=16)
 
     def scan(self, path, on_start, on_progress, should_stop):
         logging.info("sane_start begins")

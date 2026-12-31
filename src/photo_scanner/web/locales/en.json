@@ -341,6 +341,7 @@
   "message_only_scan": "This is the only scan of {name}.",
   "message_not_changed": "That did not work, the folder or the disk cannot be written right now. Nothing was changed.",
   "message_drive_full": "The drive with the photos is full. Make some space there.",
+  "message_scan_temporary_space": "There is not enough space on the computer for the temporary scan file. Free some space and scan again.",
   "message_scan_needs_space": "The drive with the photos is full. The scan is safe on the computer and will be saved as soon as there is space.",
   "message_too_many": "A photo can have 999 scans and 999 notes at most.",
   "message_ambiguous": "“{file}” and “{other}” have the same name. Rename one of the two files in the folder, then the photo can be edited again.",

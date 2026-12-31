@@ -15,8 +15,9 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 
 ## Features
 
-- **Finds photos by itself.** Two photos next to each other are scanned in one pass and saved
-  separately.
+- **Finds photos by itself.** After the preview the scanner reads the area around all the
+  selected photos in one pass, including gaps. The app saves each photo separately, from
+  top to bottom and from left to right at the same height.
 - **Works with the flatbed scanners that [SANE](http://www.sane-project.org/) supports.** The
   drivers run inside the container. The app offers what your scanner can do, for example 16 bit
   per colour, and greys out the rest.
@@ -193,8 +194,11 @@ programs add to it are kept.
   direction in which the carriage moves costs time, so it is scanned with 1200 dpi. Old prints
   rarely hold more detail than about 1000 dpi.
 - **Speed**: a 10 × 7 cm photo takes about 80 seconds with the V330. With other scanners the app
-  shows the time after the first scan. Lay photos with their short side along the scanner, and two
-  small ones next to each other.
+  shows the time after the first scan. Lay photos side by side where possible to shorten the
+  distance the carriage travels.
+- **Temporary space**: the app checks the free space in `/var/tmp` in the container before
+  scanning. A full V330 bed at 2400 × 1200 dpi in 16-bit colour needs about 1.7 GB for the
+  raw scan, in addition to the files for the individual photos.
 - **Several scanners**: choose one above the picture of the glass. Each keeps its own settings.
   Document feeders and film units are not supported.
 - **Network scanners** that are off stay in the list and can be used as soon as they answer.
@@ -207,8 +211,9 @@ programs add to it are kept.
 - **Sound** needs one click on the page after it was opened, browsers demand that.
 - **V330**: the scanner has hung in a few scans and had to be switched off and on. The reason is not
   known. If the scanner stops answering after the driver sends a table, the app tries to get it
-  back and repeats just that pass once. Photos from earlier passes are kept. If the scanner still
-  does not answer, the app tells you. 600 dpi, where this happened first, is not offered for now.
+  back and retries the failed scan once. If the main scan failed, this covers all selected photos
+  without another preview. If the scanner still does not answer, the app tells you. 600 dpi,
+  where this happened first, is not offered for now.
 - **Stopping** can take longer on the V330 while the carriage gets ready or the driver waits
   for the scanner to answer. Stopping cancels a pending repeat.
 - **Orientation** comes from a neural network and is not always right. The app marks photos it is

@@ -7,18 +7,22 @@ commands as JSON lines from stdin and sends events to stdout.
 
 import json
 import logging
+import math
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
 
 from photo_scanner.backends import special
 from photo_scanner.driver_log import DriverLog
 from photo_scanner.flatbed import Flatbed
-from photo_scanner.sane import SaneError, Stopped, backend_of, find_devices
+from photo_scanner.images import MM_PER_INCH
+from photo_scanner.sane import GRAY, SaneError, Stopped, backend_of, find_devices
 from photo_scanner.settings import start_log
 
 log = logging.getLogger(__name__)
@@ -148,6 +152,15 @@ def _scan(
     flatbed.prepare(command["area"], command["dpi"], command["color"], command["depth"])
     info = flatbed.device.parameters()
     send("prepared", width=info.pixels_per_line, lines=info.lines)
+    # Some backends only know the height once the last line has arrived.
+    rows = info.lines
+    if rows <= 0:
+        rows = math.ceil(command["area"][3] * command["dpi"][1] / MM_PER_INCH)
+    channels = 1 if info.format == GRAY else 3
+    needed = info.pixels_per_line * rows * channels * (info.depth // 8)
+    if shutil.disk_usage(Path(command["path"]).parent).free < needed:
+        send("failed", message=f"not enough temporary disk space for {needed} bytes")
+        return
     last = 0.0
 
     def started(width: int, height: int | None, channels: int, depth: int) -> None:
