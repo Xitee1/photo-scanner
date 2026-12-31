@@ -45,7 +45,7 @@ class ScanBody(BaseModel):
 
 
 class SetupBody(BaseModel):
-    streaks: Streaks | None
+    streaks: Streaks
 
 
 class PhotoBody(BaseModel):

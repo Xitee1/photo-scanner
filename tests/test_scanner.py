@@ -53,6 +53,16 @@ def test_falls_back_to_the_closest():
     assert saved.photo == Quality(dpi_x=2400, dpi_y=1200, depth=16)
 
 
+def test_areas_with_streaks():
+    def marked(value: object) -> object:
+        return ScannerSettings.model_validate({"streaks": value}).streaks
+
+    assert marked([[200, 210], [0, 6], [5, 13], [13, 21]]) == [(0, 21), (200, 210)]
+    assert marked([]) == []
+    assert marked(None) is None
+    assert marked([6, 13]) is None  # from a version with a single area
+
+
 def test_one_resolution_for_both_directions():
     known = Capabilities(210, 297, [300, 1200, 2400], [], 75, ["color"], [8, 16], [], False)
     assert Quality(dpi_x=2400, dpi_y=1200, depth=16).within(known).dpi_x == 1200

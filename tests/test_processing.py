@@ -217,3 +217,33 @@ def test_same_coloured_photo_is_recognised(photo):
         scan.matrix = MATRIX
     first = finished(scans[0])
     assert processing.similarity(first, scans[1], processing.align(first, scans[1])) > 0.97
+
+
+def sheet_with(*lines: tuple[float, float], width: int = 216) -> np.ndarray:
+    """A white sheet with fine lines everywhere, and clear ones: place in mm and strength."""
+    px = 100 / 25.4
+    random = np.random.default_rng(3)
+    sheet = random.normal(0.9, 0.002, (400, round(width * px), 3))
+    sheet *= random.normal(1, 0.0015, sheet.shape[1])[None, :, None]
+    for where, strength in lines:
+        sheet[:, round(where * px) : round(where * px) + 2] *= 1 + strength
+    return sheet.astype(np.float32)
+
+
+@pytest.mark.parametrize(
+    ("lines", "areas"),
+    [
+        ([], []),
+        ([(7, 0.05), (12, -0.04), (20, 0.018)], [(0, 21)]),  # joined up to the edge
+        ([(60, 0.03)], [(59, 61)]),
+        ([(60, 0.03), (72, 0.02)], [(59, 73)]),  # no room for a photo in between
+        ([(60, 0.03), (90, 0.02)], [(59, 61), (89, 91)]),
+        ([(20, 0.03), (205, 0.02)], [(19, 21), (204, 216)]),
+    ],
+)
+def test_finds_all_clear_streaks(lines, areas):
+    found = processing.find_streaks(sheet_with(*lines), 100)
+    assert len(found) == len(areas)
+    for one, other in zip(found, areas, strict=True):
+        assert one == pytest.approx(other, abs=1)
+        assert all((a == b) for a, b in zip(one, other, strict=True) if b in (0, 216))

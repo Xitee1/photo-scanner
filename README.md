@@ -143,7 +143,7 @@ Immich. Entries that other programs add to it are kept.
   Document feeders and film units are not supported.
 - **Network scanners** that are off stay in the list and can be used as soon as they answer.
 - **Previews** are kept in `config/previews`, up to 2 GB. You can delete them at any time.
-- **Keep the hatched area clear**, that is where your scanner has streaks. You mark it when you set
+- **Keep hatched areas clear**, that is where your scanner has streaks. You mark them when you set
   up the scanner.
 - **Recognising photos** compares a scan with the photos of the last two scans. Two prints of the
   same picture count as the same photo.

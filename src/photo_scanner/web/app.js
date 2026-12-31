@@ -351,7 +351,6 @@ function renderSide() {
   const options = settings[view.kind];
   const running = isRunning();
   const saved = settings.scanner_settings?.streaks;
-  const streaks = view.dialog?.streaks ?? saved;
   const kinds = ['photo', 'note']
     .map(
       (kind) => `<button role="radio" aria-checked="${view.kind === kind}" data-action="kind"
@@ -376,9 +375,9 @@ function renderSide() {
   update(
     $('#side'),
     `<div class="controls" data-scroll="controls">${scannerChoice()}
-      <div class="glass ${running ? 'running' : ''}" title="${t(saved ? 'keep_clear' : 'glass')}">
-        <div data-live></div>${hatched(streaks)}</div>
-      ${scanner.light || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
+      <div class="glass ${running ? 'running' : ''}" title="${t(saved?.length ? 'keep_clear' : 'glass')}">
+        <div data-live></div><div data-hatched></div></div>
+      ${(scanner.light && saved) || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
       <div class="columns">${qualitySelects()}</div>
       ${['cut_border', 'turn', 'remove_streaks', 'even_light']
@@ -392,6 +391,7 @@ function renderSide() {
       <div class="caption">${estimate()}</div>
     </div>`,
   );
+  showHatched();
   showProgress();
 }
 
@@ -413,8 +413,13 @@ function showProgress() {
   for (const bar of $$('[data-progress] i')) bar.style.width = `${isDone ? 100 : percent}%`;
 }
 
-const hatched = (streaks) =>
-  `<div class="hatched" ${streaks ? `style="${between(streaks)}"` : 'hidden'}></div>`;
+/** The areas with streaks on the glass, also while they are being marked. */
+function showHatched() {
+  const streaks = view.dialog?.streaks ?? server.settings.scanner_settings?.streaks ?? [];
+  $('[data-hatched]').innerHTML = streaks
+    .map((area) => `<div class="hatched" style="${between(area)}"></div>`)
+    .join('');
+}
 const between = ([from, to]) =>
   `left:${(from / glass().width) * 100}%;width:${((to - from) / glass().width) * 100}%`;
 
@@ -1672,10 +1677,10 @@ function settingsDialog() {
     ),
   );
   const noButtons = scanner.current ? [['none', t('action_none')]] : [];
-  const [from, to] = streaks ?? [];
+  const areas = streaks?.map((area) => area.join('–')).join(', ');
   const setup = scanner.light
     ? `${t('setup_last', { date: date(scanner.light) })}
-      ${streaks ? t('streaks_from_to', { from, to }) : t('no_streaks')}.`
+      ${areas ? t('streaks_at', { areas }) : t(streaks ? 'no_streaks' : 'not_marked')}.`
     : scanner.current
       ? t('setup_never')
       : notReady();
@@ -1710,7 +1715,7 @@ function settingsDialog() {
 }
 
 /** Three steps with a white sheet: place it, scan it, mark the streaks. */
-function setupDialog({ step: current, measured }) {
+function setupDialog({ step: current, measured, streaks = [] }) {
   const steps = ['place_sheet', 'scan', 'mark_streaks']
     .map((key, index) => {
       const done = index + 1 < current;
@@ -1718,23 +1723,42 @@ function setupDialog({ step: current, measured }) {
         <b>${done ? icon('check') : index + 1}</b>${t(key)}</li>`;
     })
     .join('');
-  const field = (index, key) =>
-    `<label class="field"><span>${t(key)}</span><input type="number" min="0" max="${edge()}"
-      data-streak="${index}" /></label>`;
-  const handle = (index, key) =>
-    `<button class="handle" role="slider" data-handle="${index}" aria-label="${t(key)}"
-      aria-valuemin="0" aria-valuemax="${edge()}"></button>`;
+  const sides = ['streaks_from', 'streaks_to'];
+  const place = (index, side) => `data-area="${index}" data-side="${side}"`;
+  const handles = streaks.map(
+    (_, index) => `<div class="marked" data-marked="${index}"></div>
+      ${sides
+        .map(
+          (key, side) => `<button class="handle" role="slider" ${place(index, side)}
+            aria-label="${t(key)}" aria-valuemin="0" aria-valuemax="${edge()}"></button>`,
+        )
+        .join('')}`,
+  );
+  const rows = streaks.map(
+    (_, index) => `<div class="area">
+      ${sides
+        .map(
+          (key, side) => `<label class="field"><span>${t(key)}</span>
+            <input type="number" min="0" max="${edge()}" ${place(index, side)} /></label>`,
+        )
+        .join('')}
+      ${iconButton('remove-area', 'delete', t('remove_area'), `data-value="${index}"`)}</div>`,
+  );
   const content = {
     1: () => `<div class="place" role="img" aria-label="${t('place_sheet_text')}"><i></i></div>`,
     2: () => `<div class="sheet"><div data-live></div></div>
       ${scanProgress}`,
     3: () => `<div class="sheet"><img alt="${t('high_contrast')}"
         src="api/setup/sheet.png?v=${encodeURIComponent(measured)}" />
-        <div class="marked"></div>${handle(0, 'streaks_from')}${handle(1, 'streaks_to')}</div>
+        ${handles.join('')}<div class="marked" data-marked="new" hidden></div></div>
       <div class="ruler">${Array.from({ length: Math.ceil(glass().width / 50) }, (_, n) => n * 50)
         .map((mm) => `<span style="left:${(mm / glass().width) * 100}%">${mm}</span>`)
         .join('')}</div>
-      <div class="columns">${field(0, 'streaks_from')}${field(1, 'streaks_to')}</div>`,
+      <div class="areas">${rows.join('')}</div>
+      ${button('add-area', t('add_area'), 'text', {
+        iconName: 'add',
+        attributes: freePlaceForArea() ? '' : 'disabled',
+      })}`,
   }[current]();
   const next = {
     1: button('scan-sheet', t('scan_sheet'), 'filled', { iconName: 'scanner' }),
@@ -1758,32 +1782,98 @@ function followSetup() {
   view.dialog = { kind: 'setup', step: 1 };
   if (setup) {
     const { streaks, measured } = setup;
-    Object.assign(view.dialog, { step: 3, measured, streaks: [...(streaks ?? [0, 10])] });
+    Object.assign(view.dialog, { step: 3, measured, streaks });
   }
 }
 
-/** Show the marked area in the dialog and on the glass. */
+/** Show the marked areas in the dialog and on the glass. */
 function showStreaks() {
   const { step: current, streaks } = view.dialog ?? {};
-  if (current !== 3 || !$('.marked')) return;
-  $('.marked').style = between(streaks);
-  $('.hatched').hidden = false;
-  $('.hatched').style = between(streaks);
-  for (const handle of $$('[data-handle][role=slider]')) {
-    const value = streaks[handle.dataset.handle];
-    handle.style.left = `${(value / glass().width) * 100}%`;
-    handle.setAttribute('aria-valuenow', value);
+  if (current !== 3 || !$('.sheet')) return;
+  streaks.forEach((area, index) => {
+    const marked = $(`[data-marked="${index}"]`);
+    if (marked) marked.style = between(area);
+  });
+  for (const element of $$('[data-area]')) {
+    const { area, side } = element.dataset;
+    const value = streaks[area]?.[side];
+    if (value === undefined) continue; // is about to be removed
+    if (element.matches('input')) {
+      if (element !== document.activeElement) element.value = value;
+    } else {
+      element.style.left = `${(value / glass().width) * 100}%`;
+      element.setAttribute('aria-valuenow', value);
+    }
   }
-  for (const field of $$('[data-streak]'))
-    if (field !== document.activeElement) field.value = streaks[field.dataset.streak];
+  showHatched();
 }
 
-function moveStreak(index, value) {
-  const { streaks } = view.dialog;
+/** Move one end of an area. It may lie over others until ``joinAreas``. */
+function moveStreak(index, side, value) {
+  const area = view.dialog.streaks[index];
   const mm = Math.round(value);
-  if (index === 0) streaks[0] = Math.max(0, Math.min(streaks[1] - 1, mm));
-  else streaks[1] = Math.min(edge(), Math.max(streaks[0] + 1, mm));
+  if (side === 0) area[0] = Math.max(0, Math.min(area[1] - 1, mm));
+  else area[1] = Math.min(edge(), Math.max(area[0] + 1, mm));
   showStreaks();
+}
+
+/** Areas that touch or overlap become one. The focus stays on the handle that was used. */
+function joinAreas() {
+  const { dialog } = view;
+  const handle = document.activeElement.closest('.handle');
+  const { area: used, side } = handle?.dataset ?? {};
+  const [from] = dialog.streaks[used] ?? [];
+  const joined = [];
+  for (const [start, end] of dialog.streaks.toSorted((a, b) => a[0] - b[0])) {
+    const last = joined.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else joined.push([start, end]);
+  }
+  dialog.streaks = joined;
+  render();
+  if (used === undefined) return;
+  const now = joined.findIndex(([start, end]) => start <= from && from < end);
+  $(`button[data-area="${now}"][data-side="${side}"]`)?.focus();
+}
+
+/** The middle of the widest place without an area, for a new one. */
+function freePlaceForArea() {
+  const { streaks = [] } = view.dialog;
+  const starts = [0, ...streaks.map(([, to]) => to)];
+  const ends = [...streaks.map(([from]) => from), edge()];
+  const gaps = starts.map((start, index) => [start, ends[index]]);
+  const [from, to] = gaps.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
+  if (to - from < 3) return null; // it would touch the others
+  const width = Math.min(10, to - from - 2);
+  const start = Math.round((from + to - width) / 2);
+  return [start, start + width];
+}
+
+/** Draw a new area over a free place in the picture. */
+function drawArea(event) {
+  const sheet = event.target.closest('.sheet');
+  const { left, width } = sheet.getBoundingClientRect();
+  const { dialog } = view;
+  const at = ({ clientX }) =>
+    Math.min(edge(), Math.max(0, Math.round(((clientX - left) / width) * glass().width)));
+  const begin = at(event);
+  if (dialog.streaks.some(([from, to]) => from <= begin && begin <= to)) return;
+  event.preventDefault();
+  sheet.setPointerCapture(event.pointerId);
+  const drawn = $('[data-marked=new]');
+  let area = null;
+  sheet.onpointermove = (move) => {
+    area = [begin, at(move)].sort((a, b) => a - b);
+    drawn.hidden = area[0] === area[1];
+    drawn.style = between(area);
+  };
+  sheet.onpointerup = sheet.onpointercancel = ({ type }) => {
+    sheet.onpointermove = sheet.onpointerup = sheet.onpointercancel = null;
+    const isDrawn = type === 'pointerup' && area && area[0] < area[1];
+    drawn.hidden = true;
+    if (isDrawn) dialog.streaks.push(area);
+    if (isDrawn) setTimeout(joinAreas); // after the click, before that nothing is replaced
+  };
 }
 
 const confirmDialog = ({ title, text, action, label = t('delete') }) =>
@@ -2066,7 +2156,14 @@ const actions = {
     if (accepted === undefined) view.dialog = { kind: 'setup', step: 1 };
   },
   'save-setup': () => saveSetup(view.dialog.streaks),
-  'save-no-streaks': () => saveSetup(null),
+  'save-no-streaks': () => saveSetup([]),
+  'add-area'() {
+    const area = freePlaceForArea();
+    if (area) view.dialog.streaks = [...view.dialog.streaks, area].sort((a, b) => a[0] - b[0]);
+  },
+  'remove-area'(index) {
+    view.dialog.streaks = view.dialog.streaks.filter((_, other) => other !== Number(index));
+  },
   scan() {
     const { photo } = view;
     if (view.kind === 'note')
@@ -2333,20 +2430,29 @@ document.addEventListener('click', async (event) => {
 });
 
 document.addEventListener('pointerdown', (event) => {
-  const handle = event.target.closest('[role=slider][data-handle]');
-  if (!handle) return;
-  event.preventDefault();
-  handle.focus();
-  handle.setPointerCapture(event.pointerId);
-  const { left, width } = handle.parentElement.getBoundingClientRect();
-  handle.onpointermove = ({ clientX }) =>
-    moveStreak(Number(handle.dataset.handle), ((clientX - left) / width) * glass().width);
-  handle.onpointerup = () => (handle.onpointermove = null);
+  if (event.target.closest('.sheet') && view.dialog?.step === 3 && !event.button) {
+    const handle = event.target.closest('[role=slider]');
+    if (!handle) return drawArea(event);
+    event.preventDefault();
+    handle.focus();
+    handle.setPointerCapture(event.pointerId);
+    const { left, width } = handle.parentElement.getBoundingClientRect();
+    const [area, side] = [Number(handle.dataset.area), Number(handle.dataset.side)];
+    // The handle lies beside the edge that it moves.
+    const offset = event.clientX - left - (view.dialog.streaks[area][side] / glass().width) * width;
+    handle.onpointermove = ({ clientX }) =>
+      moveStreak(area, side, ((clientX - left - offset) / width) * glass().width);
+    handle.onpointerup = handle.onpointercancel = () => {
+      handle.onpointermove = null;
+      setTimeout(joinAreas);
+    };
+  }
 });
 
 document.addEventListener('input', ({ target }) => {
-  if (target.dataset.streak) {
-    if (target.value) moveStreak(Number(target.dataset.streak), Number(target.value));
+  if (target.dataset.area) {
+    const { area, side } = target.dataset;
+    if (target.value) moveStreak(Number(area), Number(side), Number(target.value));
   } else if (target.id === 'zoom') {
     localStorage.setItem('zoom', target.value);
     document.documentElement.style.setProperty('--zoom', `${target.value}px`);
@@ -2373,6 +2479,7 @@ document.addEventListener('input', ({ target }) => {
 
 document.addEventListener('change', async ({ target }) => {
   const { name, value } = target;
+  if (target.dataset.area) return joinAreas();
   if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
   if (target.dataset.freshen) return finishSlider();
   if (name === 'tag') return finishTags(target, true);
@@ -2424,11 +2531,12 @@ document.addEventListener('keydown', (event) => {
   if (event.target.matches('input:not([type=range]),textarea,select')) return;
   if (view.edit?.kind === 'freshen' && !view.dialog && freshenerKey(event)) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  const { handle } = event.target.dataset;
   const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-  if (handle && direction) {
+  if (event.target.matches('.handle') && direction) {
     event.preventDefault();
-    return moveStreak(Number(handle), view.dialog.streaks[handle] + direction);
+    const [area, side] = [Number(event.target.dataset.area), Number(event.target.dataset.side)];
+    moveStreak(area, side, view.dialog.streaks[area][side] + direction);
+    return joinAreas();
   }
   let keys = { Escape: 'escape' };
   if (view.dialog) keys = { Escape: 'close-dialog' };

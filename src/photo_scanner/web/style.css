@@ -1488,33 +1488,63 @@ img.missing {
   height: 100%;
   display: block;
 }
+.sheet:has(.marked) {
+  cursor: crosshair;
+  touch-action: pan-y;
+}
 .marked {
   position: absolute;
   inset: 0 auto;
   background: #4250af26;
-  pointer-events: none;
+  border: solid #4250af;
+  border-width: 0 2px;
+  cursor: default;
 }
+/* They lie outside of the area, one above and one below, so that they never cover each other. */
 .handle {
   position: absolute;
-  inset: 0 auto;
+  z-index: 1;
   width: 24px;
-  margin-left: -12px;
+  height: 50%;
   cursor: ew-resize;
   touch-action: none;
 }
-.handle::before {
-  content: '';
-  position: absolute;
-  inset: 0 11px;
-  background: #4250af;
+.handle[data-side='0'] {
+  top: 0;
+  margin-left: -24px;
+}
+.handle[data-side='1'] {
+  bottom: 0;
 }
 .handle::after {
   content: '';
   position: absolute;
-  inset: calc(50% - 16px) 5px;
+  inset: calc(50% - 16px) 7px;
   border-radius: 7px;
   background: #4250af;
   box-shadow: 0 0 0 2px #fff;
+}
+.handle[data-side='0']::after {
+  right: 0;
+  left: 10px;
+  border-radius: 7px 0 0 7px;
+}
+.handle[data-side='1']::after {
+  left: 0;
+  right: 10px;
+  border-radius: 0 7px 7px 0;
+}
+.area {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 0 12px;
+  align-items: start;
+}
+.area .icon-button {
+  margin: 4px 0;
+}
+.areas {
+  margin-top: 18px;
 }
 .ruler {
   position: relative;
@@ -1528,9 +1558,6 @@ img.missing {
 }
 .ruler span + span {
   transform: translateX(-50%);
-}
-.ruler ~ .columns {
-  margin-top: 18px;
 }
 #snackbar {
   position: fixed;

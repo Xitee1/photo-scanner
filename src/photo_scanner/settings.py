@@ -5,7 +5,14 @@ from pathlib import Path
 from typing import Annotated, Literal, Self
 
 import yaml
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 
 from photo_scanner.capabilities import Capabilities, closest
 
@@ -18,14 +25,20 @@ FileFormat = Literal["tiff", "tiff-zlib", "png"]
 FORBIDDEN = set('/\\:*?"<>|')
 
 
-def _in_order(streaks: tuple[int, int]) -> tuple[int, int]:
-    if not 0 <= streaks[0] < streaks[1]:
-        raise ValueError("not an area on the glass")
-    return streaks
+def _joined(areas: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """In order, those that touch or overlap become one."""
+    joined: list[tuple[int, int]] = []
+    for start, end in sorted(areas):
+        if not 0 <= start < end:
+            raise ValueError("not an area on the glass")
+        if joined and start <= joined[-1][1]:
+            start, end = joined[-1][0], max(end, joined.pop()[1])
+        joined.append((start, end))
+    return joined
 
 
 # Where the glass has streaks, from and to in mm from the left edge
-Streaks = Annotated[tuple[int, int], AfterValidator(_in_order)]
+Streaks = Annotated[list[tuple[int, int]], AfterValidator(_joined)]
 
 
 class Finish(BaseModel):
@@ -72,7 +85,16 @@ class ScannerSettings(BaseModel):
     photo: Quality = Quality(dpi_x=2400, dpi_y=1200, depth=16)
     note: Quality = Quality(dpi_x=300, dpi_y=300, depth=8)
     buttons: dict[str, ButtonAction] = {}
-    streaks: Streaks | None = None
+    streaks: Streaks | None = None  # None until they were marked
+
+    @field_validator("streaks", mode="wrap")
+    @classmethod
+    def _marked(cls, value: object, validate: ValidatorFunctionWrapHandler) -> Streaks | None:
+        """An entry that cannot be read must not stop the app, they are marked again then."""
+        try:
+            return validate(value)
+        except ValidationError:
+            return None
 
     def within(self, scanner: Capabilities) -> Self:
         """The closest that the scanner can do, with an action for each of its buttons."""

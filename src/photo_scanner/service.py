@@ -65,7 +65,7 @@ class Setup:
 
     light: LightField
     measured: str
-    streaks: tuple[int, int] | None
+    streaks: list[tuple[int, int]]
     picture: bytes
 
 
@@ -586,7 +586,7 @@ class Service:
             picture=cv2.imencode(".png", processing.picture_of_streaks(sheet, dpi))[1].tobytes(),
         )
 
-    def finish_setup(self, streaks: tuple[int, int] | None) -> None:
+    def finish_setup(self, streaks: list[tuple[int, int]]) -> None:
         """Save what the white sheet has shown."""
         if not self.setup:
             raise RequestError("no_setup")

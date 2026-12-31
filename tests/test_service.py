@@ -336,9 +336,10 @@ def test_setup_finds_the_streaks(app, area):
     scan(app, "setup")
     found = app.scanner_state()["setup"]["streaks"]
     if area:
-        assert found == pytest.approx(area, abs=2)
+        (start, end) = found[0]
+        assert (len(found), start) == (1, 0) and end == pytest.approx(area[1], abs=2)
     else:
-        assert found is None
+        assert found == []
     assert app.setup.picture.startswith(b"\x89PNG")
     app.finish_setup(found)
     connect(app, LINEAR)

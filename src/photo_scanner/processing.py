@@ -124,19 +124,25 @@ def _without_edges(sheet: np.ndarray, dpi: float) -> np.ndarray:
     return sheet[edge:-edge]
 
 
-def find_streaks(sheet: np.ndarray, dpi: float) -> tuple[int, int] | None:
-    """Where the glass has streaks, from and to in mm from the left edge."""
+def find_streaks(sheet: np.ndarray, dpi: float) -> list[tuple[int, int]]:
+    """Where the glass has streaks, from and to in mm from the left edge.
+
+    Areas with no room for a photo between them, or between them and the edge, are joined.
+    """
     px = dpi / MM_PER_INCH
     strength = np.abs(_columns(_without_edges(sheet, dpi), dpi) - 1).max(axis=1)
     strength[: round(2 * px)] = strength[-round(2 * px) :] = 0  # edge of the glass
     limit = max(5.5 * float(np.median(strength)), 0.01)
-    strong = np.flatnonzero(strength > limit)
-    if not len(strong):
-        return None
-    groups = np.split(strong, np.flatnonzero(np.diff(strong) > 6 * px) + 1)
-    group = max(groups, key=lambda columns: strength[columns].sum())
-    width = sheet.shape[1] / px
-    return max(0, math.floor(group[0] / px - 1)), min(int(width), math.ceil(group[-1] / px + 1))
+    width = math.ceil(sheet.shape[1] / px)
+    areas: list[tuple[int, int]] = []
+    for column in np.flatnonzero(strength > limit):
+        start, end = math.floor(column / px - 1), math.ceil(column / px + 1)
+        if areas and start - areas[-1][1] < MIN_PHOTO_MM:
+            start = areas.pop()[0]
+        areas.append((start if start >= MIN_PHOTO_MM else 0, end))
+    if areas and width - areas[-1][1] < MIN_PHOTO_MM:
+        areas[-1] = areas[-1][0], width
+    return areas
 
 
 def picture_of_streaks(sheet: np.ndarray, dpi: float) -> np.ndarray:
