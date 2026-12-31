@@ -47,6 +47,7 @@ from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.library import (
     LONGEST,
+    NO_ALBUM,
     Album,
     Library,
     Photo,
@@ -628,9 +629,9 @@ class Service:
     def _look_at_library(self) -> str:
         try:
             return self.library.usual.look()
-        except OSError as error:  # it cannot be read at all, that is told by others
+        except OSError as error:  # the connection to the drive is lost
             log.info("cannot look at the folder with the photos: %s", error)
-            return ""
+            return "away"
 
     def look_at_library(self) -> None:
         """Notice if a drive is gone, or there again."""
@@ -963,7 +964,8 @@ class Service:
             "destination": self.destination,
             "folder": self._folder_of_scan,
             "wrong": self.wrong,
-            "needs_restart": bool(self.wrong) and not sees_new_mounts(self.library.folder),
+            "needs_restart": self.wrong in ("empty", "other")
+            and not sees_new_mounts(self.library.folder),
             "expected": sorted(self._expected()),
             "connected": self.scanner.is_ready,
             "driver": self.scanner.has_driver,
@@ -1016,7 +1018,7 @@ class Service:
         return states[0]
 
     def _state_of(self, folder: str, album: Album) -> dict:
-        nearest = folder if album.is_there else self.library.nearest(folder)
+        nearest = folder if album.is_there or self.wrong else self.library.nearest(folder)
         with self._lock:
             view = self._view(folder, album)
             pending = [scan for scan in self._unassigned.values() if scan.place == folder]
@@ -1024,7 +1026,7 @@ class Service:
                 "type": "photos",
                 "folder": folder,
                 # Another one if this one is gone, but not if only the drive is missing
-                "nearest": folder if self.wrong else nearest,
+                "nearest": nearest,
                 "folders": album.folders,
                 "photos": [self._photo_state(photo, album) for photo in view.photos.values()],
                 "pending": [  # belong to no photo yet
@@ -1067,6 +1069,10 @@ class Service:
         self.look_at_library()  # otherwise a folder on a missing drive would seem to be deleted
         self._check_question()
         with self._is_showing:  # an older state must not come after a newer one
+            if self.wrong == "away":  # windows keep what they show, only a new one gets nothing
+                if folder is not None:
+                    self.emit(self._state_of(folder, NO_ALBUM))
+                return
             if folder is None:
                 self.failing = {name: e for name, e in self.failing.items() if name in self.viewed}
             for name in sorted(self.viewed) if folder is None else [folder]:

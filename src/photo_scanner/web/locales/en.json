@@ -298,6 +298,7 @@
   "message_unknown_photo": "{name} is no longer in the folder.",
   "message_folder_empty": "The folder with the photos is empty. Is a network drive missing?",
   "message_folder_other": "The folder with the photos is another one than last time. Is a network drive missing?",
+  "message_folder_away": "The drive with the photos cannot be reached. If it stays like this, mount it again and restart the app.",
   "message_folder_gone": "“{folder}” no longer exists.",
   "message_other_folder": "New scans go to “{folder}” at the moment.",
   "message_still_working": "Something is still being saved or calculated here.",

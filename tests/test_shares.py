@@ -7,7 +7,7 @@ import pytest
 
 from photo_scanner import changes
 from photo_scanner.library import Library
-from photo_scanner.service import Service
+from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.conftest import until
 from tests.test_service import draw_photo, scan, state, wait
@@ -134,3 +134,25 @@ def test_folder_is_renamed_but_the_rest_fails(app, monkeypatch):
     assert app._folders.renaming == ["Oma", "Opa"]  # not everything is written down yet
     assert app.open_library() and not app._folders.renaming
     assert app.library.unfinished() == {"Opa/a"}
+
+
+def test_connection_to_the_drive_is_lost(app, monkeypatch):
+    """Like with SSHFS without "reconnect"."""
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    sent = []
+    app.viewed, app.emit = {""}, sent.append
+    with monkeypatch.context() as patch:
+        broken(patch, app.library.folder.name)
+        app.show_photos()
+        assert app.scanner_state()["wrong"] == "away" and not app.scanner_state()["needs_restart"]
+        assert not [event for event in sent if event["type"] == "photos"]  # the window keeps them
+        app.show_photos("")  # a new window
+        assert [event["nearest"] for event in sent if event["type"] == "photos"] == [""]
+        with pytest.raises(RequestError, match="folder_away"):
+            app.request(Request("photo"))
+        again = Service(lambda event: None)
+        assert again.wrong == "away" and not again.open_library()
+    app.look_at_library()
+    until(lambda: app.is_open)
+    assert not app.wrong and len(app.photos_state("")["photos"]) == 1

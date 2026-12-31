@@ -298,6 +298,7 @@
   "message_unknown_photo": "{name} liegt nicht mehr im Ordner.",
   "message_folder_empty": "Der Ordner mit den Fotos ist leer. Fehlt ein Netzlaufwerk?",
   "message_folder_other": "Der Ordner mit den Fotos ist ein anderer als beim letzten Mal. Fehlt ein Netzlaufwerk?",
+  "message_folder_away": "Das Laufwerk mit den Fotos ist nicht erreichbar. Bleibt es dabei, binde es neu ein und starte die App neu.",
   "message_folder_gone": "„{folder}“ gibt es nicht mehr.",
   "message_other_folder": "Neue Scans kommen gerade in „{folder}“.",
   "message_still_working": "Hier wird noch gespeichert oder berechnet.",

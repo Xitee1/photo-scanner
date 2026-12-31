@@ -17,6 +17,7 @@ import copy
 import errno
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -44,6 +45,8 @@ from photo_scanner.sidecar import Sidecar
 from photo_scanner.trash import Trash
 from photo_scanner.usual import Usual
 from photo_scanner.workers import at_once
+
+log = logging.getLogger(__name__)
 
 UNFINISHED = "unfinished.json"
 LONGEST = 255  # bytes in the name of a file
@@ -143,6 +146,9 @@ class Album:
     seen: float  # when it was read as a whole
 
 
+NO_ALBUM = Album(False, True, [], 0, {}, {}, 0.0)
+
+
 class Library:
     def __init__(self, folder: Path, suffix: str) -> None:
         self.folder = folder  # the base
@@ -150,10 +156,12 @@ class Library:
         self.unsaved: dict[Path, str] = {}  # files that are not written yet, and their photos
         # What was read from the sidecars: their digests and what they said
         self._seen: dict[Path, tuple[bytes, Sidecar]] = {}
-        folder.mkdir(parents=True, exist_ok=True)
-        if folder.stat().st_uid == 0:  # also if Docker has made it
-            with contextlib.suppress(OSError):  # not every file system knows owners
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if folder.stat().st_uid == 0:  # also if Docker has made it
                 own(folder)
+        except OSError as error:  # the drive may be there later, or it does not know owners
+            log.warning("cannot prepare the folder with the photos: %s", error)
         self.trash = Trash(folder)
         self.usual = Usual(folder, FOLDER)
         self.changes = Changes(folder, self.trash, self.usual.check, self.changed)

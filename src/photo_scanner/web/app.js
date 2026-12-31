@@ -693,7 +693,7 @@ function wrongFolder() {
   const { wrong, needs_restart: needsRestart } = server.scanner;
   const text = t(`message_folder_${wrong}`) + (needsRestart ? ` ${t('restart_app')}` : '');
   return `${troubleBox(text)}
-    ${button('use-library', t('use_folder'), 'outlined resolve')}`;
+    ${wrong === 'away' ? '' : button('use-library', t('use_folder'), 'outlined resolve')}`;
 }
 
 /** The folder of the running scan or for new ones, if somebody could take it for another one. */
