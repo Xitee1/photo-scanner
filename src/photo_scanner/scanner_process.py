@@ -16,8 +16,9 @@ from collections.abc import Callable
 from dataclasses import asdict
 
 from photo_scanner.backends import special
+from photo_scanner.driver_log import DriverLog
 from photo_scanner.flatbed import Flatbed
-from photo_scanner.sane import SaneError, Stopped, find_devices
+from photo_scanner.sane import SaneError, Stopped, backend_of, find_devices
 from photo_scanner.settings import start_log
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,13 @@ def main() -> None:
     # A driver may print to stdout, so keep the real one for events only.
     events = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
-    start_log()
+    # Keep the app's own log on the original stderr when redirecting the native driver.
+    start_log(os.fdopen(os.dup(2), "w", buffering=1))
+    driver = None
+    if len(sys.argv) > 1 and backend_of(sys.argv[1]) == "epkowa":
+        os.environ.setdefault("SANE_DEBUG_EPKOWA", "HEX")
+        os.environ.setdefault("SANE_DEBUG_SANEI_USB", "5")
+        driver = DriverLog()
 
     def send(event: str, **data: object) -> None:
         events.write(json.dumps({"event": event, **data}) + "\n")
@@ -36,13 +43,13 @@ def main() -> None:
         if len(sys.argv) == 1:
             send("devices", devices=find_devices())
         else:
-            _serve(sys.argv[1], send)
+            _serve(sys.argv[1], send, driver)
     except SaneError as error:
         send("unavailable", message=str(error))
     os._exit(0)
 
 
-def _serve(name: str, send: Callable[..., None]) -> None:
+def _serve(name: str, send: Callable[..., None], driver: DriverLog | None = None) -> None:
     """Follow commands until stdin is closed."""
     commands: queue.Queue[dict | None] = queue.Queue()
     stop = threading.Event()
@@ -97,12 +104,14 @@ def _serve(name: str, send: Callable[..., None]) -> None:
             # Preparing a scan already sends commands, the scanner may hang if it still moves.
             _wait_until(home_at, stop.is_set)
             try:
-                _scan(flatbed, command, send, stop.is_set)
+                _scan(flatbed, command, send, stop.is_set, driver)
             finally:
                 home_at = time.monotonic() + return_seconds
         except Stopped:
             send("stopped")
         except SaneError as error:
+            if driver and not stop.is_set():
+                driver.failed()
             send("failed", message=str(error), may_be_timeout=error.may_be_timeout)
         except OSError as error:  # for example a full disk
             send("failed", message=error.strerror or str(error))
@@ -122,13 +131,18 @@ def _scan(
     command: dict,
     send: Callable[..., None],
     should_stop: Callable[[], bool],
+    driver: DriverLog | None,
 ) -> None:
+    if driver:
+        driver.begin()
     flatbed.prepare(command["area"], command["dpi"], command["color"], command["depth"])
     info = flatbed.device.parameters()
     send("prepared", width=info.pixels_per_line, lines=info.lines)
     last = 0.0
 
     def started(width: int, height: int | None, channels: int, depth: int) -> None:
+        if driver:
+            driver.image()
         send("started", width=width, height=height, channels=channels, depth=depth)
 
     def progress() -> None:

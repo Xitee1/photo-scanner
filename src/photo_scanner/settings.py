@@ -5,7 +5,7 @@ import functools
 import logging
 import os
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, TextIO
 
 import yaml
 from pydantic import (
@@ -31,8 +31,10 @@ FileFormat = Literal["tiff", "tiff-zlib", "png"]
 FORBIDDEN = set('/\\:*?"<>|')
 
 
-def start_log() -> None:
-    logging.basicConfig(level=LOG_LEVEL.upper(), format="%(asctime)s %(levelname)s %(message)s")
+def start_log(stream: TextIO | None = None) -> None:
+    logging.basicConfig(
+        level=LOG_LEVEL.upper(), format="%(asctime)s %(levelname)s %(message)s", stream=stream
+    )
 
 
 def _joined(areas: list[tuple[int, int]]) -> list[tuple[int, int]]:
