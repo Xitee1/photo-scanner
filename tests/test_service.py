@@ -1691,15 +1691,17 @@ def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
         assert drive.wait(60)
         return look()
 
-    go_on = threading.Event()
+    begun, go_on = threading.Event(), threading.Event()
     app.scanner.lay(draw_photo(), 2)
     if phase == "searching":
-        app.scanner.on_line = lambda: go_on.wait(60)
+        app.scanner.on_line = lambda: (begun.set(), go_on.wait(60))
     else:
         app.profile.return_seconds = 3
     app.request(Request("photo"))
-    until(lambda: app.scanner_state()["phase"] == phase, app.scanner_state)
-    if phase == "returning":
+    if phase == "searching":
+        assert begun.wait(20)
+    else:
+        until(lambda: app.scanner_state()["phase"] == phase, app.scanner_state)
         app.request(Request("photo"))  # waits for the carriage
     monkeypatch.setattr(app.library.usual, "look", hang)
     looking = threading.Thread(target=app.look_at_library)

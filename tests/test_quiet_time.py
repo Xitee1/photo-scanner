@@ -89,6 +89,15 @@ def find_devices():
         return []
     return [{"name": "fake:libusb:001:004", "vendor": "Acme", "model": "Scan", "type": ""}]
 
+wait_until = scanner_process._wait_until
+
+def wait_for_carriage(moment, should_stop):
+    if moment and (folder / "far").exists():  # not before the first scan
+        note("waits")
+        moment += 600
+    wait_until(moment, should_stop)
+
+scanner_process._wait_until = wait_for_carriage
 backends.BACKENDS["fake"] = backends.Backend(return_seconds=HOME)
 scanner_process.Flatbed, scanner_process.find_devices = Flatbed, find_devices
 scanner_process.main()
@@ -283,11 +292,10 @@ def test_every_scan_waits_for_the_carriage(app):
 
 
 def test_stop_does_not_wait_for_the_carriage(app):
+    (app.folder / "far").touch()  # it takes longer than this test has time
     app.request(Request("photo"))
-    until(lambda: "end" in [what for _, what in driver_calls(app)])
-    until(lambda: app.scanner_state()["phase"] == "scanning")  # waits before the first photo
+    until(lambda: "waits" in [what for _, what in driver_calls(app)])  # before the first photo
+    assert app.scanner_state()["phase"] == "scanning"
     app.stop()
-    stopped = time.monotonic()
-    until(lambda: app.scanner_state()["phase"] != "scanning")
-    assert time.monotonic() - stopped < HOME / 2
+    until(lambda: app.scanner_state()["phase"] != "scanning", app.scanner_state)
     assert sum(what == "prepare" for _, what in driver_calls(app)) == 1
