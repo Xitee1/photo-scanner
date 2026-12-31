@@ -898,6 +898,9 @@ input[type='range'] {
   font-size: 13px;
   line-height: 18px;
 }
+.connecting {
+  margin-bottom: 12px;
+}
 .trouble .icon {
   flex: none;
   width: 18px;

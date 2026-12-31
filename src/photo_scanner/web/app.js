@@ -508,6 +508,9 @@ function scannerChoice() {
     ${iconButton('network', 'network', label, locked)}</div>`;
 }
 
+const troubleBox = (text) =>
+  `<div class="trouble" role="alert">${icon('warning')}<span>${text}</span></div>`;
+
 function renderSide() {
   if (!server.settings) return;
   const { scanner, settings } = server;
@@ -526,6 +529,8 @@ function renderSide() {
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
   const canScan = scanner.connected && connection.isOpen;
+  const target = scanner.scanners?.find(({ id }) => id === scanner.target);
+  const isConnecting = !canScan && connection.isOpen && target?.answers;
   const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
   const possible = !reason && (view.kind === 'photo' || isNoted);
@@ -557,8 +562,9 @@ function renderSide() {
         .join('')}
     </div>
     <div class="start">
-      ${canScan ? '' : `<div class="caption">${notReady()}</div>`}
-      ${(scanner.troubles ?? []).map((trouble) => `<div class="trouble" role="alert">${icon('warning')}<span>${escape(messageText(trouble))}</span></div>`).join('')}
+      ${canScan || isConnecting ? '' : troubleBox(notReady())}
+      ${(scanner.troubles ?? []).map((trouble) => troubleBox(escape(messageText(trouble)))).join('')}
+      ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}
       ${destination()}
       ${running || scanner.queued ? stop : start}
