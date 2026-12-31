@@ -72,7 +72,7 @@ const escape = (text) =>
 const number = (value, digits = 0) =>
   value.toLocaleString(language, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const date = (text) =>
-  new Date(text.replace(' ', 'T')).toLocaleString(language, {
+  new Date(text.replace(' ', 'T')).toLocaleString(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
