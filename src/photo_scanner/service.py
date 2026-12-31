@@ -119,6 +119,15 @@ TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
 
 
 @dataclass(frozen=True)
+class Seen:
+    """What a scan of the whole glass has shown."""
+
+    preview: np.ndarray
+    prints: list[finding.Print]
+    scanner: str
+
+
+@dataclass(frozen=True)
 class Request:
     kind: str  # auto, photo, scan, note or setup
     photo: str | None = None  # that gets the scan or note
@@ -128,7 +137,8 @@ class Request:
     # What was meant when the request came, the names may change until the scan is there.
     replaces: str | None = None  # the capture of a scan
     others: tuple[str, ...] = ()  # those of all scans of the photo
-    is_sure: bool = False  # somebody was asked, and wants the photos as they lie there
+    # If somebody was asked after the search, and the scan goes on without another one
+    seen: Seen | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -138,7 +148,6 @@ class Question:
     id: str
     keys: list[str]  # of the troubles that it is about
     request: Request
-    scanner: str
 
 
 @dataclass(frozen=True)
@@ -1224,11 +1233,11 @@ class Service:
                 over |= HERE if True not in are_from_here else set()
             self._troubles = [one for one in self._troubles if one["key"] not in over]
 
-    def _ask(self, keys: list[str], request: Request) -> None:
+    def _ask(self, keys: list[str], request: Request, seen: Seen) -> None:
         """End the scan here, until somebody says that it shall go on."""
         for key in keys:
             self._warn(key)
-        self._question = Question(uuid4().hex, keys, request, self.profile.id)
+        self._question = Question(uuid4().hex, keys, replace(request, seen=seen))
         raise RequestError(keys[-1])
 
     def _end_question(self) -> None:
@@ -1262,11 +1271,13 @@ class Service:
         self.profile = Profile(found, capabilities)
         self.emit(self.settings_state())
 
+    def _is_seen_here(self, request: Request) -> bool:
+        """Whether the scanner in use is the one that has searched the glass for this scan."""
+        return self.scanner.is_ready and self.profile.id == request.seen.scanner
+
     def _on_change(self) -> None:
         with self._lock:
-            # The photo lies on the glass of the scanner that has searched for it.
-            is_there = self.scanner.is_ready and self.profile
-            if self._question and not (is_there and self.profile.id == self._question.scanner):
+            if self._question and not self._is_seen_here(self._question.request):
                 self._end_question()
         self.emit(self.settings_state())
         self.emit(self.scanner_state())
@@ -1401,7 +1412,7 @@ class Service:
 
         ``is_waiting`` tells that it is one of those.
         """
-        if not self.scanner.is_ready:
+        if not self.scanner.is_ready or (request.seen and not self._is_seen_here(request)):
             raise RequestError("not_connected")
         with self._lock:
             self._check_safe()
@@ -1422,19 +1433,17 @@ class Service:
                 if self._status["phase"] != "idle":
                     raise RequestError("scanner_busy")
                 self._current = request
-                self._outlines = []
                 self._troubles = [one for one in self._troubles if one["key"] in WAITING]
-                self.live.clear(self.profile.glass)
+                if not request.seen:
+                    self._outlines = []
+                    self.live.clear(self.profile.glass)
                 self._done = 0.0
                 self._set_status("searching", kind=request.kind)
         self._find_candidates(request)
         threading.Thread(target=self._run, args=(request,), daemon=True, name="scan").start()
 
     def scan_anyway(self, question: str) -> None:
-        """Do the scan that has asked, with another search because the photo may have been moved.
-
-        The first answer counts, later ones do nothing.
-        """
+        """Go on with the scan that has asked. The first answer counts, later ones do nothing."""
         with self._lock:
             if not self._question or self._question.id != question:
                 return
@@ -1445,7 +1454,7 @@ class Service:
                 self._end_question()
                 self.emit(self.scanner_state())
                 raise
-            self.request(replace(request, is_sure=True), is_waiting=True)
+            self.request(request, is_waiting=True)
 
     def _check_safe(self) -> None:
         """No new scan as long as there is one only in the memory, it would be in danger as well."""
@@ -1625,21 +1634,26 @@ class Service:
         color, depth = scanner.colors[0], max(scanner.depths)
         return self._scan(self.profile.glass, dpi, color, depth, progress)
 
+    def _search(self, linear: bool) -> Seen:
+        preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
+        prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
+        return Seen(preview, prints, self.profile.id)
+
     def _scan_photos(self, request: Request) -> None:
         options = self._options(request.kind)
         started = _now()
         linear = self.profile.capabilities.linear
-        preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
-        prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
+        seen = request.seen or self._search(linear)
+        preview, prints = seen.preview, seen.prints
         if not prints:
             raise RequestError("nothing_found")
         self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
         cut_off = {one.area for one in prints if one.sides and request.kind != "note"}
-        if request.kind != "note" and not request.is_sure:
+        if request.kind != "note" and not request.seen:
             is_unclear = any(one.is_unclear for one in prints)
             doubts = {"too_close": is_unclear, "at_the_edge": bool(cut_off)}
             if keys := [key for key, is_so in doubts.items() if is_so]:
-                self._ask(keys, request)
+                self._ask(keys, request, seen)
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
         wanted = {

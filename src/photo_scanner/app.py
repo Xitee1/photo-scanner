@@ -448,7 +448,7 @@ def _post_scan(body: ScanBody) -> None:
 
 @app.post("/api/scans/anyway", status_code=202)
 def _post_anyway(body: AnswerBody) -> None:
-    """The scan that has asked is done anyway."""
+    """The scan that has asked goes on."""
     service.scan_anyway(body.question)
 
 
