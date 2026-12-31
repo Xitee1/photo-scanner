@@ -1597,6 +1597,18 @@ def test_scan_whose_album_is_gone_is_saved_here(app, page):
     expect(side.get_by_role("alert")).to_have_count(0)
 
 
+def test_moving_begins_where_there_are_folders(app, page):
+    for name in ("Garden", "Lake"):
+        app.new_folder("", name)
+    put(app, "Lake/foto-0001")
+    page.locator("#main").get_by_role("button", name="Lake").click()
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_role("button", name="Move", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Garden").click()
+    page.get_by_role("button", name="Move to here").click()
+    until(lambda: list(app.library.photos("Garden")) == ["Garden/foto-0001"], "it is not moved")
+
+
 def test_combining_can_be_undone(app, page):
     for seed in (1, 2):
         app.scanner.lay(draw_photo(seed=seed), 2)

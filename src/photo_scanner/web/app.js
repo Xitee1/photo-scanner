@@ -4780,11 +4780,14 @@ const actions = {
   },
   'remove-tag': (tag) => setTags(chosenTags().filter((other) => other !== tag)),
 
-  'ask-move'() {
+  async 'ask-move'() {
     const { folder, selection } = view;
     const names = [...selection].sort();
     const photos = asShown(names);
-    view.dialog = { kind: 'move', names, photos, folder, folders: server.folders };
+    const dialog = { kind: 'move', names, photos, folder, folders: server.folders };
+    // Without folders in it the photos can only go to those beside it.
+    if (folder && !server.folders.length) await browse(dialog, folderPath(folder).at(-2));
+    if (folder === view.folder && !view.dialog && view.selection.size) view.dialog = dialog;
   },
   browse: (folder) => browse(view.dialog, folder),
   async move() {
