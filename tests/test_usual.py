@@ -1,5 +1,6 @@
 """If the network drive is missing, nothing is written into the empty folder in its place."""
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -98,6 +99,49 @@ def test_drive_goes_away_while_the_app_runs(app, comes_back):
     assert sorted(photos(again)) == ["Oma/foto-0001", "Oma/foto-0002"]
     again.scanner.close = lambda: None
     again.close()
+
+
+class Watched:
+    """A lock that tells when somebody has to wait for it."""
+
+    def __init__(self) -> None:
+        self.lock, self.somebody_waits = threading.Lock(), threading.Event()
+
+    def __enter__(self) -> None:
+        if not self.lock.acquire(blocking=False):
+            self.somebody_waits.set()
+            self.lock.acquire()
+
+    def __exit__(self, *error: object) -> None:
+        self.lock.release()
+
+
+def test_page_gets_the_newest_state_of_the_drive_last(app, monkeypatch):
+    in_album(app)
+    seen, look, telling = [], app.scanner_state, Watched()
+    is_old, go_on = threading.Event(), threading.Event()
+
+    def look_slowly() -> dict:
+        state = look()
+        if state["wrong"] == "away":
+            is_old.set()
+            assert go_on.wait(20)
+        return state
+
+    monkeypatch.setattr(app, "_telling", telling)
+    monkeypatch.setattr(app, "scanner_state", look_slowly)
+    app.emit = lambda event: seen.append(event["wrong"]) if event["type"] == "scanner" else None
+    app.library.folder.rename(app.library.folder.with_name("drive"))
+    windows = [threading.Thread(target=app.look_at_library) for _ in range(2)]
+    windows[0].start()
+    assert is_old.wait(20)
+    app.library.folder.mkdir()  # there is something again before the page knows that it was gone
+    windows[1].start()
+    until(lambda: telling.somebody_waits.is_set() or "empty" in seen)
+    go_on.set()
+    for window in windows:
+        window.join()
+    assert seen == ["away", "empty"] and app.wrong == "empty"
 
 
 def test_album_is_not_left_because_the_drive_is_gone(app):

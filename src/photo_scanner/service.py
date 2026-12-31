@@ -599,6 +599,7 @@ class Service:
         self._question: Question | None = None
         self._candidates: list[str] = []  # photos that an automatic scan may belong to
         self._lock = threading.RLock()
+        self._telling = threading.Lock()  # nothing else is waited for while it is held
         # Whoever holds the other one may wait for the drive, but a scan has to be stopped at once.
         # So this one is for its state, and nobody waits for anything else while it is held.
         self._scan_lock = threading.RLock()
@@ -793,7 +794,7 @@ class Service:
         if not self.wrong:  # the usual one still has the folder that was chosen there
             self._folders.current = folder
             self._save_folders()
-        self.emit(self.scanner_state())
+        self._emit_scanner()
 
     def _save_folders(self) -> None:
         try:
@@ -996,7 +997,7 @@ class Service:
         self._make_room()  # these are kept by the old names
         self.viewed = {follow(folder) for folder in self.viewed}
         self.emit({"type": "folder", "old": old, "new": new})
-        self.emit(self.scanner_state())
+        self._emit_scanner()
 
     def _follow_previews(self, old: str, new: str) -> None:
         """Otherwise all of them would have to be made again."""
@@ -1301,7 +1302,7 @@ class Service:
         trouble = {"key": key, "params": params}
         if trouble not in self._troubles:
             self._troubles = [*self._troubles, trouble]
-            self.emit(self.scanner_state())
+            self._emit_scanner()
 
     def _end_warnings(self) -> None:
         """Nobody has to worry about scans any more once all of them are saved."""
@@ -1338,11 +1339,15 @@ class Service:
                 is_there = is_there and self.library.is_folder(request.folder)
                 if not is_there or (request.photo and not self.library.find(request.photo)):
                     self._end_question()
-                    self.emit(self.scanner_state())
+                    self._emit_scanner()
+
+    def _emit_scanner(self) -> None:
+        with self._telling:  # an older state must not come after a newer one
+            self.emit(self.scanner_state())
 
     def _set_status(self, phase: str, **details: object) -> None:
         self._status = {"phase": phase, **details}
-        self.emit(self.scanner_state())
+        self._emit_scanner()
 
     # --- Scanning ----------------------------------------------------------------------
 
@@ -1361,7 +1366,7 @@ class Service:
             if self._question and not self._is_seen_here(self._question.request):
                 self._end_question()
         self.emit(self.settings_state())
-        self.emit(self.scanner_state())
+        self._emit_scanner()
         self._follow_choice()
 
     def _follow_choice(self) -> None:
@@ -1516,7 +1521,7 @@ class Service:
                 if self._status["phase"] == "returning":
                     self._queued = request
                     self._find_candidates(request)
-                    self.emit(self.scanner_state())
+                    self._emit_scanner()
                     return
                 if self._status["phase"] != "idle":
                     raise RequestError("scanner_busy")
@@ -1540,7 +1545,7 @@ class Service:
                 self._with_folder(request)
             except RequestError:
                 self._end_question()
-                self.emit(self.scanner_state())
+                self._emit_scanner()
                 raise
             self.request(request, is_waiting=True)
 
@@ -1582,7 +1587,7 @@ class Service:
         def find() -> None:
             is_needed = request.kind == "auto"
             self._candidates = self._recent_photos(request.folder) if is_needed else []
-            self.emit(self.scanner_state())
+            self._emit_scanner()
 
         threading.Thread(target=find, daemon=True, name="candidates").start()
 
@@ -1602,7 +1607,7 @@ class Service:
             elif self._status["phase"] != "idle":
                 self._stopping = True
                 self.scanner.stop()
-        self.emit(self.scanner_state())
+        self._emit_scanner()
 
     def _run(self, request: Request) -> None:
         stopped, failed = False, True
@@ -1689,7 +1694,7 @@ class Service:
             marks.append((time.monotonic() - (self.scanner.retry_started or started), len(samples)))
             self.live.add(area, samples, total, scanner.linear)
             on_progress(len(samples) / total)
-            self.emit(self.scanner_state())
+            self._emit_scanner()
 
         if self._stopping:
             raise ScanStopped("stopped")
@@ -1698,7 +1703,7 @@ class Service:
         silence = self.profile.times.silence(dpi, area.height / self.profile.glass.height)
         samples = self.scanner.scan(area, dpi, color, depth, on_progress=progress, silence=silence)
         self.live.rest()
-        self.emit(self.scanner_state())
+        self._emit_scanner()
         if self._stopping:
             raise ScanStopped("stopped")
         try:
@@ -1852,7 +1857,7 @@ class Service:
         self.setup = None
         new = self.profile.settings.model_copy(update={"streaks": streaks})
         self.update_scanner_settings(new)
-        self.emit(self.scanner_state())
+        self._emit_scanner()
         self._message("set_up")
 
     # --- Jobs in the background --------------------------------------------------------
@@ -1873,7 +1878,7 @@ class Service:
         self._emit_all()
 
     def _emit_all(self) -> None:
-        self.emit(self.scanner_state())
+        self._emit_scanner()
         self.emit_photos()
 
     def _is_busy(self, name: str) -> bool:
@@ -3111,7 +3116,7 @@ class Service:
         if is_other:
             self.scanner.wanted = new.scanner
             self._end_question()
-            self.emit(self.scanner_state())
+            self._emit_scanner()
             threading.Thread(target=self.scanner.follow_choice, daemon=True).start()
         self.library.suffix = new.suffix
         self.emit(self.settings_state())
