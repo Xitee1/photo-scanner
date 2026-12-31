@@ -264,3 +264,27 @@ def test_drive_is_full(app, monkeypatch):
     app.try_again()
     wait(app)
     assert not troubles(app) and len(app.library.photos()) == 2
+
+
+def test_half_a_file_goes_away_when_the_drive_is_back(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    write, unlink = images.write, Path.unlink
+
+    def cut_off(path: Path, *others: object) -> None:
+        write(path, *others)
+        raise OSError(107, "Transport endpoint is not connected")
+
+    def away(path: Path, **options: bool) -> None:
+        if changes.is_staging(path):
+            raise OSError(107, "Transport endpoint is not connected")
+        unlink(path, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "write", cut_off)
+        patch.setattr(Path, "unlink", away)
+        scan(app, "photo")
+        assert len(list(app.library.folder.glob(".*.part.tif"))) == 1
+    app.try_again()
+    wait(app)
+    assert not list(app.library.folder.glob(".*.part.tif")) and not changes.litter
+    assert len(app.library.photos()) == 1

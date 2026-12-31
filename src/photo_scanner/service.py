@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 import yaml
 
-from photo_scanner import dates, export, finding, images, orientation, processing, settings
+from photo_scanner import changes, dates, export, finding, images, orientation, processing, settings
 from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.changes import (
@@ -2072,7 +2072,8 @@ class Service:
             is_open = self.is_open and self.library.changes.is_settled
             scans = [*self._unassigned.values(), *self._unsaved.values()]
             is_noted = all(scan.is_noted for scan in scans)
-            if self._late() or self._halted or self._shelf.left or not (is_open and is_noted):
+            is_left = self._halted or self._shelf.left or changes.litter
+            if self._late() or is_left or not (is_open and is_noted):
                 try:
                     self.try_again()
                 except OSError as error:
@@ -2091,11 +2092,14 @@ class Service:
             self._shelf.tidy()
             self._check_open()
             self.library.changes.settle()
+            for path in list(changes.litter):
+                forget_staging(path)
             late = self._late()
             here = [scan for scan in late if self._is_from_here(scan)]
             if gone := {scan.place for scan in here if self._is_gone(scan.place)}:
                 if all(scan.place in gone for scan in here):  # it will not be saved by itself
-                    self._troubles = [one for one in self._troubles if one["key"] != "not_saved"]
+                    over = HERE - {"scan_waits"}
+                    self._troubles = [one for one in self._troubles if one["key"] not in over]
                 for folder in sorted(gone):
                     self._warn("scan_waits", folder=folder)
             for scan in late:

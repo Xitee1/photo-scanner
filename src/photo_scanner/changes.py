@@ -37,6 +37,7 @@ _SAME_TIME = 2 * _SECOND  # some drives round the time of a file
 _STAGED = re.compile(r"\.[0-9a-f]{32}\.part(\.\w+)?")
 _NOT_KNOWN = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 _NOT_FOR_FOLDERS = {errno.EACCES, errno.EPERM, errno.EBADF, errno.EISDIR}
+litter: set[Path] = set()  # new files that nobody needs and that could not be deleted yet
 _NO_REPLACE, _AT_FDCWD = 1, -100  # see rename(2)
 
 
@@ -60,8 +61,11 @@ def is_staging(path: Path) -> bool:
 def forget_staging(path: Path) -> None:
     """Delete a file that has never been anywhere else."""
     if is_staging(path):
-        with contextlib.suppress(OSError):
+        try:
             path.unlink(missing_ok=True)
+            litter.discard(path)
+        except OSError:  # the drive is away
+            litter.add(path)
 
 
 def size_and_time(path: Path) -> tuple[int, int]:
