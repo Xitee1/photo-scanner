@@ -447,7 +447,9 @@ const searchBar = () =>
 /** It keeps its place, or the search would move when there is something to check. */
 function checkFilter() {
   const count = server.photos.filter(hasToCheck).length;
-  return `<button class="chip filter to-check-filter" data-action="toggle-check"
+  // The choice of raw scans has its own one.
+  const isHidden = view.review && !view.check ? 'style="visibility: hidden"' : '';
+  return `<button class="chip filter to-check-filter" ${isHidden} data-action="toggle-check"
     aria-pressed="${view.check}"
     ${count || view.check ? '' : `disabled title="${t('all_checked')}"`}>
     ${view.check ? icon('check') : ''}${count ? t('to_check', { n: count }) : t('nothing_to_check')}</button>`;
