@@ -10,12 +10,15 @@ const $$ = (selector) => document.querySelectorAll(selector);
 const server = {
   settings: null,
   scanner: { phase: 'idle', connected: false },
+  folders: [], // that lie in the open one
   photos: [],
   pending: [], // scans that belong to no photo yet
   last: [], // photos of the last scan
   noted: null, // the photo that gets the next note
 };
+// The names of folders and photos begin with the folder in which they lie: "Oma/Album 1/foto-0001".
 const view = {
+  folder: null, // the open one, '' is the first of all and null leaves the choice to the app
   photo: null, // name of the open photo, null shows the overview
   file: null, // open scan or note, null shows the master
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
@@ -32,12 +35,18 @@ const view = {
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
   check: false, // only photos that have something to check
 };
-let loaded = false; // the photos have arrived
+let loaded = false; // the photos of the folder have arrived
 
+const titleOf = (name) => name.split('/').at(-1);
+const inside = (folder, title) => (folder ? `${folder}/${title}` : title);
+/** New scans go to the open folder. With an old address or in several windows it may be another. */
+const isDestination = () => server.scanner.destination === view.folder;
 const currentPhoto = () => server.photos.find((photo) => photo.name === view.photo);
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
 const isRunning = () => ['searching', 'scanning'].includes(server.scanner.phase);
+/** Then new scans cannot go to another folder. */
+const isReading = () => isRunning() || server.scanner.queued;
 /** Size in mm, that of A4 as long as no scanner has been connected. */
 const glass = () => server.settings?.capabilities ?? { width: 210, height: 297 };
 /** The right edge of the glass in whole mm. */
@@ -74,27 +83,41 @@ async function api(method, path, body) {
   });
   if (response.ok) return response.status === 200 ? response.json() : null;
   const error = response.status === 409 ? await response.json() : { key: 'invalid' };
-  showMessage(t(`message_${error.key}`, error.params));
+  showMessage(messageText(error));
   return undefined;
 }
 
+/** Names are shown as short as possible, only those from other folders have their folder. */
+function messageText({ key, params = {} }) {
+  const shown = Object.entries(params).map(([name, value]) => {
+    if (name === 'date') return [name, value && dateText(value)];
+    if (name === 'folder') return [name, folderName(value)];
+    const isHere = (value) => view.folder && String(value).startsWith(`${view.folder}/`);
+    const names = [value].flat().map((value) => (isHere(value) ? titleOf(value) : value));
+    return [name, names.join(', ')];
+  });
+  return t(`message_${key}`, Object.fromEntries(shown));
+}
+
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
+const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
-  `api/files/${encodeURIComponent(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
+  `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
 /** A picture whose preview may have to be made first, until then the progress bar is shown. */
 const previewImage = (entry, attributes = '') =>
-  `<img alt="" data-preview="${escape(entry.file)}" src="${imageUrl(entry, 400)}" ${attributes} />
+  `<img alt="" data-preview="${escape(inside(view.folder, entry.file))}" src="${imageUrl(entry, 400)}" ${attributes} />
     ${busyBox('', 'waiting')}`;
-const fullUrl = (entry) =>
-  `api/files/${encodeURIComponent(entry.file)}/full.jpg?v=${entry.version}`;
+const fullUrl = (entry) => `api/${filePath(entry.file)}/full.jpg?v=${entry.version}`;
 
 function openSocket(path) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
   return new WebSocket(`${protocol}://${location.host}/api/${path}`);
 }
 
+let socket;
 function connect() {
-  const socket = openSocket('events');
+  const { folder } = view;
+  socket = openSocket(folder === null ? 'events' : `events?${new URLSearchParams({ folder })}`);
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
     showMessage(t('connection_lost'));
@@ -104,8 +127,7 @@ function connect() {
 
 function receive({ type, ...data }) {
   if (type === 'message') {
-    const { date: day, ...params } = data.params;
-    showMessage(t(`message_${data.key}`, { ...params, date: day && dateText(day) }), data.undo);
+    showMessage(messageText(data), data.undo);
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
     const ratio = `${Math.round(glass().width)} / ${Math.round(glass().height)}`;
@@ -128,8 +150,12 @@ function receive({ type, ...data }) {
     }
     sharpen();
   } else if (type === 'photos') {
+    view.folder ??= data.folder;
+    if (data.folder !== view.folder) return; // it was left meanwhile
+    if (data.nearest !== data.folder) return leaveGoneFolder(data.nearest);
     const before = currentPhoto();
     const known = new Set(server.photos.map(({ name }) => name));
+    data.folders.sort((a, b) => a.localeCompare(b, language, { numeric: true }));
     Object.assign(server, data);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
@@ -247,8 +273,6 @@ function rememberFocus(element) {
 // --- App bar ----------------------------------------------------------------
 
 function renderTop() {
-  const { label, folder } = server.settings;
-  const path = [label, folder].filter(Boolean).join('/');
   const zoom = `<div class="zoom" title="${t('zoom')}">${icon('image')}
     <input type="range" id="zoom" min="80" max="400" value="${zoomLevel()}"
       aria-label="${t('zoom')}" />${icon('image')}</div>`;
@@ -265,8 +289,6 @@ function renderTop() {
   update(
     $('#top'),
     `<h1>${t('title')}</h1>
-    <div class="folder" title="${t('folder_tooltip')}">${icon('folder')}
-      <span>${escape(path)}</span></div>
     <span class="spacer"></span>${view.photo || view.edit ? '' : searchBar() + zoom}
     ${iconButton('theme', 'theme', t('theme'))}
     ${iconButton('settings', 'settings', t('settings'))}
@@ -377,10 +399,12 @@ function renderSide() {
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
   const possible = view.kind === 'photo' || view.photo || server.noted;
-  const start = button('scan', label, 'filled', {
-    iconName: view.kind === 'note' ? 'note' : 'scanner',
-    attributes: scanner.connected && possible ? '' : 'disabled',
-  });
+  const start = isDestination()
+    ? button('scan', label, 'filled', {
+        iconName: view.kind === 'note' ? 'note' : 'scanner',
+        attributes: scanner.connected && possible ? '' : 'disabled',
+      })
+    : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
   const stop = button('stop', t('stop'), 'outlined', {
     iconName: 'stop',
     attributes: scanner.stopping ? 'disabled' : '',
@@ -404,6 +428,7 @@ function renderSide() {
     <div class="start">
       ${scanner.connected ? '' : `<div class="caption">${notReady()}</div>`}
       ${scanProgress}
+      ${destination()}
       ${running || scanner.queued ? stop : start}
       <div class="caption">${estimate()}</div>
     </div>`,
@@ -419,7 +444,7 @@ function notedPhotos() {
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const content = ({ name, master, scans }) =>
     `<i>${master || scans[0] ? previewImage(master ?? scans[0]) : ''}</i>
-      <span>${escape(name)}</span>`;
+      <span>${escape(titleOf(name))}</span>`;
   const items = photos.map((photo) =>
     photos.length < 2
       ? `<div>${content(photo)}</div>`
@@ -435,9 +460,20 @@ function notedPhotos() {
 /** The button on the scanner uses the open photo as well. */
 function tellNoted() {
   const { photo } = view;
-  if (!loaded || photo === view.noted || (!photo && view.noted === undefined)) return;
+  if (!isDestination()) view.noted = undefined;
+  if (!loaded || !isDestination()) return;
+  if (photo === view.noted || (!photo && view.noted === undefined)) return;
   view.noted = photo;
   api('PUT', 'scans/note', { photo });
+}
+
+/** The folder for new scans, if somebody could take it for another one. */
+function destination() {
+  const { destination: folder } = server.scanner;
+  if (!folder && (isDestination() || view.folder === null)) return '';
+  const path = folderPath(folder).map(folderName).join(' › ');
+  return `<div class="destination" title="${escape(t('destination', { folder: path }))}">
+    ${icon('folder')}<span dir="auto">${escape(folderName(folder))}</span></div>`;
 }
 
 function showProgress() {
@@ -587,7 +623,8 @@ function gridItem(photo) {
   return `<div class="item ${selected ? 'selected' : ''}"
       style="${width ? `--aspect:${width / height}` : ''}">
     <div class="thumb">
-      <button class="open" data-action="open" ${id} aria-label="${escape(t('open', { name }))}">
+      <button class="open" data-action="open" ${id}
+        aria-label="${escape(t('open', { name: titleOf(name) }))}">
         ${shown ? previewImage(shown, 'loading="lazy"') : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
@@ -596,7 +633,7 @@ function gridItem(photo) {
         ${scans.length > 1 ? `${scans.length}${icon('stack')}` : ''}</div>
       ${busy ? busyBox(t('busy')) : ''}
     </div>
-    <div class="name caption"><span title="${escape(photo.note)}">${escape(name)}</span>
+    <div class="name caption"><span title="${escape(photo.note)}">${escape(titleOf(name))}</span>
       ${
         master?.check_turn && !busy
           ? `<span class="warning" title="${t('check_turn')}">${icon('warning')}</span>
@@ -614,12 +651,106 @@ const pendingImage = (scan) => `<img alt="" src="api/pending/${scan}/preview.jpg
 const pendingItem = (scan) =>
   `<div class="item"><div class="thumb">${pendingImage(scan)}${busyBox(t('busy'))}</div></div>`;
 
-const overview = () =>
-  `<div class="grid ${view.selection.size ? 'selecting' : ''}" data-scroll="grid">
-    ${[
-      ...server.photos.filter(isFound).map(gridItem),
-      ...server.pending.map(pendingItem),
-    ].join('') || `<div class="empty">${t(server.photos.length ? 'not_found' : 'empty')}</div>`}</div>`;
+function overview() {
+  if (!loaded) return `<div class="overview">${pathRow()}<div class="loading">${busyBox()}</div></div>`;
+  const folders = server.folders.filter(isFolderFound);
+  const items = [...server.photos.filter(isFound).map(gridItem), ...server.pending.map(pendingItem)];
+  const isEmpty = !server.folders.length && !server.photos.length;
+  return `<div class="overview ${view.selection.size ? 'selecting' : ''}">${pathRow()}
+    <div class="contents" data-scroll="grid">
+      ${folders.length ? `<div class="folders">${folders.map(folderTile).join('')}</div>` : ''}
+      ${items.length ? `<div class="grid">${items.join('')}</div>` : ''}
+      ${items.length || folders.length ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
+    </div></div>`;
+}
+
+// --- Folders ----------------------------------------------------------------
+
+/** A folder with all above it, the first one comes first. */
+const folderPath = (folder) =>
+  folder ? [...folderPath(folder.split('/').slice(0, -1).join('/')), folder] : [''];
+
+/** The first folder is called like the one on the computer. */
+function folderName(folder) {
+  if (folder) return titleOf(folder);
+  const { label, folder: base } = server.settings;
+  return [label, base].join('/').split('/').findLast(Boolean) ?? t('photos');
+}
+
+const folderTile = (folder) => {
+  const name = escape(titleOf(folder));
+  return `<button class="folder" data-action="folder" data-value="${escape(folder)}"
+    title="${name}">${icon('folder')}<span dir="auto">${name}</span></button>`;
+};
+
+/** Where the open folder lies. Every part leads there, and the arrow one step up. */
+function pathRow() {
+  const path = folderPath(view.folder ?? '');
+  const up = iconButton('folder', 'back', t('up'), `data-value="${escape(path.at(-2) ?? '')}"`);
+  const parts = path.map((folder, n) => {
+    const name = escape(folderName(folder));
+    return n === path.length - 1
+      ? `<li><b aria-current="page" title="${name}" dir="auto">${name}</b></li>`
+      : `<li><button data-action="folder" data-value="${escape(folder)}" title="${name}"
+          dir="auto">${name}</button>${icon('next')}</li>`;
+  });
+  const add = button('ask-folder', `<span>${t('new_folder')}</span>`, 'text', {
+    iconName: 'newFolder',
+    attributes: `title="${t('new_folder')}" ${isReading() ? 'disabled' : ''}`,
+  });
+  return `<div class="path">${path.length > 1 ? up : `<span class="first">${icon('folder')}</span>`}
+    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${add}</div>`;
+}
+
+/** Show a folder. New scans keep going where they went. */
+function show(folder) {
+  loaded = false;
+  const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
+  Object.assign(view, { folder, ...nothing, glass: false });
+  Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null });
+  view.selection.clear();
+  if (socket.readyState === WebSocket.OPEN) socket.send(folder);
+}
+
+/** Go to a folder. New scans go there from now on, so this is not possible while one is read. */
+async function goTo(folder) {
+  if (folder !== server.scanner.destination && !(await scanTo(folder))) return;
+  if (folder === view.folder) return;
+  // The keyboard goes on in the new folder.
+  if (document.activeElement.matches(':focus-visible')) view.returnFocus = '#main';
+  show(folder);
+  clearSearch();
+  updateAddress();
+}
+
+const scanTo = async (folder) => (await api('PUT', 'folder', { folder })) !== undefined;
+
+/** Another program has renamed or deleted the open folder. */
+async function leaveGoneFolder(nearest) {
+  const { folder } = view;
+  showMessage(messageText({ key: 'folder_gone', params: { folder } }));
+  const isLost = isDestination();
+  show(nearest);
+  updateAddress(true);
+  render();
+  if (isLost && !isReading()) await scanTo(nearest);
+}
+
+const newFolderDialog = () =>
+  `<form class="dialog small" role="dialog" aria-label="${t('new_folder')}">
+    <h2>${t('new_folder')}</h2>${input('title', t('name'), view.dialog.title)}
+    <div class="actions">${button('close-dialog', t('cancel'), 'text', { attributes: 'type="button"' })}
+      ${button('make-folder', t('create'), 'filled')}</div></form>`;
+
+/** A name that is not there yet. */
+function freeTitle() {
+  const titles = server.folders.map((folder) => titleOf(folder).toLowerCase());
+  const title = t('new_folder');
+  let n = 1;
+  const next = () => (n === 1 ? title : `${title} (${n})`);
+  while (titles.includes(next().toLowerCase())) n += 1;
+  return next();
+}
 
 // --- Search -----------------------------------------------------------------
 
@@ -632,7 +763,9 @@ function isFound(photo) {
   if ([...view.missing].some((what) => photo[what].length)) return false;
   if (view.check && !hasToCheck(photo)) return false;
   const { name, note, tags, taken } = photo;
-  const text = [name, note, ...tags, dateText(taken), dateDigits(taken)].join('\n').toLowerCase();
+  const text = [titleOf(name), note, ...tags, dateText(taken), dateDigits(taken)]
+    .join('\n')
+    .toLowerCase();
   const [first, last = first] = taken.split('/').map((day) => day.slice(0, 4));
   return view.search
     .toLowerCase()
@@ -642,6 +775,14 @@ function isFound(photo) {
         text.includes(word) || (/^\d{4}$/.test(word) && taken && first <= word && word <= last),
     );
 }
+
+/** A folder has only its name, so it lacks nothing. */
+const isFolderFound = (folder) =>
+  !view.missing.size &&
+  view.search
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => titleOf(folder).toLowerCase().includes(word));
 
 function clearSearch() {
   view.search = '';
@@ -733,7 +874,7 @@ function viewer(photo) {
       : ''
   }
     ${busy && !file ? busyBox(t('master_busy')) : ''}`;
-  let title = escape(shown?.file ?? photo.name);
+  let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
   return `<div class="viewer">
@@ -827,7 +968,7 @@ function details(photo) {
   return `<div class="details" data-scroll="details">
     <header>${t('details')}<span class="spacer"></span>
       ${iconButton('details', 'close', t('close'))}</header>
-    ${input('name', t('name'), photo.name)}
+    ${input('name', t('name'), titleOf(photo.name))}
     ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
     <label class="field"><span>${t('note_text')}</span>
@@ -942,7 +1083,7 @@ function startFreshening(names) {
   const chosen = server.photos.filter(({ name }) => names.includes(name));
   const waiting = chosen.filter(({ master, scans, busy }) => busy || (scans.length && !master));
   const finished = chosen.filter((photo) => !waiting.includes(photo) && !photo.master?.crop_mm);
-  const list = (photos) => photos.map(({ name }) => name).join(', ');
+  const list = (photos) => photos.map(({ name }) => titleOf(name)).join(', ');
   if (waiting.length) showMessage(t('not_downloaded', { names: list(waiting) }));
   if (finished.length) showMessage(t('message_no_scans', { name: list(finished) }));
   const photos = chosen.filter((photo) => ![...waiting, ...finished].includes(photo));
@@ -982,7 +1123,7 @@ function freshener() {
   return `<div class="viewer">
     <div class="toolbar">${iconButton('edit-cancel', 'close', t('cancel'))}
       <b>${n > 1 ? t('freshen_photos', { n }) : t('freshen')}</b>
-      ${n > 1 ? `<span class="caption">${index + 1}/${n} · ${escape(names[index])}</span>` : ''}
+      ${n > 1 ? `<span class="caption">${index + 1}/${n} · ${escape(titleOf(names[index]))}</span>` : ''}
       <span class="spacer"></span>
       ${iconButton('freshen-undo', 'undo', t('undo'))}
       ${iconButton('freshen-redo', 'redo', t('redo'))}
@@ -1762,7 +1903,7 @@ function renderMain() {
     update(main, `<div class="photo">${freshener()}</div>`);
     return showFreshened();
   }
-  if (!photo) Object.assign(view, { photo: null, file: null, edit: null });
+  if (!photo && loaded) Object.assign(view, { photo: null, file: null, edit: null });
   if (view.glass && !view.edit) {
     document.body.classList.remove('details-open');
     update(main, largeGlass());
@@ -1813,8 +1954,7 @@ function settingsDialog() {
       ? t('setup_never')
       : notReady();
   return `<div class="dialog" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
-    <div class="heading" style="margin-top:0">${t('folder_and_files')}</div>
-    ${input('folder', t('folder', { label: escape(settings.label ?? '') }), settings.folder)}
+    <div class="heading" style="margin-top:0">${t('scan_files')}</div>
     <div class="columns">${input('prefix', t('prefix'), settings.prefix)}
       ${select('digits', t('digits'), options([3, 4, 5], String), settings.digits)}</div>
     ${select(
@@ -2089,6 +2229,7 @@ function renderDialog() {
     describe: describeDialog,
     network: networkDialog,
     sidecar: sidecarDialog,
+    folder: newFolderDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
   showProgress();
@@ -2097,6 +2238,12 @@ function renderDialog() {
     const field = $(`#dialog [name=${name}]`);
     if (field && field !== document.activeElement) field.value = dialog[name];
   }
+  const title = $('#dialog [name=title]');
+  if (title && !dialog.isReady) {
+    dialog.isReady = true;
+    title.focus();
+    title.select(); // typing replaces the suggestion
+  }
   showStreaks();
 }
 
@@ -2104,7 +2251,7 @@ function renderDialog() {
 function showMessage(text, undo) {
   const message = document.createElement('div');
   message.innerHTML = `<span>${escape(text)}</span>
-    ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${undo}"` }) : ''}`;
+    ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${escape(undo)}"` }) : ''}`;
   message.dataset.undo = undo ?? '';
   if (!undo) $('#snackbar [data-undo=""]')?.remove();
   $('#snackbar').append(message);
@@ -2147,6 +2294,7 @@ for (const type of ['pointerup', 'keydown'])
 
 function render() {
   if (!server.settings) return;
+  document.title = view.folder ? `${titleOf(view.folder)} – ${t('title')}` : t('title');
   renderTop();
   renderSide();
   renderMain();
@@ -2159,7 +2307,16 @@ function render() {
 
 // --- Address ----------------------------------------------------------------
 
-/** Open what the address says, for example ?search=oma&without=tags#foto-0001/foto-0001-2.tif. */
+/**
+ * Every place has an address, for example
+ * ?folder=Oma/Album+1&search=rome&without=tags#foto-0001/foto-0001-2.tif.
+ */
+function addressFolder() {
+  const folder = new URLSearchParams(location.search).get('folder');
+  return folder ?? (location.hash ? '' : null);
+}
+
+/** Open what the address says about the folder that is shown. */
 function followAddress() {
   const query = new URLSearchParams(location.search);
   view.search = query.get('search') ?? '';
@@ -2168,30 +2325,41 @@ function followAddress() {
   view.check = query.has('check');
   if ($('#search')) $('#search').value = view.search;
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
-  open(name || null, file ?? null);
+  open(name ? inside(view.folder, name) : null, file ?? null);
   view.glass = query.has('glass');
 }
 
-function updateAddress() {
-  const { photo, file } = view;
-  const hash = photo ? `#${[photo, file].filter(Boolean).map(encodeURIComponent).join('/')}` : '';
-  const query = new URLSearchParams();
+function updateAddress(isCorrection = false) {
+  const { folder, photo, file } = view;
+  const names = [photo && titleOf(photo), file].filter(Boolean);
+  const hash = photo ? `#${names.map(encodeURIComponent).join('/')}` : '';
+  const query = new URLSearchParams({ folder });
   if (view.search.trim()) query.set('search', view.search.trim());
   if (view.missing.size) query.set('without', [...view.missing].join());
   if (view.check) query.set('check', '');
   if (view.glass) query.set('glass', '');
-  const search = query.size ? `?${query}` : '';
+  const search = `?${query}`;
   if (hash === location.hash && search === location.search) return;
   // The back button leads from a photo to the overview, not through all photos seen before.
-  const isSame =
-    Boolean(hash) === Boolean(location.hash) &&
-    view.glass === new URLSearchParams(location.search).has('glass');
-  const change = isSame ? 'replaceState' : 'pushState';
-  history[change](null, '', location.pathname + search + hash);
+  const before = addressFolder();
+  const isNew =
+    Boolean(hash) !== Boolean(location.hash) ||
+    view.glass !== new URLSearchParams(location.search).has('glass') ||
+    (before !== null && before !== folder);
+  history[isNew && !isCorrection ? 'pushState' : 'replaceState'](
+    null,
+    '',
+    location.pathname + search + hash,
+  );
 }
 
 addEventListener('popstate', () => {
-  followAddress();
+  const folder = addressFolder() ?? '';
+  if (folder === view.folder) followAddress();
+  else {
+    show(folder);
+    if (!isDestination() && !isReading()) scanTo(folder);
+  }
   render();
 });
 
@@ -2242,7 +2410,8 @@ function download(names) {
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const isReady = ({ master, busy }) => master || !busy;
   const missing = photos.filter((photo) => !isReady(photo)).map(({ name }) => name);
-  if (missing.length) showMessage(t('not_downloaded', { names: missing.join(', ') }));
+  if (missing.length)
+    showMessage(t('not_downloaded', { names: missing.map(titleOf).join(', ') }));
   const ready = photos.filter(isReady).map(({ name }) => ['name', name]);
   if (!ready.length) return;
   const link = document.createElement('a');
@@ -2261,6 +2430,7 @@ const actions = {
     const { kind, step: current, socket } = view.dialog;
     Object.assign(view, { dialog: null, picker: null });
     socket?.close();
+    if (kind === 'folder') view.returnFocus = '[data-action=ask-folder]';
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -2302,16 +2472,28 @@ const actions = {
   },
   'note-for': (photo) => api('PUT', 'scans/note', { photo }),
   scan() {
-    const { photo } = view;
+    const { photo, folder } = view;
     if (view.kind === 'note')
-      return api('POST', 'scans', { kind: 'note', photo: photo ?? server.noted });
-    if (photo) return api('POST', 'scans', { kind: 'scan', photo });
-    return api('POST', 'scans', { kind: server.settings.scan_button });
+      return api('POST', 'scans', { kind: 'note', photo: photo ?? server.noted, folder });
+    if (photo) return api('POST', 'scans', { kind: 'scan', photo, folder });
+    return api('POST', 'scans', { kind: server.settings.scan_button, folder });
   },
   stop: () => api('DELETE', 'scans'),
   slot(kind) {
     view.file = null;
     chooseSlot(kind);
+  },
+
+  folder: (folder) => goTo(folder),
+  'scan-here': () => scanTo(view.folder),
+  'ask-folder'() {
+    view.dialog = { kind: 'folder', title: freeTitle() };
+  },
+  async 'make-folder'() {
+    const made = await api('POST', 'folders', { folder: view.folder, name: view.dialog.title });
+    if (!made) return $('#dialog [name=title]')?.select();
+    view.dialog = null;
+    await goTo(made.folder);
   },
 
   open(name, event) {
@@ -2420,7 +2602,7 @@ const actions = {
 
   'ask-merge'() {
     const names = [...view.selection].sort();
-    const title = t('merge_title', { n: names.length, name: names[0] });
+    const title = t('merge_title', { n: names.length, name: titleOf(names[0]) });
     view.dialog = { kind: 'confirm', title, action: 'merge', names };
   },
   merge() {
@@ -2447,7 +2629,7 @@ const actions = {
     api('POST', `${photoPath(view.photo)}/turn`, { degrees: Number(degrees), file: view.file }),
   async sidecar() {
     const { sidecar } = currentPhoto();
-    const response = await fetch(`api/files/${encodeURIComponent(sidecar)}`);
+    const response = await fetch(`api/${filePath(sidecar)}`);
     view.dialog = { kind: 'sidecar', title: sidecar, text: await response.text() };
   },
   'ask-delete-photo': () => askDeletePhoto(view.photo),
@@ -2460,8 +2642,8 @@ const actions = {
   'take-date': (taken) => api('PATCH', photoPath(view.photo), { taken }),
   'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
   undo(key) {
-    $(`#snackbar [data-undo="${key}"]`)?.remove();
-    return api('POST', `undo/${key}`);
+    $(`#snackbar [data-undo="${CSS.escape(key)}"]`)?.remove();
+    return api('POST', `undo/${encodeURIComponent(key)}`);
   },
   'ask-delete-file'() {
     const photo = currentPhoto();
@@ -2564,7 +2746,7 @@ function askDeletePhoto(name, isOnlyScan = false) {
     kind: 'confirm',
     title: t(isOnlyScan ? 'delete_only_scan_title' : 'delete_photo_title'),
     ...(isOnlyScan && { label: t('delete_photo') }),
-    text: t('delete_photo_text', { name, files: files.join(', ') }),
+    text: t('delete_photo_text', { name: titleOf(name), files: files.join(', ') }),
     action: 'delete-photos',
     names: [name],
   };
@@ -2581,6 +2763,8 @@ document.addEventListener('click', async (event) => {
   await actions[target.dataset.action](target.dataset.value, event);
   render();
 });
+
+document.addEventListener('submit', (event) => event.preventDefault()); // the click does it
 
 document.addEventListener('pointerdown', (event) => {
   if (event.target.closest('.sheet') && view.dialog?.step === 3 && !event.button) {
@@ -2616,7 +2800,7 @@ document.addEventListener('input', ({ target }) => {
   } else if (target.name === 'tag') {
     finishTags(target);
     suggestTags(target);
-  } else if (['describe', 'network'].includes(view.dialog?.kind)) {
+  } else if (['describe', 'network', 'folder'].includes(view.dialog?.kind)) {
     view.dialog[target.name] = target.value;
   } else if (target.dataset.freshen) {
     view.edit[target.dataset.freshen] = Number(target.value);
@@ -2636,7 +2820,8 @@ document.addEventListener('change', async ({ target }) => {
   if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
   if (target.dataset.freshen) return finishSlider();
   if (name === 'tag') return finishTags(target, true);
-  if (!name || ['search', 'address'].includes(name) || view.dialog?.kind === 'describe') return;
+  if (!name || ['search', 'address', 'title'].includes(name) || view.dialog?.kind === 'describe')
+    return;
   if (name === 'scanner') {
     await saveSettings((settings) => (settings.scanner = value));
   } else if ($('#side').contains(target)) {
@@ -2657,7 +2842,7 @@ document.addEventListener('change', async ({ target }) => {
     const { photo } = view;
     const result = await api('PATCH', photoPath(photo), { [name]: value.trim() });
     if (result && result.name !== photo && view.photo === photo)
-      open(result.name, view.file?.replace(photo, result.name) ?? null);
+      open(result.name, view.file?.replace(titleOf(photo), titleOf(result.name)) ?? null);
     $('#main').source = null;
   }
   render();
@@ -2677,6 +2862,10 @@ document.addEventListener('keydown', (event) => {
   if (event.target.name === 'tag') return tagKey(event);
   if (event.target.name === 'address' && event.key === 'Enter')
     return actions['add-address']().then(render);
+  if (event.target.name === 'title' && event.key === 'Escape') {
+    actions['close-dialog']();
+    return render();
+  }
   if (event.target.id === 'search' && event.key === 'Escape') {
     clearSearch();
     return render();
@@ -2722,6 +2911,7 @@ addEventListener('resize', () => {
 document.documentElement.lang = language;
 document.title = t('title');
 document.documentElement.style.setProperty('--zoom', `${zoomLevel()}px`);
+view.folder = addressFolder();
 setTheme(
   localStorage.getItem('theme') ??
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),

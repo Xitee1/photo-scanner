@@ -38,18 +38,19 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   and sort the photo by its date.
 - **Reads the date on the back**: a stamp of the photo lab is entered by itself when you scan the
   back, anything less certain is suggested.
-- **Tags** tell for example albums apart. Immich and digiKam read them as well. Date, tags and notes
-  can be added to several photos at once.
-- **Search** over names, notes, tags and dates. Filters show the photos that still lack a date or
-  tags, or that have something to check.
+- **Folders for albums**: open a folder or make a new one, and new scans go there. In every folder the
+  photos begin with number 1.
+- **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
+  at once.
+- **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
+  lack a date or tags, or that have something to check.
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
 - **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, also enlarged, and stop it if
   something is wrong.
 - **Sound**: a short tone tells when you can place the next photo, another one that a scan has
   failed. You can turn it off.
-- **The folder is the library.** The app always shows what is in the folder, there is no
-  database.
+- **The folders are the library.** The app always shows what is in them, there is no database.
 - **Buttons on the scanner** assign the photo automatically, add a scan to the last photo or scan a
   note, if SANE can read them. You can change what each button does.
 - **Corrections**: evens out the light and removes the streaks that dirt on the calibration strip
@@ -128,7 +129,8 @@ but you can still enter the address of the scanner.
 All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
 changed.
 
-Deleting something in the app moves the files to the hidden folder `.trash`, so you can undo it.
+Deleting something in the app moves the files to the hidden folder `.trash` next to them, so you can
+undo it.
 Files that have been there for more than 7 days are erased when the app starts.
 
 The XMP file belongs next to the master, also when you copy photos somewhere else. Entries that other
@@ -167,8 +169,8 @@ programs add to it are kept.
 - **Previews** are kept in `config/previews`, up to 2 GB. You can delete them at any time.
 - **Keep hatched areas clear**, that is where your scanner has streaks. You mark them when you set
   up the scanner.
-- **Recognising photos** compares a scan with the photos of the last two scans. Two prints of the
-  same picture count as the same photo.
+- **Recognising photos** compares a scan with the photos of the last two scans in the same folder. Two
+  prints of the same picture count as the same photo.
 - **Dates**: other programs get the first day of a month, year or period, at 12:00.
 - **Sound** needs one click on the page after it was opened, browsers demand that.
 - **V330**: the scanner has hung in a few scans and had to be switched off and on. The reason is not

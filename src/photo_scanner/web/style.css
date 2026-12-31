@@ -148,6 +148,9 @@ main:focus {
   color: color-mix(in srgb, var(--on-surface) 38%, transparent);
   cursor: default;
 }
+.button.text:disabled {
+  background: none;
+}
 .icon-button {
   width: 40px;
   height: 40px;
@@ -619,19 +622,6 @@ input[type='range'] {
   margin: 0 16px 0 0;
   white-space: nowrap;
 }
-.folder {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--on-surface-variant);
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.folder .icon {
-  width: 20px;
-  height: 20px;
-}
 .zoom {
   display: flex;
   align-items: center;
@@ -793,6 +783,20 @@ input[type='range'] {
 .start .caption {
   overflow-wrap: anywhere;
 }
+.destination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--on-surface-variant);
+}
+.destination span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--on-surface);
+  font-weight: 500;
+}
 .start .caption:last-child {
   text-align: center;
   margin-top: 8px;
@@ -817,10 +821,137 @@ input[type='range'] {
   min-height: 0;
   position: relative;
 }
-.grid {
+.overview {
+  container-type: inline-size;
   height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.contents {
   overflow: auto;
-  padding: 16px 20px;
+  padding: 8px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.loading {
+  position: relative;
+  opacity: 0;
+  animation: appear 0.2s 0.4s forwards; /* mostly the folder is there before */
+}
+@keyframes appear {
+  to {
+    opacity: 1;
+  }
+}
+
+/* Folders */
+.path {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 20px 0 12px;
+}
+.path .first {
+  flex: none;
+  padding: 8px;
+  color: var(--on-surface-variant);
+}
+.path nav {
+  flex: 1;
+  min-width: 0;
+}
+.path ol {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 16px;
+  line-height: 24px;
+}
+.path li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: 40px;
+  color: var(--on-surface-variant);
+}
+.path li button,
+.path li b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.path li button {
+  max-width: 260px;
+}
+.path li button:hover {
+  background: var(--surface-high);
+}
+.path li b {
+  font-weight: 500;
+  color: var(--on-surface);
+}
+.path li .icon {
+  width: 20px;
+  height: 20px;
+}
+/* The arrow leads to those that are left out. */
+@container (max-width: 600px) {
+  .path li:nth-last-child(n + 3) {
+    display: none;
+  }
+  .path .button {
+    padding: 0 8px;
+  }
+  .path .button .icon {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+  }
+  .path .button span {
+    display: none;
+  }
+}
+@container (max-width: 400px) {
+  .path li:nth-last-child(n + 2) {
+    display: none;
+  }
+}
+.folders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+}
+.folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--surface-high);
+  text-align: start;
+}
+.folder:hover {
+  background: var(--secondary);
+}
+.folder .icon {
+  color: var(--on-surface-variant);
+}
+.folder span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grid {
   display: flex;
   flex-wrap: wrap;
   gap: 16px 8px;
@@ -1714,12 +1845,8 @@ img.missing {
   margin-right: -8px;
 }
 @media (max-width: 1199px) {
-  .folder span,
   .zoom .icon {
     display: none;
-  }
-  .folder {
-    flex: none;
   }
 }
 @media (max-width: 1099px) {
