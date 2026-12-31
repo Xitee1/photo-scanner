@@ -20,6 +20,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Works with the flatbed scanners that [SANE](http://www.sane-project.org/) supports.** The
   drivers run inside the container. The app offers what your scanner can do, for example 16 bit
   per colour, and greys out the rest.
+- **Network scanners** that support eSCL (AirScan) or WSD. The app finds them, or you enter their
+  address.
 - **Freshen up** faded, too dark or colour-cast photos, adjustable for one photo or several at once,
   with a pipette for what was white or grey. The scans stay as they are.
 - **Any number of scans per photo, in any rotation.** They are aligned and combined into one
@@ -54,13 +56,13 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 
 ## Requirements
 
-- A flatbed scanner that [SANE lists](http://www.sane-project.org/sane-supported-devices.html), or an
-  Epson Perfection V330 Photo or V33
+- A flatbed scanner that [SANE lists](http://www.sane-project.org/sane-supported-devices.html), an
+  Epson Perfection V330 Photo or V33, or a network scanner with eSCL (AirScan) or WSD
 - Linux on x86-64
 - Docker with Compose
 
 Only the V330 is tested on real hardware. Everything else is tested only with the virtual scanner
-of SANE.
+of SANE and with simulated network scanners.
 
 ## Setup
 
@@ -105,12 +107,9 @@ the folder `config/epson` or download
 [the package from Epson](https://download2.ebz.epson.net/iscan/plugin/perfection-v330/rpm/x64/iscan-perfection-v330-bundle-2.30.4.x64.rpm.tar.gz).
 A copied folder works without a download.
 
-The app does not search the network. For a network scanner that supports eSCL (AirScan), add its
-address to `environment`:
-
-```yaml
-      SANE_AIRSCAN_DEVICE: "escl:My scanner:http://<address of the scanner>/eSCL"
-```
+To use a network scanner, choose "Add network scanner" above the picture of the glass. The app
+searches the network only while this dialog is open. Without `network_mode: host` it finds nothing,
+but you can still enter the address of the scanner.
 
 ## Files
 
@@ -138,15 +137,18 @@ Immich. Entries that other programs add to it are kept.
 - **Speed**: a 10 × 7 cm photo takes about 80 seconds with the V330. With other scanners the app
   shows the time after the first scan. Lay photos with their short side along the scanner, and two
   small ones next to each other.
-- **Several scanners**: choose one in the settings. Each keeps its own settings. Document feeders
-  and film units are not supported.
+- **Several scanners**: choose one above the picture of the glass. Each keeps its own settings.
+  Document feeders and film units are not supported.
+- **Network scanners** that are off stay in the list and can be used as soon as they answer.
+- **Previews** are kept in `config/previews`, up to 2 GB. You can delete them at any time.
 - **Keep the hatched area clear**, that is where your scanner has streaks. You mark it when you set
   up the scanner.
 - **Recognising photos** compares a scan with the photos of the last two scans. Two prints of the
   same picture count as the same photo.
 - **Dates**: other programs get the first day of a month, year or period, at 12:00.
 - **Sound** needs one click on the page after it was opened, browsers demand that.
-- **V330**: 600 dpi is not offered, because the scanner hung with it.
+- **V330**: the scanner has hung in a few scans and had to be switched off and on. The reason is not
+  known. 600 dpi, where this happened first, is not offered for now.
 - **Stopping** can take up to 20 seconds with the V330, because its driver does not listen while the
   carriage gets ready.
 - **Orientation** comes from a neural network and is not always right. The app marks photos it is
