@@ -564,6 +564,7 @@ function renderTop() {
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
+    ${iconButton('detect-crops', 'crop', t(lacksRaws ? 'raws_needed' : 'detect_crops'), lacksRaws)}
     ${iconButton('freshen-selection', 'magic', t(lacksRaws ? 'raws_needed' : 'freshen'), lacksRaws)}
     ${iconButton('download-selection', 'download', t('download'))}
     ${
@@ -1857,7 +1858,7 @@ const editor = () => `<div class="viewer">
       <output>${number(view.edit.fine, 1)}°</output></div>
     <div>${iconButton('edit-turn', 'turnLeft', t('quarter_left'), 'data-value="-90"')}
       ${iconButton('edit-turn', 'turnRight', t('quarter_right'), 'data-value="90"')}
-      ${button('edit-automatic', t('automatic'), 'text')}<span class="spacer"></span>
+      ${button('edit-automatic', t('automatic'), 'text', { attributes: view.edit.isDetecting ? 'disabled' : '' })}<span class="spacer"></span>
       ${button('edit-cancel', t('cancel'), 'text')}
       ${button('edit-save', t('save'), 'filled')}</div>
   </div></div>`;
@@ -3798,7 +3799,7 @@ const actions = {
       angle: master.angle,
       fine: 0,
       crop: [...master.crop_mm],
-      automatic: master.automatic,
+      isDetecting: false,
     };
   },
   'edit-cancel': () => (view.edit = null),
@@ -3839,11 +3840,21 @@ const actions = {
     view.edit.turn = (view.edit.turn + Number(degrees) + 360) % 360;
     drawCanvas();
   },
-  'edit-automatic'() {
+  async 'edit-automatic'() {
     const { edit } = view;
-    edit.crop = [...edit.automatic.crop_mm];
-    edit.fine = Math.min(45, Math.max(-45, edit.automatic.angle - edit.angle));
-    $('#main').source = null;
+    edit.isDetecting = true;
+    render();
+    const found = await api('GET', `${photoPath(view.photo)}/crop`);
+    edit.isDetecting = false;
+    if (!found) return;
+    edit.crop = [...found.crop_mm];
+    edit.fine = Math.min(45, Math.max(-45, found.angle - edit.angle));
+    if (view.edit === edit) $('#main').source = null;
+  },
+  async 'detect-crops'() {
+    const photos = asShown([...view.selection]);
+    view.selection.clear();
+    await api('POST', 'photos/crop', { photos });
   },
   async 'edit-save'() {
     const { image, turn, angle, fine, crop } = view.edit;

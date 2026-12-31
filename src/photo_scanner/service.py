@@ -113,6 +113,7 @@ SCAN_FACTOR, MEMORY_MORE = 2.2, 250_000_000
 COMPARED_FACTOR, COMPARED_MORE, COMPARED_BYTES = 1.7, 320_000_000, 36
 TRIES = 3  # to look at a folder while nothing changes in it
 PATIENCE = 60  # seconds that recognising a scan waits for memory at most
+SAME_ANGLE, SAME_CROP_MM = 0.1, 0.3  # differences that are not worth another master
 SPOT_MM = 1  # that are measured at most when a colour is picked
 SEARCH_SHARE = 0.15  # of the progress, the rest is for the scans
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
@@ -224,6 +225,29 @@ class New:
             forget_staging(temporary)
         self.files.clear()
         self.reads.clear()
+
+
+@dataclass
+class Detection:
+    """Photos whose edges are looked for again, to tell about all of them at once."""
+
+    waiting: set[str]
+    before: dict[str, tuple[dict, list[str]]] = field(default_factory=dict)  # see _crop_of
+
+
+def _crop_of(sidecar: Sidecar) -> tuple[dict, list[str]]:
+    """What the master says about its crop, and the scans that are marked as cut off."""
+    master = sidecar.get("master", {})
+    marked = [entry["file"] for entry in sidecar.get("scans", []) if entry.get("cut_off")]
+    return {key: master[key] for key in ("angle", "crop_mm", "check_crop") if key in master}, marked
+
+
+def _is_same_crop(one: Automatic, other: Automatic) -> bool:
+    """A small difference is not worth another master."""
+    if "crop_mm" not in one or abs(one["angle"] - other["angle"]) > SAME_ANGLE:
+        return False
+    pairs = zip(one["crop_mm"], other["crop_mm"], strict=True)
+    return all(abs(a - b) <= SAME_CROP_MM for a, b in pairs)
 
 
 def _alone[**P, R](change: Callable[P, R]) -> Callable[P, R]:
@@ -567,6 +591,10 @@ class Service:
         self._being_read: dict[object, tuple[Path, str]] = {}
         self._entered: dict[str, tuple[str, str]] = {}  # photos and dates from stamps, by undo keys
         self._described: dict[str, dict[str, tuple[dict, dict]]] = {}  # texts before and after
+        self._detections: dict[str, Detection] = {}  # by the photos that wait for it
+        # Crops before and after a detection, by undo keys
+        self._cropped: dict[str, dict[str, tuple[tuple, dict]]] = {}
+        self._detected: dict[str, Automatic] = {}  # shown in the editor, by photos
         self._left: dict[str, tuple[str, str]] = {}  # photos and those that came from their scans
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
@@ -900,6 +928,8 @@ class Service:
         self._left = {key: tuple(map(follow, names)) for key, names in self._left.items()}
         for key, texts in self._described.items():
             self._described[key] = {follow(name): change for name, change in texts.items()}
+        for key, crops in self._cropped.items():
+            self._cropped[key] = {follow(name): change for name, change in crops.items()}
         self._halted = {follow(name) for name in self._halted}
         self._too_large = {follow(name) for name in self._too_large}
         self._being_read = {
@@ -2527,6 +2557,8 @@ class Service:
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
                 elif master.get("automatic") != _rounded(automatic):  # or it may be confirmed
                     master["check_crop"] = automatic.is_unsure
+                if automatic.is_whole:
+                    entry.pop("cut_off", None)
             elif not (alignment := self._align(first, (path, small))) or (
                 entry.get("added") == "by_hand" and not self._is_same(first[1], geometry, small)
             ):
@@ -2651,6 +2683,8 @@ class Service:
         try:
             if name in self._separations:
                 self._separate(name, self._separations[name])
+            elif name in self._detections:
+                self._detect_again(name, self._detections[name])
             else:
                 self._rebuild(name)
         except RequestError as error:
@@ -3007,9 +3041,9 @@ class Service:
         for version, photo_name in self._assigned.items():
             if photo_name == name:
                 self._assigned[version] = new_name
-        for described in self._described.values():
-            if name in described:
-                described[new_name] = described.pop(name)
+        for changed in (*self._described.values(), *self._cropped.values()):
+            if name in changed:
+                changed[new_name] = changed.pop(name)
         for key, names in self._left.items():
             self._left[key] = tuple(new_name if one == name else one for one in names)
 
@@ -3340,14 +3374,155 @@ class Service:
             raise RequestError("changed_meanwhile", name=name)
         sidecar = self.library.read_sidecar(photo)
         master = sidecar.setdefault("master", {})
-        automatic = master.get("automatic", {})
-        edited = {"angle": angle, "crop_mm": crop} != automatic
+        chosen: Automatic = {"angle": angle, "crop_mm": crop}
+        if self._detected.pop(name, None) == chosen:
+            master["automatic"] = chosen
+        edited = chosen != master.get("automatic", {})
         master.update(turn=turn % 360, angle=angle, crop_mm=crop, edited=edited)
         master.update(check_turn=False, check_crop=False)
         _accept_edges(sidecar)
         with self._change(masters=[name]) as change:
             self._put_sidecar(change, photo, sidecar)
         self._ask_rebuild(name)
+
+    def detect(self, name: str) -> Automatic:
+        """How a photo would be cropped by itself now, for the editor."""
+        photo = self._photo(name)
+        self._check_raws(photo)
+        if not photo.scans:
+            raise RequestError("no_scans", name=name)
+        path = photo.scans[min(photo.scans)]
+        with self._masters.room(self._memory_for([path])):
+            geometry = self._find_edges(photo, path, self.library.read_sidecar(photo))
+        self._detected[name] = _rounded(geometry)
+        return self._detected[name]
+
+    def _find_edges(self, photo: Photo, path: Path, sidecar: Sidecar) -> Geometry:
+        master, paths = sidecar.get("master", {}), list(photo.scans.values())
+        entry = self._entries(sidecar, paths)[paths.index(path)]
+        scan = self._load_scan(path, entry, master)
+        return processing.find_geometry(scan, master.get("cut_border", True))
+
+    @_alone
+    def detect_crops(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
+        """Look for the edges of photos again. Those that somebody has cropped stay as they are."""
+        photos = self._photos(self._from_one_folder(names))
+        self._check_shown(photos, shown)
+        detection = Detection(set())
+        for photo in photos:
+            try:
+                self._check_raws(photo)
+                if not photo.scans:
+                    raise RequestError("no_scans", name=photo.name)
+                need, most = self._memory_for(photo.scans.values()), all_memory()
+                if need >= most:
+                    gigabytes = {"need": math.ceil(need / 1e9), "most": math.floor(most / 1e9)}
+                    raise RequestError("too_large", name=photo.name, **gigabytes)
+            except RequestError as error:  # the others are looked at
+                self._message(error.key, **error.params)
+                continue
+            if not self.library.read_sidecar(photo).get("master", {}).get("edited"):
+                detection.waiting.add(photo.name)
+                self._moving.add(photo.name)
+                self._detections[photo.name] = detection
+                self._masters.add(photo.name, need)
+        if not detection.waiting:
+            self._message("crops_unchanged")
+        self.emit_photos()
+
+    def _detect_again(self, name: str, detection: Detection) -> None:
+        """A job for the threads that make the masters."""
+        try:
+            photo = self.library.photo(name)
+            sidecar = self.library.read_sidecar(photo)
+            marked = _crop_of(sidecar)[1]
+            first, found, reads = photo.scans[min(photo.scans)], {}, {}
+            for path in photo.scans.values():
+                if path == first or path.name in marked:
+                    reads[path] = size_and_time(path)
+                    found[path.name] = self._find_edges(photo, path, sidecar)
+            with self._lock:
+                self._take_crop(name, detection, first.name, found, reads)
+        finally:
+            with self._lock:
+                self._moving.discard(name)
+                del self._detections[name]
+                detection.waiting.discard(name)
+                if name in self._waiting:  # its master had to wait, both are jobs for this photo
+                    self._waiting.discard(name)
+                    self._ask_rebuild(name)
+                if not detection.waiting:
+                    self._tell_detected(detection)
+
+    def _take_crop(
+        self,
+        name: str,
+        detection: Detection,
+        first: str,
+        found: dict[str, Geometry],
+        reads: dict[Path, tuple[int, int]],
+    ) -> None:
+        photo = self.library.photo(name)
+        sidecar = self.library.read_sidecar(photo)
+        master, crop = sidecar.setdefault("master", {}), _rounded(found[first])
+        if master.get("edited"):
+            return
+        before = _crop_of(sidecar)
+        is_other = not _is_same_crop(before[0], crop)
+        if is_other:
+            master.update(crop, automatic=crop, check_crop=found[first].is_unsure)
+        elif not found[first].is_unsure:
+            master["check_crop"] = False
+        for entry in sidecar.get("scans", []):
+            if entry["file"] in found and found[entry["file"]].is_whole:
+                entry.pop("cut_off", None)
+        after = _crop_of(sidecar)
+        marks = [(crop.get("check_crop", False), marked) for crop, marked in (before, after)]
+        if marks[0] == marks[1] and not is_other:
+            return
+        with self._change("job_failed", masters=[name] if is_other else []) as change:
+            for path, file in reads.items():
+                change.expect(path, file)
+            self._put_sidecar(change, photo, sidecar)
+        detection.before[name] = before, after[0]
+        if is_other:
+            self._ask_rebuild(name)
+
+    def _tell_detected(self, detection: Detection) -> None:
+        if not detection.before:
+            self._message("crops_unchanged")
+            return
+        key, number = f"cropped-{uuid4().hex}", len(detection.before)
+        self._cropped[key] = detection.before
+        self._message("crop_changed" if number == 1 else "crops_changed", key, n=number)
+
+    @_alone
+    def _take_back_crops(self, key: str) -> None:
+        """Only for photos that nobody has cropped in another way since."""
+        changed = self._cropped.pop(key)
+        found = self._there(name for name in changed if name not in self._moving)
+        restored, others = [], []
+        for photo in filter(None, found.values()):
+            (before, marked), after = changed[photo.name]
+            sidecar = self.library.read_sidecar(photo)
+            master = sidecar.get("master", {})
+            if _crop_of(sidecar)[0] != after or master.get("edited"):
+                continue
+            master.update({"check_crop": False} | before)
+            if not _is_same_crop(before, after):
+                master["edited"] = True  # or the next master would get the other crop again
+                others.append(photo.name)
+            for entry in sidecar.get("scans", []):
+                if entry["file"] in marked:
+                    entry["cut_off"] = True
+            restored.append((photo, sidecar))
+        if not restored:
+            raise RequestError("cannot_undo")
+        with self._change("cannot_restore", masters=others) as change:
+            self._put_sidecars(change, restored)
+        for name in others:
+            self._ask_rebuild(name)
+        self.emit_photos()
 
     def plain(self, name: str) -> Plain:
         """The small version of a master that is not freshened, for the editor."""
@@ -3572,6 +3747,9 @@ class Service:
                 return
             if key in self._described:
                 self._take_back_texts(key)
+                return
+            if key in self._cropped:
+                self._take_back_crops(key)
                 return
             if key in self._left:
                 self._return(*self._left.pop(key))

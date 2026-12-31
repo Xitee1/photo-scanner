@@ -614,6 +614,18 @@ def _put_edit(name: str, body: EditBody) -> None:
     service.edit(name, body.turn, body.angle, body.crop_mm, (body.file, body.version))
 
 
+@app.get("/api/photos/{name:path}/crop")
+def _get_crop(name: str) -> dict:
+    """The crop that the app finds in the raw scan now."""
+    return service.detect(name)
+
+
+@app.post("/api/photos/crop", status_code=202)
+def _post_crop(body: ShownBody) -> None:
+    """Look for the crops of several photos again."""
+    service.detect_crops(body.photos, body.photos)
+
+
 @app.get("/api/photos/{name:path}/freshen")
 def _get_freshen(name: str) -> dict:
     """The settings that suit the photo."""

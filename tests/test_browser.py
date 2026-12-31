@@ -6,13 +6,14 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import uvicorn
 from playwright.sync_api import Page, expect, sync_playwright
 
-from photo_scanner import images
+from photo_scanner import images, processing
 from photo_scanner.backs import Reading
 from photo_scanner.scanner import ScannerError
 from photo_scanner.service import Request, RequestError
@@ -792,6 +793,40 @@ def test_a_crop_is_refused_if_the_scan_is_another_one(app, page):
     page.get_by_role("button", name="Save", exact=True).click()
     expect(page.locator("body")).to_contain_text("foto-0001 was changed in the meantime")
     assert photos(app)["foto-0001"]["master"]["crop_mm"] == before
+
+
+def test_a_crop_is_found_again(app, page, monkeypatch):
+    with monkeypatch.context() as patch:
+        find = processing.find_geometry
+        patch.setattr(  # of an earlier version
+            processing, "find_geometry", lambda *args: replace(find(*args), crop=(3, 3, 50, 45))
+        )
+        for seed in (1, 2):
+            app.scanner.lay(draw_photo(seed=seed), 1)
+            scan(page, app)
+    old = [3, 3, 50, 45]
+    assert [photo["master"]["crop_mm"] for photo in photos(app).values()] == [old, old]
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Crop and rotate").click()
+    frame = page.locator(".crop")
+    before = frame.bounding_box()
+    page.get_by_role("button", name="Automatic", exact=True).click()
+    until(lambda: frame.bounding_box() != before, "the frame is the same")
+    assert photos(app)["foto-0001"]["master"]["crop_mm"] == old  # until it is saved
+    page.get_by_role("button", name="Save", exact=True).click()
+    until(lambda: photos(app)["foto-0001"]["master"]["crop_mm"] != old, "nothing was saved")
+    wait(app)
+    assert not photos(app)["foto-0001"]["master"]["edited"]
+
+    page.keyboard.press("Escape")
+    page.keyboard.press("Control+a")
+    page.get_by_role("button", name="Detect crop again").click()
+    expect(page.locator("#snackbar")).to_contain_text("Crop changed")
+    assert photos(app)["foto-0002"]["master"]["crop_mm"] != old
+    expect(page.locator(".selection")).to_have_count(0)
+    page.locator("#snackbar").get_by_role("button", name="Undo").click()
+    until(lambda: photos(app)["foto-0002"]["master"]["crop_mm"] == old, "it was not taken back")
+    wait(app)
 
 
 def test_raw_scans_that_are_not_shown_are_not_deleted(app, page):
