@@ -492,7 +492,9 @@ class Service:
         usual.known, usual.remember = self._folders.usual, self._remember_usual
         usual.had_photos = any((settings.CONFIG_DIR / "previews").glob("*.jpg"))
         self.wrong = self._look_at_library()  # why the folder with the photos is not the usual one
-        self.destination = self.library.nearest(self._folders.current)  # new scans go there
+        self.destination = self._folders.current  # new scans go there
+        with contextlib.suppress(OSError):  # it is looked at again when the drive is there
+            self.destination = self.library.nearest(self._folders.current)
         self.viewed: set[str] = set()  # folders that are open in a browser
         self.live = LiveView()
         self.previews = Previews(
@@ -784,16 +786,24 @@ class Service:
             rename(self.library.folder / folder, self.library.folder / name)
         except OSError as error:
             log.warning("cannot rename a folder: %s", error)
-            if self.library.is_folder(folder):
-                self._folders.renaming = []
-                self._save_folders()
-                raise RequestError("not_changed") from error
-            if not self.library.is_folder(name):
+            try:
+                if self.library.is_folder(folder):
+                    self._folders.renaming = []
+                    self._save_folders()
+                    raise RequestError("not_changed") from error
+                is_lost = not self.library.is_folder(name)
+            except OSError:
+                is_lost = True
+            if is_lost:
                 self.is_open = False  # it is looked at again as soon as the drive is there
-                raise RequestError("not_changed") from error
+                raise RequestError("unsettled") from error
         finally:
             self.library.changed()
-        self._finish_renaming()
+        try:
+            self._finish_renaming()
+        except OSError as error:  # the folder has its new name, the rest follows later
+            log.warning("cannot tell the new name of a folder to all: %s", error)
+            self.is_open = False
         self._start(self._tidying, self._follow_previews, folder, name)
         return name
 
@@ -839,7 +849,10 @@ class Service:
         if not self._folders.renaming:
             return
         old, new = self._folders.renaming
-        if self.library.is_folder(new) and not self.library.is_folder(old):
+        is_renamed, is_as_before = self.library.is_folder(new), self.library.is_folder(old)
+        if not is_renamed and not is_as_before:
+            return  # both are away, so nobody knows it yet
+        if is_renamed and not is_as_before:
 
             def follow(name: str) -> str:
                 return renamed(name, old, new)
@@ -847,10 +860,10 @@ class Service:
             self._folders.with_trash = [follow(name) for name in self._folders.with_trash]
             self._folders.current = follow(self._folders.current)
             self.destination = self.library.nearest(self._folders.current)
-            if any(follow(name) != name for name in self._unfinished):
-                self._unfinished = {follow(name) for name in self._unfinished}
-                self.library.keep_unfinished(self._unfinished)
             self._follow_folder(old, new, follow)
+            self._unfinished = {follow(name) for name in self._unfinished}
+            if self._unfinished:
+                self.library.keep_unfinished(self._unfinished)
         self._folders.renaming = []
         self._save_folders()
 
@@ -2007,8 +2020,10 @@ class Service:
 
     def _is_gone(self, folder: str) -> bool:
         """Only this one, everything else is there."""
-        is_there = self.library.is_folder(folder)
-        return not is_there and not self.wrong and self.library.is_reachable()
+        with contextlib.suppress(OSError):  # the drive cannot tell
+            is_there = self.library.is_folder(folder)
+            return not is_there and not self.wrong and self.library.is_reachable()
+        return False
 
     def _keep_trying(self) -> None:
         while not self._has_ended.wait(RETRY_SECONDS):
@@ -2496,13 +2511,22 @@ class Service:
             self._halted.discard(name)
             try:
                 self._plan_rebuild(name)
+            except OSError as error:  # it is tried again when the folder can be read
+                log.warning("cannot begin the master of %s yet: %s", name, error)
+                self._halted.add(name)
             except Exception as error:  # nothing is waiting then
                 log.warning("cannot begin the master of %s: %s", name, error)
                 self._halted.add(name)
                 self._tell_once(name, RequestError("job_failed"))
         self._emit_all()
 
+    def _check_album(self, name: str) -> None:
+        """No scans in an album that is away does not mean that there are none."""
+        if not self.library.is_folder(folder_of(name)):
+            raise FileNotFoundError(2, "The folder is not there", folder_of(name))
+
     def _plan_rebuild(self, name: str) -> None:
+        self._check_open()
         photo, before = self.library.photo(name), self._before.get(name)
         if before and photo.master and _same(before, self.library.read_sidecar(photo)):
             self._made[name] = self._changes[name]
@@ -2523,10 +2547,8 @@ class Service:
                 gigabytes = {"need": math.ceil(need / 1e9), "most": math.floor(most / 1e9)}
                 self._warn("too_large", name=name, **gigabytes)
         elif name in self._unfinished:
-            if self.library.is_folder(folder_of(name)):
-                self._is_made(name)  # there is nothing to make it from
-            else:
-                self._halted.add(name)  # until the folder is there again
+            self._check_album(name)
+            self._is_made(name)  # there is nothing to make it from
 
     @staticmethod
     def _memory_for(scans: Iterable[Path]) -> int:
@@ -2592,8 +2614,12 @@ class Service:
             try:
                 with self._lock:
                     check()
+                    self._check_open()
                     photo = self.library.photo(name)
-                    if self._made[name] == change or not self.library.saved(photo.scans):
+                    if self._made[name] != change and not self.library.saved(photo.scans):
+                        self._check_album(name)
+                        self._made[name] = change  # there is nothing to make it from
+                    if self._made[name] == change:
                         self._is_made(name)
                         return
                     if self._has_only_master(photo):  # it is the best that there is

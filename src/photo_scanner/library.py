@@ -14,6 +14,7 @@ One photo consists of these files:
 
 import contextlib
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -47,6 +48,7 @@ from photo_scanner.workers import at_once
 UNFINISHED = "unfinished.json"
 LONGEST = 255  # bytes in the name of a file
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
+_GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
 _NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
 ALBUMS_KEPT = 5
 KEPT_SECONDS = 5  # that an album is used again. Not every folder tells what others change in it.
@@ -161,7 +163,10 @@ class Library:
         self._looking, self._marking = threading.Lock(), threading.Lock()
 
     def is_folder(self, folder: str) -> bool:
-        """Whether there is a folder that may be shown. Links could lead anywhere."""
+        """Whether there is a folder that may be shown. Links could lead anywhere.
+
+        Raises OSError if the drive cannot tell, because then it is not known to be gone.
+        """
         path = self.folder
         for part in folder.split("/") if folder else ():
             path /= part
@@ -170,7 +175,9 @@ class Library:
             try:
                 if not stat.S_ISDIR(path.lstat().st_mode):
                     return False
-            except OSError:
+            except OSError as error:
+                if error.errno not in _GONE:
+                    raise
                 return False
         return True
 
