@@ -1201,7 +1201,7 @@ function folderDialog({ title, isOld }) {
   const act = isOld ? ['rename-folder', t('rename')] : ['make-folder', t('create')];
   return `<form class="dialog small" role="dialog" tabindex="-1" aria-label="${heading}">
     <h2>${heading}</h2>${input('title', t('name'), title)}
-    ${isOld && !server.empty ? `<p class="caption">${t('immich_moves')}</p>` : ''}
+    ${isOld && !server.empty ? `<p class="caption">${t('immich_renames')}</p>` : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text', { attributes: 'type="button"' })}
       ${button(...act, 'filled')}</div></form>`;
 }

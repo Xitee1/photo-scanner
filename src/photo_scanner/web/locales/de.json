@@ -344,6 +344,7 @@
   "move_photos": "{n} Fotos verschieben",
   "move_here": "Hierher verschieben",
   "immich_moves": "Für Immich sind verschobene Fotos neu, dort fehlen sie dann in ihren Alben.",
+  "immich_renames": "Für Immich sind die Fotos danach neu, dort fehlen sie dann in ihren Alben.",
   "merge": "Zu einem Foto kombinieren",
   "describe": "Datum, Schlagwörter und Notiz eintragen",
   "describe_photo": "Foto beschreiben",

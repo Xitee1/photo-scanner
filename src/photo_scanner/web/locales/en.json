@@ -344,6 +344,7 @@
   "move_photos": "Move {n} photos",
   "move_here": "Move to here",
   "immich_moves": "Immich takes moved photos for new ones, they are missing from their albums there.",
+  "immich_renames": "Immich takes the photos for new ones then, they are missing from their albums there.",
   "merge": "Combine into one photo",
   "describe": "Add date, tags and note",
   "describe_photo": "Describe photo",
