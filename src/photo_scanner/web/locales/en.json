@@ -128,6 +128,7 @@
   "clear_date": "Remove date",
   "stamped": "Date from the stamp on the back",
   "suggested": "Use the date from the back",
+  "suggested_text": "Use the text from the back",
   "dismiss": "Dismiss the suggestion",
   "choose_date": "Choose date",
   "precision_day": "Day",

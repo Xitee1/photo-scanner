@@ -568,6 +568,12 @@ def _delete_suggested(name: str, day: str) -> None:
     service.dismiss_date(name, day)
 
 
+@app.delete("/api/photos/{name:path}/files/{file}/text", status_code=204)
+def _delete_text(name: str, file: str) -> None:
+    """Only the suggestion, the note stays."""
+    service.dismiss_text(name, file)
+
+
 @app.delete("/api/photos/{name:path}/files/{file}", status_code=204)
 def _delete_file(name: str, file: str) -> None:
     service.delete_file(name, file)

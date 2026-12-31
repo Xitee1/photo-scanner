@@ -1064,6 +1064,20 @@ def test_date_from_the_back_is_not_entered(app):
     assert dated(app) == ("", False, ["1996-04", "1998-05"])
 
 
+def test_text_from_the_back(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    text = "Holidays at the lake\nwith Grandma"
+    app._being_read["mark"] = app.library.folder / "foto-0001-note-1.tif"
+    app._on_back("mark", Reading([], False, text))
+    assert state(app)["notes"][0]["text"] == text
+    assert state(app)["note"] == ""  # only a suggestion
+    assert state(app)["check"] == []
+    app.dismiss_text("foto-0001", "foto-0001-note-1.tif")
+    assert "text" not in state(app)["notes"][0]
+
+
 def test_photo_is_renamed_while_its_back_is_read(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

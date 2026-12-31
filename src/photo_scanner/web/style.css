@@ -490,6 +490,25 @@ input[type='range'] {
 .suggested .icon {
   position: static;
 }
+.chip.text {
+  height: auto;
+  min-height: 32px;
+  padding: 6px 12px;
+}
+.chip.text button:first-child {
+  align-items: start;
+  text-align: start;
+}
+.chip.text .icon {
+  flex: none;
+}
+.chip.text span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  white-space: pre-line;
+}
 .picker {
   margin-top: 8px;
   padding: 12px;

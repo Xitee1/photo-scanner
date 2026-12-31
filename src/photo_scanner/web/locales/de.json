@@ -128,6 +128,7 @@
   "clear_date": "Datum entfernen",
   "stamped": "Datum vom Stempel auf der Rückseite",
   "suggested": "Datum von der Rückseite übernehmen",
+  "suggested_text": "Text von der Rückseite übernehmen",
   "dismiss": "Vorschlag verwerfen",
   "choose_date": "Datum wählen",
   "precision_day": "Tag",

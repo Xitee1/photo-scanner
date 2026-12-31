@@ -102,6 +102,7 @@ class ScanEntry(TypedDict, total=False):
     angle_on_glass: float
     size_mm: list[float]
     dates: list[str]  # that were read on a note
+    text: str  # that was read on a note, until somebody has taken or refused it
     streaks: str  # if there is too little lid around the photo to measure them
 
 

@@ -13,6 +13,7 @@ import uvicorn
 from playwright.sync_api import Page, expect, sync_playwright
 
 from photo_scanner import images
+from photo_scanner.backs import Reading
 from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import only_if
@@ -140,6 +141,7 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     assert photos(app)["foto-0001"]["taken"] == "1974-06/1974-08"
     page.keyboard.press("Escape")
     page.get_by_role("button", name="New folder").click()
+    expect(page.get_by_role("dialog").get_by_role("textbox")).to_be_focused()
     page.keyboard.type("Rome / Italy")
     page.keyboard.press("Enter")
     expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("must not contain")
@@ -438,3 +440,28 @@ def test_a_note_becomes_a_photo(app, page):
     page.get_by_role("button", name="Back to overview").click()
     expect(tile(page, "foto-0002")).to_be_visible()
     expect(page.locator(".badges span")).to_have_count(0)
+
+
+def test_text_from_the_back_goes_into_the_note(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    choose_note(page)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(page, app, "Scan note")
+    note = app.library.folder / "foto-0001-note-1.tif"
+    app._being_read["first"] = note
+    app._on_back("first", Reading([], False, "At the lake"))
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Notes and details").click()
+    field = page.get_by_role("textbox", name="Note")
+    field.fill("Anna")
+    suggested = page.get_by_role("group", name="Use the text from the back")
+    suggested.get_by_role("button", name="At the lake").click()  # what was typed stays
+    expect(field).to_have_value("Anna\nAt the lake")
+    expect(suggested).to_have_count(0)
+    until(lambda: photos(app)["foto-0001"]["note"] == "Anna\nAt the lake", "it is not saved")
+    app._being_read["second"] = note
+    app._on_back("second", Reading([], False, "FUJ 1234 abc"))
+    suggested.get_by_role("button", name="Dismiss").click()
+    expect(suggested).to_have_count(0)
+    assert photos(app)["foto-0001"]["note"] == "Anna\nAt the lake"

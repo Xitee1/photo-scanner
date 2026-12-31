@@ -1722,7 +1722,7 @@ class Service:
         """The text on a note was read. The photo may have changed since it was scanned."""
         with self._lock:
             path = self._being_read.pop(mark, None)
-            if not path or not reading.dates:
+            if not path or not (reading.dates or reading.text):
                 return
             folder = self.library.name(path.parent)
             photos = self.library.photos("" if folder == "." else folder)
@@ -1733,8 +1733,11 @@ class Service:
             before = _texts(sidecar)
             for entry in sidecar.get("note_scans", []):
                 if entry["file"] == path.name:
-                    entry["dates"] = reading.dates
-            day = reading.dates[0]
+                    if reading.dates:
+                        entry["dates"] = reading.dates
+                    if reading.text:
+                        entry["text"] = reading.text
+            day = reading.dates[0] if reading.dates else None
             # Other notes may tell something else.
             is_only = _suggested(sidecar) == [day] and not sidecar.get("taken")
             key = None
@@ -1745,6 +1748,16 @@ class Service:
             self._save_texts(photo.name, sidecar, before)
         if key:
             self._message("date_entered", key, name=photo.name, date=day)
+        self.emit_photos()
+
+    @_alone
+    def dismiss_text(self, name: str, file: str) -> None:
+        """Do not suggest the text of a note any more."""
+        sidecar = self.library.read_sidecar(self._photo(name, calculating=True))
+        for entry in sidecar.get("note_scans", []):
+            if entry["file"] == file:
+                entry.pop("text", None)
+        self.library.write_sidecar(name, sidecar)
         self.emit_photos()
 
     @_alone
@@ -3332,7 +3345,8 @@ class Service:
         sidecar = self.library.read_sidecar(photo)
         entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
         entry = entries.pop(file, None) or {"dpi": self._dpi_of(path)}
-        entry.pop("dates", None)
+        for read in ("dates", "text"):
+            entry.pop(read, None)
         new_name = self.library.free_name(self._next_name(folder_of(name)))
         new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
         finish = self.settings.photo

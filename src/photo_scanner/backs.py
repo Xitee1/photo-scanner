@@ -1,4 +1,4 @@
-"""Reads the date that a photo lab has stamped on the back of a photo.
+"""Reads what is written on the back of a photo, above all the date that a lab has stamped on it.
 
 The text recognition needs much memory, so it runs in a process of its own that ends after every
 picture. It gets a picture on stdin and answers with a line of JSON.
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from difflib import SequenceMatcher
 
@@ -67,6 +67,7 @@ _BRANDS = {"FUJI", "AGFA", "ORWO"}  # too short for a comparison
 class Reading:
     dates: list[str]  # all that it may be
     sure: bool  # there is one, and it can only be the stamp of the lab
+    text: str = ""  # what somebody has written about the photo, if all of it is clear
 
 
 NOTHING = Reading([], False)
@@ -119,6 +120,42 @@ def judge(lines: list[Line], has_marks: bool, today: date | None = None) -> Read
     return Reading(possible, len(stamped) == len(found) and (is_back or is_alone))
 
 
+def _place(line: Line) -> tuple[float, float, float]:
+    """How far down and to the right the middle of a line is for a reader, and its height."""
+    corners = np.float32(line.corners)
+    x, y = corners.mean(axis=0)
+    width, height = np.ptp(corners, axis=0)
+    down, right = ((y, x), (-x, y), (-y, -x), (x, -y))[line.quarters]
+    return float(down), float(right), float(width if line.quarters % 2 else height)
+
+
+def caption(lines: list[Line], today: date | None = None) -> str:
+    """What somebody has written, without stamps, numbers and the print of the paper maker.
+
+    Empty if a part of it is not clear, half a sentence helps nobody.
+    """
+    written = [
+        line
+        for line in lines
+        if re.search(r"[^\W\d_]{3}", line.text)
+        and not is_maker(line.text)
+        and not any(_is_stamp(line, found) for found in dates.find(line.text, today))
+    ]
+    if any(line.score < CONFIDENT for line in written):
+        return ""
+    if len({line.quarters for line in written}) != 1:
+        return ""  # nothing, or it is not one text
+    rows: list[list[tuple[float, float, float, str]]] = []
+    for place in sorted((*_place(line), line.text.strip()) for line in written):
+        if rows and place[0] - rows[-1][-1][0] < place[2] / 2:
+            rows[-1].append(place)
+        else:
+            rows.append([place])
+    return "\n".join(
+        " ".join(text for *_, text in sorted(row, key=lambda place: place[1])) for row in rows
+    )
+
+
 # --- The recognition, in its own process -----------------------------------------------
 
 
@@ -163,7 +200,9 @@ def look(gray: np.ndarray, dpi: float, today: date | None = None) -> Reading:
     log.debug("read %s", [(line.text, round(line.score, 2)) for line in lines])
     reading = judge(lines, _has_marks(darkness, lines, dpi), today)
     everything = list(dict.fromkeys([*reading.dates, *found]))
-    return reading if everything == reading.dates else Reading(everything, False)
+    if everything != reading.dates:
+        reading = Reading(everything, False)
+    return replace(reading, text=caption(lines, today))
 
 
 def _best_view(

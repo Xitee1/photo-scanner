@@ -1,13 +1,14 @@
 """Backs of photos are drawn here: the stamp of a dot matrix printer and the print of the maker."""
 
 from datetime import date
+from difflib import SequenceMatcher
 
 import cv2
 import numpy as np
 import pytest
 
 from photo_scanner import dates
-from photo_scanner.backs import Line, Reader, Reading, is_maker, judge, look
+from photo_scanner.backs import Line, Reader, Reading, caption, is_maker, judge, look
 from photo_scanner.text import RECOGNITION
 from tests.conftest import only_if
 
@@ -76,6 +77,12 @@ def read(back: np.ndarray, quarters: int = 0) -> Reading:
     return look(np.rot90(back, quarters).round().astype(np.uint8).copy(), 300, TODAY)
 
 
+def is_like(text: str, right: str) -> bool:
+    """A few letters may be wrong, somebody looks at it."""
+    is_same = text.count("\n") == right.count("\n")
+    return is_same and SequenceMatcher(None, text, right).ratio() > 0.9
+
+
 @with_models
 @pytest.mark.parametrize("quarters", range(4))
 def test_stamp_and_print_of_the_maker(quarters):
@@ -97,7 +104,22 @@ def test_stamp_beside_handwriting():
 @with_models
 def test_letter():
     text = "Dear Anna,", "we came home on 12.04.1996 and", "found your letter. Many thanks!"
-    assert read(typed(paper(), *text)) == Reading(["1996-04-12"], False)
+    found = read(typed(paper(), *text))
+    assert (found.dates, found.sure) == (["1996-04-12"], False)
+    assert is_like(found.text, "\n".join(text))
+
+
+@with_models
+@pytest.mark.parametrize("quarters", range(4))
+def test_text_about_the_photo(quarters):
+    back = typed(stamp(paper(), "04.96<18A>"), "Holidays at the lake", "with Grandma")
+    assert is_like(read(back, quarters).text, "Holidays at the lake\nwith Grandma")
+
+
+@with_models
+def test_no_text_about_the_photo():
+    assert not read(maker(stamp(paper(), "04.96<18A>"))).text
+    assert not read(strokes(paper())).text
 
 
 @with_models
@@ -168,6 +190,31 @@ def test_only_a_stamp_is_sure():
     assert not sure("04.96", "Oma in Rom")
     assert not sure("Rom, 12.04.96", "FUJICOLOR")
     assert not sure("04.96<18A>", score=0.7)
+
+
+def box(x: int, y: int) -> tuple[tuple[int, int], ...]:
+    """A line of 300 x 40 pixels."""
+    return (x, y), (x + 300, y), (x + 300, y + 40), (x, y + 40)
+
+
+def test_only_clear_text_is_suggested():
+    lines = [
+        Line("with Grandma", 0.95, box(100, 200)),
+        Line("the lake", 0.95, box(420, 110)),
+        Line("Holidays at", 0.95, box(100, 100)),
+    ]
+    text = "Holidays at the lake\nwith Grandma"
+    assert caption(lines, TODAY) == text
+    around = [
+        Line("04.96<18A>", 0.95, box(500, 900), 2),
+        Line("FUJICOLOR PAPER", 0.7, box(800, 900), 1),
+        Line("No. 1234 10x15", 0.6, box(0, 900)),
+    ]
+    assert caption([*lines, *around], TODAY) == text
+    assert caption([Line("Rome, 12.04.96", 0.95, box(0, 0))], TODAY) == "Rome, 12.04.96"
+    assert caption(around, TODAY) == ""
+    assert caption([*lines, Line("Grandoa anl", 0.7, box(100, 300))], TODAY) == ""
+    assert caption([*lines, Line("Kiosk", 0.95, box(900, 100), 1)], TODAY) == ""
 
 
 @with_models

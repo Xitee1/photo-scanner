@@ -112,6 +112,10 @@ function messageText({ key, params = {} }) {
 }
 
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
+/** One change after the other, so that an older one never wins. */
+let saving = Promise.resolve();
+const savePhoto = (name, change, onError) =>
+  (saving = saving.catch(() => {}).then(() => api('PATCH', photoPath(name), change, onError)));
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
   `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
@@ -1500,8 +1504,8 @@ function details(photo) {
     ${input('name', t('name'), titleOf(photo.name))}
     ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
-    <label class="field"><span>${t('note_text')}</span>
-      <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>
+    <div><label class="field"><span>${t('note_text')}</span>
+      <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>${readTexts(photo)}</div>
     <div class="heading">${title}</div><dl>${rows.join('')}</dl>
     <div class="heading">${t('files')}</div>
     ${master ? row(master, 'image') : ''}${scans.map((scan) => row(scan, 'image')).join('')}
@@ -2133,6 +2137,23 @@ const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) =>
         : ''
     }</div>`;
 
+/** What was read on the back of a photo and may be wanted as its note. */
+function readTexts(photo) {
+  const read = photo.notes.filter(({ text }) => text && !photo.note.includes(text));
+  if (!read.length) return '';
+  const chips = read.map(({ file, text }) => {
+    const id = `data-value="${escape(file)}"`;
+    return `<span class="chip text"><button data-action="take-text" ${id} title="${t('suggested_text')}">
+        ${icon('note')}<span>${escape(text)}</span></button>
+      <button data-action="dismiss-text" ${id} title="${t('dismiss')}"
+        aria-label="${t('dismiss')}">${icon('close')}</button></span>`;
+  });
+  return `<div class="suggested" role="group" aria-label="${t('suggested_text')}">${chips.join('')}</div>`;
+}
+
+const dismissText = (name, file) =>
+  api('DELETE', `${photoPath(name)}/files/${encodeURIComponent(file)}/text`);
+
 const pickerPrecision = ({ mode, side, precision }) => (mode === 'period' ? precision[side] : mode);
 
 /** Show the page of the calendar that belongs to a date, or one to start with. */
@@ -2295,7 +2316,7 @@ async function setDate(place, date, close) {
     return;
   }
   const photo = currentPhoto();
-  await api('PATCH', photoPath(photo.name), { taken: date });
+  await savePhoto(photo.name, { taken: date });
 }
 
 function closePicker() {
@@ -2364,7 +2385,7 @@ function setTags(tags) {
   photo.tags = tags; // shown at once, saved one after the other
   render();
   savingTags = savingTags.then(async () => {
-    const saved = await api('PATCH', photoPath(photo.name), { tags });
+    const saved = await savePhoto(photo.name, { tags });
     if (saved === undefined) photo.tags = before;
     render();
   });
@@ -3321,7 +3342,16 @@ const actions = {
     const done = await api('POST', 'photos/delete', { names });
     if (done !== undefined && next && !names.includes(next)) open(next);
   },
-  'take-date': (taken) => api('PATCH', photoPath(view.photo), { taken }),
+  'take-date': (taken) => savePhoto(view.photo, { taken }),
+  async 'take-text'(file) {
+    const { name, notes } = currentPhoto();
+    const { text } = notes.find((note) => note.file === file);
+    const typed = $('.details [name="note"]').value.trim();
+    const note = [typed, text].filter(Boolean).join('\n');
+    const done = await savePhoto(name, { note });
+    if (done !== undefined) await dismissText(name, file);
+  },
+  'dismiss-text': (file) => dismissText(view.photo, file),
   'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
   undo(key) {
     removeUndo(key);
@@ -3544,7 +3574,7 @@ document.addEventListener('change', async ({ target }) => {
     view.isRenaming = name === 'name';
     view.wrong = null;
     const change = { [name]: value.trim() };
-    const result = await api('PATCH', photoPath(photo), change, refuse(name, value));
+    const result = await savePhoto(photo, change, refuse(name, value));
     view.isRenaming = false;
     if (result && result.name !== photo && view.photo === photo)
       open(result.name, view.file?.replace(titleOf(photo), titleOf(result.name)) ?? null);

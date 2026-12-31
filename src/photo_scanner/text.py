@@ -18,7 +18,7 @@ _GROWTH = 1.6  # the detection marks only the core of a line
 _IS_UPSIDE_DOWN = 0.9
 _HEIGHT = 48  # of a line for the other two models
 _DIRECTION_WIDTH, _RECOGNITION_WIDTH = 192, 320  # the recognition also takes longer lines
-_IS_READ = 0.5
+_IS_READ, _IS_CLEAR = 0.5, 0.9
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,7 @@ class Line:
     text: str
     score: float  # how sure the recognition is, from 0 to 1
     corners: tuple[tuple[float, float], ...] = ()
+    quarters: int = 0  # that the picture must be turned to the left to read it
 
 
 def _letters(model: Path) -> list[str]:
@@ -57,8 +58,8 @@ def _in_order(corners: np.ndarray) -> np.ndarray:
     return np.float32([left[0], right[0], right[1], left[1]])
 
 
-def _cut_out(gray: np.ndarray, corners: np.ndarray) -> np.ndarray:
-    """A line that lies, one that stands is turned."""
+def _cut_out(gray: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, bool]:
+    """A line that lies, and whether it was standing."""
     sides = np.linalg.norm(corners - np.roll(corners, -1, axis=0), axis=1)
     width, height = int(max(sides[0], sides[2])), int(max(sides[1], sides[3]))
     goal = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
@@ -69,7 +70,9 @@ def _cut_out(gray: np.ndarray, corners: np.ndarray) -> np.ndarray:
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
-    return np.ascontiguousarray(np.rot90(line)) if height >= 1.5 * width else line
+    if height < 1.5 * width:
+        return line, False
+    return np.ascontiguousarray(np.rot90(line)), True
 
 
 def _with_height(line: np.ndarray) -> np.ndarray:
@@ -88,9 +91,11 @@ class TextReader:
         """All lines in an 8-bit picture, whatever their direction."""
         lines = []
         for corners in self._find(gray):
-            text, score = self._read(_cut_out(gray, corners))
+            line, was_standing = _cut_out(gray, corners)
+            text, score, is_upside_down = self._read(line)
             if text.strip() and score >= _IS_READ:
-                lines.append(Line(text, score, tuple((float(x), float(y)) for x, y in corners)))
+                places = tuple((float(x), float(y)) for x, y in corners)
+                lines.append(Line(text, score, places, was_standing + 2 * is_upside_down))
         return lines
 
     def _find(self, gray: np.ndarray) -> list[np.ndarray]:
@@ -117,14 +122,22 @@ class TextReader:
                 found.append(corners)
         return sorted(found, key=lambda corners: (corners[0][1], corners[0][0]))
 
-    def _read(self, line: np.ndarray) -> tuple[str, float]:
+    def _read(self, line: np.ndarray) -> tuple[str, float, bool]:
+        """The text, how sure it is and whether it was upside down."""
         height, width = line.shape
         middle = math.ceil(height * _DIRECTION_WIDTH / _HEIGHT)
         left = max(0, (width - middle) // 2)
         part = _with_height(line[:, left : left + middle])[:, :_DIRECTION_WIDTH]
-        if _run(self._direction, part, _DIRECTION_WIDTH)[1] > _IS_UPSIDE_DOWN:
-            line = cv2.rotate(line, cv2.ROTATE_180)
-        line = _with_height(line)
+        is_upside_down = bool(_run(self._direction, part, _DIRECTION_WIDTH)[1] > _IS_UPSIDE_DOWN)
+        text, score = self._recognise(line, is_upside_down)
+        if score < _IS_CLEAR:  # the direction may be wrong
+            other, better = self._recognise(line, not is_upside_down)
+            if better > score:
+                return other, better, not is_upside_down
+        return text, score, is_upside_down
+
+    def _recognise(self, line: np.ndarray, is_upside_down: bool) -> tuple[str, float]:
+        line = _with_height(cv2.rotate(line, cv2.ROTATE_180) if is_upside_down else line)
         chances = _run(self._recognition, line, max(line.shape[1], _RECOGNITION_WIDTH))
         # The same letter in several columns side by side counts once, and 0 is no letter.
         numbers = chances.argmax(axis=1)
