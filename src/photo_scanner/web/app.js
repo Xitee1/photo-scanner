@@ -2745,6 +2745,7 @@ function startZoom({ full: url, file, size, pixels }, ratio) {
   if (pixels) {
     const loading = Promise.resolve(); // nothing is missing
     Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: Number(pixels) });
+    zoom.isLoading = false;
     placePicture();
     return loading;
   }
@@ -2762,7 +2763,12 @@ function startZoom({ full: url, file, size, pixels }, ratio) {
     },
     () => {}, // the smaller picture stays
   );
-  Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: null });
+  Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: null, isLoading: true });
+  loading.then(() => {
+    if (zoom.url !== url) return;
+    zoom.isLoading = false;
+    placePicture();
+  });
   zoom.photo = view.photo;
   placePicture();
   return loading;
@@ -2816,6 +2822,7 @@ function placePicture() {
   const sides = { left: zoom.x, top: zoom.y, width, height };
   for (const [side, value] of Object.entries(sides)) image.style[side] = `${value}px`;
   stage.classList.toggle('zoomed', zoom.width !== null);
+  stage.classList.toggle('loading', zoom.isLoading);
   placeLine();
 }
 
@@ -2859,9 +2866,7 @@ $('#main').addEventListener('dblclick', async (event) => {
   if (!isOnPicture(event) || !ratioOf(picture())) return;
   if (zoom.width) return zoomTo(null, event);
   const { full: url } = picture().dataset;
-  picture().parentElement.classList.add('loading');
   await loadFull();
-  picture()?.parentElement.classList.remove('loading');
   if (zoom.pixels && picture()?.dataset.full === url) zoomTo(realWidth(), event);
 });
 

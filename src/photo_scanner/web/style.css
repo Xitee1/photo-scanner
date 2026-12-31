@@ -1669,6 +1669,22 @@ img.missing {
 .stage.loading {
   cursor: progress;
 }
+/* The picture with all its pixels is on its way. */
+.stage.loading::after {
+  content: '';
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  width: 22px;
+  height: 22px;
+  border: 3px solid #fff;
+  border-right-color: transparent;
+  border-radius: 50%;
+  filter: drop-shadow(0 0 2px #000);
+  pointer-events: none;
+  opacity: 0;
+  animation: turning 0.9s infinite linear, appear 0.2s 0.3s forwards;
+}
 .stage .step {
   position: absolute;
   top: 50%;
@@ -1838,6 +1854,9 @@ img.missing {
   .busy .progress i,
   .endless i {
     animation: pulse 1.6s infinite ease-in-out;
+  }
+  .stage.loading::after {
+    animation: appear 0.2s 0.3s forwards;
   }
   .busy .progress i,
   .endless i {
