@@ -1082,6 +1082,13 @@ input[type='range'] {
 body:has(.strip) #drop {
   bottom: 140px;
 }
+.details-open #drop {
+  left: calc(50% + 140px - 170px);
+}
+/* The hint is in their place. */
+body:has(#drop:not([hidden])) #snackbar {
+  visibility: hidden;
+}
 .progress {
   height: 4px;
   background: var(--secondary);
