@@ -264,6 +264,36 @@ def test_recognises_two_photos_side_by_side(app):
         assert likeness[0] > processing.SAME_PHOTO > likeness[1]
 
 
+@pytest.mark.parametrize(
+    ("name", "across", "passes"),
+    [
+        ("epkowa:interpreter:001:007", 2400, 2),
+        ("epkowa:interpreter:001:007", 1200, 1),
+        ("epkowa:libusb:001:007", 2400, 1),
+    ],
+)
+def test_passes_for_two_neighbours(app, monkeypatch, name, across, passes):
+    capabilities = replace(SIMPLE, dpi_x=[across], dpi_y=[150])
+    app.scanner = DrawnScanner(capabilities)
+    app._on_scanner(Found("drawn", "Drawn", name), capabilities)
+    app.profile.return_seconds = 0
+    app.scanner.lay(draw_photo(), 0, 20, 40)
+    app.scanner.add(draw_photo(seed=2), 0, 115, 40)
+    done, positions = [], []
+
+    # Keep the scans at their native resolution and leave out the large square-pixel masters.
+    def take(request, part, entry, *args):
+        positions.append(entry["position_mm"][0])
+
+    monkeypatch.setattr(app, "_take", take)
+    app.scanner.on_line = lambda: done.append(app.scanner_state()["done"])
+    scan(app, "photo")
+    assert len(done) == 5 * (1 + passes)  # five updates per pass, including the preview
+    assert all(before < after for before, after in pairwise(done))
+    assert done[-1] == pytest.approx(1)
+    assert positions == pytest.approx([20, 115], abs=6)
+
+
 def test_split_and_merge(app):
     app.scanner.lay(draw_photo(), 1)
     scan(app, "photo")

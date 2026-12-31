@@ -15,8 +15,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 
 ## Features
 
-- **Finds photos by itself.** Two photos next to each other are scanned in one pass and saved
-  separately.
+- **Finds photos by itself.** Photos next to each other are saved separately. The scanner
+  usually reads them in one pass.
 - **Works with the flatbed scanners that [SANE](http://www.sane-project.org/) supports.** The
   drivers run inside the container. The app offers what your scanner can do, for example 16 bit
   per colour, and greys out the rest.
@@ -183,8 +183,9 @@ programs add to it are kept.
   direction in which the carriage moves costs time, so it is scanned with 1200 dpi. Old prints
   rarely hold more detail than about 1000 dpi.
 - **Speed**: a 10 × 7 cm photo takes about 80 seconds with the V330. With other scanners the app
-  shows the time after the first scan. Lay photos with their short side along the scanner, and two
-  small ones next to each other.
+  shows the time after the first scan. Lay photos with their short side along the scanner.
+  At 2400 dpi across, the V330 scans neighbouring photos in separate passes if together they
+  span more than about 112 mm including margins. A single photo always stays in one piece.
 - **Several scanners**: choose one above the picture of the glass. Each keeps its own settings.
   Document feeders and film units are not supported.
 - **Network scanners** that are off stay in the list and can be used as soon as they answer.

@@ -240,6 +240,14 @@ def test_passes():
     assert [len(group) for group in finding.passes(photos, 6)] == [3]
 
 
+def test_narrow_passes_include_margins_and_never_cut_a_print():
+    left, right, wide = Area(2, 0, 40, 50), Area(62, 1, 40, 50), Area(110, 0, 105, 50)
+    wanted = {left: Area(0, 0, 44, 52), right: Area(60, 0, 44, 53), wide: wide}
+    group = [wide, right, left]
+    assert list(finding.narrow_passes(group, wanted, 104)) == [[left, right], [wide]]
+    assert list(finding.narrow_passes(group, wanted, 103)) == [[left], [right], [wide]]
+
+
 @pytest.mark.parametrize("border", [0, 4])
 def test_other_photo_in_the_corner_is_not_in_the_master(border):
     """The lower photo is turned, so its scan and the one of the upper photo hold a part of both."""

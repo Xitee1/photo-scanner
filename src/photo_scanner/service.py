@@ -1665,8 +1665,13 @@ class Service:
         self.live.wait_for(found)
 
         groups = finding.passes(found, 2 * margin)
-        areas = [self._bounds([wanted[photo] for photo in group]) for group in groups]
         dpi = options.dpi_x, options.dpi_y
+        if limit := self.profile.max_group_pixels:
+            width = limit * MM_PER_INCH / dpi[0]
+            groups = [
+                part for group in groups for part in finding.narrow_passes(group, wanted, width)
+            ]
+        areas = [self._bounds([wanted[photo] for photo in group]) for group in groups]
         self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         run: list[str] = []
