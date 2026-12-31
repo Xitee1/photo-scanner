@@ -19,6 +19,7 @@ from tests.conftest import (
 GLASS = Area(0, 0, 216, 297)
 FIRST, OTHER, WIDE = draw_photo(100, 75), draw_photo(100, 75, seed=7), draw_photo(130, 90, border=0)
 HIGH = draw_photo(75, 100)
+OTHER_WIDE = draw_photo(138, 90, seed=2)
 
 
 def sizes(*photos: tuple) -> list[tuple[int, int]]:
@@ -98,13 +99,14 @@ def test_white_border_like_the_lid(border, angle):
         (OTHER, 110, 60 + 75, 0),  # moved to the side
         (OTHER, 110, 60 + 70, 0),  # and covered a little
         (OTHER, 80, 60 + 75 + drop(3), 3),  # touches only at one end
+        (OTHER, 80, 136, 1),  # nearly touches, with the shadow in between
     ],
 )
 def test_photos_that_touch(other, x, y, angle):
     assert len(sizes((FIRST, 80, 60, 0), (other, x, y, angle))) == 2
 
 
-@pytest.mark.parametrize(("x", "y", "angle"), [(80, 60, 90), (105, 128, 10), (80, 136, 1)])
+@pytest.mark.parametrize(("x", "y", "angle"), [(80, 60, 90), (105, 128, 10)])
 def test_tells_if_the_outline_is_not_clear(x, y, angle):
     found = finding.find_photos(lay_out((FIRST, 80, 60, 0), (OTHER, x, y, angle)), 100)
     assert [one.is_unclear for one in found] == [True]
@@ -154,6 +156,54 @@ def test_white_borders_on_a_lid_that_is_darker_at_its_edges(prints):
         assert min(np.hypot(x - a, y - b) for a, b in middles) < 5
     for (w, h, *_), one in zip(sorted(prints, key=lambda p: p[2]), found, strict=True):
         assert (one.area.width, one.area.height) == pytest.approx((w, h), abs=12)
+
+
+def with_spots(glass: np.ndarray, dark: float) -> np.ndarray:
+    """The lid shines at the upper edge, and dirt makes it darker at some places."""
+    height, width = glass.shape[:2]
+    x, y = np.arange(width) / 100 * 25.4, np.arange(height)[:, None] / 100 * 25.4
+    light = 0.97 + 0.055 * np.exp(-((y / 3) ** 2)) + 0 * x
+    for left, top in ((22, 30), (195, 150)):
+        light = light - dark * np.exp(-(((x - left) / 11) ** 4) - ((y - top) / 8) ** 4)
+    return (glass * light[..., None]).astype(np.float32)
+
+
+@pytest.mark.parametrize("dark", [0.065, 0.09])
+def test_spots_on_the_lid_are_no_photos(dark):
+    assert finding.find_photos(with_spots(lay_out(), dark), 100) == []
+    glass = lay_out((white_print(90, 130, 1), 100, 150, 1))
+    (found,) = finding.find_photos(with_spots(glass, dark), 100)
+    assert not found.is_unclear and found.sides == ()
+    assert (found.area.width, found.area.height) == pytest.approx((92, 132), abs=6)
+
+
+def test_finds_a_white_sheet():
+    sheet = np.full((round(60 / 25.4 * 300), round(90 / 25.4 * 300), 3), 0.96, np.float32)
+    (found,) = finding.find_photos(lay_out((sheet, 100, 100, 1)), 100)
+    area = found.area  # it may go on where its edge is not seen
+    assert area.left < 56 and area.top < 71 and area.right > 144 and area.bottom > 129
+
+
+def under_a_bent_photo(gap: float, narrow: float) -> np.ndarray:
+    """The shadow of the upper photo is so wide that it covers much of the lid between both."""
+    photos = (draw_photo(130, 88), 110, 60, 0), (OTHER_WIDE, 112, 149 + gap, 0)
+    glass, px = lay_out(*photos), 100 / 25.4
+    y, x = np.mgrid[round(104 * px) : round((104 + gap) * px), round(45 * px) : round(175 * px)]
+    down, along = y / px - 104, (x / px - 132) / 65
+    reach = 1.2 + 7 * np.clip(1 - (narrow * along) ** 2, 0, 1)
+    shadow = np.where(down < 1, 0.62, 0.4 * np.clip(1.3 - down / reach, 0, 1))
+    glass[y, x] *= (1 - shadow)[..., None]
+    return glass
+
+
+def test_shadow_hides_a_part_of_the_lid_between_two_photos():
+    found = finding.find_photos(under_a_bent_photo(4, 1.5), 100)
+    assert [(one.is_unclear, one.sides) for one in found] == [(False, ())] * 2
+
+
+def test_asks_if_a_shadow_goes_right_across():
+    found = finding.find_photos(under_a_bent_photo(6, 1), 100)
+    assert [one.is_unclear for one in found] == [True]
 
 
 def test_darker_lid_is_no_photo():

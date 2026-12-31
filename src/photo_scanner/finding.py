@@ -25,6 +25,8 @@ TOUCHING_MM = 6  # that they touch at least then
 SHADY_MM = 25  # at the edges of the glass, where the lid may be darker
 LID_SHARE = 75  # of what lies along such an edge is darker than the lid at most, in percent
 DARKEST_LID = 0.86  # at the edges of the glass, compared to the middle
+LID_CHANGE = 0.08  # how much brighter it may be at the edges of the glass
+LEVELS = 60  # of brightness that are told apart
 UNEVEN_LID = 0.05  # how much its brightness may change around a photo
 CROSSED = 0.12  # change along the edge of a scan if something goes across it
 COVER_MM = 2  # pieces on the lid that are thinner are ignored when streaks are measured
@@ -35,6 +37,9 @@ THIN_MM = 3  # thinner pieces of a photo are no photo of their own
 NEAR_MM = 2  # that an edge may be beside the place where it is looked for
 PIECE_MM = 8  # in which it is looked for
 FAINT_STEP = 0.006  # at the edge of white paper on the lid
+SPOT_STEP = 0.06  # at the edge of a paper with its shadow, a spot on the lid begins slowly
+NO_EDGES, SURE_EDGES = 0.05, 0.2  # share of an outline with such a step, in between is not certain
+FAINT_SPOT = 0.12  # difference from the lid up to which something may be a spot on it
 BORDER_MM = 10  # of a print at most
 CORNER_MM = 3  # that a photo may lack at a corner
 LONGEST = 1.6  # sides of a photo, compared to the other ones
@@ -117,7 +122,7 @@ def lid_colour(image: np.ndarray, dpi: float, *, is_shady: bool = False) -> np.n
     if len(bright) < 0.02 * len(edge):
         return np.median(edge, axis=0)
     level = bright.mean(axis=1)
-    counts, bins = np.histogram(level, bins=60, range=(0.7, 1.0))
+    counts, bins = np.histogram(level, bins=LEVELS, range=(0.7, 1.0))
     # Shadows and paper take part of the edge, but the lid is the same everywhere.
     counts = np.convolve(counts, [1, 1, 1], "same")
     best = int(counts.argmax())
@@ -126,14 +131,31 @@ def lid_colour(image: np.ndarray, dpi: float, *, is_shady: bool = False) -> np.n
     return np.median(bright[np.abs(level - bins[best] - 0.0025) < 0.0075], axis=0)
 
 
+def _inner_level(image: np.ndarray, dpi: float, lid: np.ndarray) -> float:
+    """How bright the lid is a little away from the edges of the glass, ``lid`` is its colour."""
+    begin, end = (round(mm / MM_PER_INCH * dpi) for mm in (SHADY_MM / 4, SHADY_MM))
+    ring = image[begin:-begin, begin:-begin]
+    sides = ring[: end - begin], ring[begin - end :], ring[:, : end - begin], ring[:, begin - end :]
+    colours = np.concatenate([side.reshape(-1, image.shape[2]) for side in sides])[::7]
+    level = colours.mean(axis=1)
+    tint = np.abs(colours - level[:, None] - (lid - lid.mean())).max(axis=1)
+    level = level[(tint < TINTED) & (np.abs(level - lid.mean()) < LID_CHANGE)]
+    if len(level) < 0.05 * len(colours):
+        return float(lid.mean())
+    counts, bins = np.histogram(level, bins=LEVELS, range=(0.7, 1.0))
+    best = int(np.convolve(counts, [1, 1, 1], "same").argmax())
+    return float(bins[best : best + 2].mean())
+
+
 def _evenly_lit(image: np.ndarray, dpi: float) -> np.ndarray:
-    """The glass as if the lid was as bright at its edges as in the middle, it is darker there.
+    """The glass as if the lid was as bright at its edges as further inside.
 
     Along an edge there is always some lid, and it is brighter than nearly everything else.
     """
     lid = lid_colour(image, dpi, is_shady=True)
     if not is_lid(lid):
         return image
+    lid = lid * _inner_level(image, dpi, lid) / lid.mean()
     light = (image.min(axis=2) / lid.min()).astype(np.float32)
     reach = round(SHADY_MM / MM_PER_INCH * dpi)
     level = np.ones(light.shape, np.float32)
@@ -145,8 +167,11 @@ def _evenly_lit(image: np.ndarray, dpi: float) -> np.ndarray:
         (light.T[:, ::-1], level.T[:, ::-1]),
     ):
         profile = np.percentile(lit[:, :reach], LID_SHARE, axis=0)
-        profile = np.maximum.accumulate(profile).clip(DARKEST_LID, 1)  # brighter to the inside
-        own[:, : len(profile)] = np.minimum(own[:, : len(profile)], profile)
+        if profile[: reach // SHADY_MM].mean() > 1:  # it shines there
+            own[:, : len(profile)] *= np.minimum.accumulate(profile).clip(1, 1 + LID_CHANGE)
+        else:
+            profile = np.maximum.accumulate(profile).clip(DARKEST_LID, 1)
+            own[:, : len(profile)] = np.minimum(own[:, : len(profile)], profile)
     return image / level[..., None]
 
 
@@ -445,10 +470,65 @@ def _find_gap(contour: np.ndarray, lid: _Lid, px: float) -> tuple[_Cut | None, b
                 is_lid_seen and _makes_photos(contour, cut, lid.light, px)
             ):
                 return cut, False
+        is_rest = one.share < SLIT and _makes_rectangles(contour, cut, px)
+        if is_rest and _is_beside_shadow(contour, cut, light, offset, px):
+            return cut, False
         is_notched |= one.share < 1
     if is_notched and (parts := _white_parts(contour, lid.light, px)):
         is_notched = any(edge is None for *_, edge in parts)  # or the lines run through the paper
     return None, is_notched
+
+
+def _is_beside_shadow(
+    contour: np.ndarray, cut: _Cut, light: np.ndarray, offset: np.ndarray, px: float
+) -> bool:
+    """Whether a photo ends beside a cut, with its shadow along the whole edge.
+
+    If it is not flat, its shadow is so wide in the middle that only a part of the lid is seen.
+    """
+    along = np.array([cut.normal[1], -cut.normal[0]])
+    reach = (contour[:, 0] - cut.point) @ along
+    places = np.arange(reach.min(), reach.max())[:, None]
+    line = cut.point + along * places
+    inside = [cv2.pointPolygonTest(contour, (float(x), float(y)), True) > px for x, y in line]
+    line = line[inside] - offset
+    if len(line) < MIN_PHOTO_MM * px:
+        return False
+    across = np.arange(-round(4 * px), round(4 * px) + 1)[:, None, None] * cut.normal
+    x, y = np.moveaxis(line[None] + across, 2, 0).astype(np.float32)
+    values = cv2.remap(light, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    darkest = values.argmin(axis=0)
+    before = np.maximum.accumulate(values, axis=0)[darkest, np.arange(len(line))]
+    after = np.maximum.accumulate(values[::-1], axis=0)[::-1][darkest, np.arange(len(line))]
+    is_valley = values.min(axis=0) < np.minimum(before, after) - SHADED
+    places = np.arange(len(line))
+    slope, start = np.polyfit(places, darkest, 1)
+    is_straight = np.abs(darkest - slope * places - start) < 0.8 * px
+    return bool((is_valley & is_straight).mean() > 0.85)
+
+
+def _has_shadow_across(contour: np.ndarray, light: np.ndarray, px: float) -> bool:
+    """Whether a straight shadow goes from edge to edge, as if another photo began there."""
+    (x, y), (width, height), tilt = cv2.minAreaRect(contour)
+    reach, least = round(4 * px), round(MIN_PHOTO_MM * px)
+    for turn, across, along in ((tilt, height, width), (tilt + 90, width, height)):
+        if across < 2 * least:
+            continue
+        size = round(along - 3 * px), round(across)
+        if size[0] < least:
+            continue
+        for angle in np.arange(-1.5, 1.6, 0.5):
+            matrix = cv2.getRotationMatrix2D((x, y), turn + angle, 1)
+            matrix[:, 2] += size[0] / 2 - x, size[1] / 2 - y
+            view = cv2.warpAffine(light, matrix, size, borderMode=cv2.BORDER_REPLICATE)
+            highest = cv2.dilate(view, np.ones((reach, 1), np.uint8), anchor=(0, 0))
+            below = np.roll(highest, -1, axis=0)
+            above = np.roll(highest, reach, axis=0)
+            is_valley = view < np.minimum(below, above) - SHADED
+            is_valley = cv2.dilate(is_valley.astype(np.uint8), np.ones((3, 1), np.uint8))
+            if is_valley[least:-least].mean(axis=1).max(initial=0) > 0.95:
+                return True
+    return False
 
 
 def _brightness(light: np.ndarray, start: np.ndarray, end: np.ndarray) -> float:
@@ -783,6 +863,8 @@ def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list
             if not cut and is_glass:
                 cut, is_odd = _find_seam(contour, small.light, small_px)
                 is_unclear |= is_odd
+                if not cut and not is_unclear:
+                    is_unclear = _has_shadow_across(contour, small.light, small_px)
             mask = Shape(contour, False).mask(marked.shape)
             if scale < 1 or cut:
                 larger = cv2.resize(mask, fine.shape[::-1], interpolation=cv2.INTER_NEAREST)
@@ -806,6 +888,14 @@ def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list
             found.append((Shape(contour, is_unclear), exact))
     if is_glass:
         found = _with_pictures(found, scale, small_px)
+        change = cv2.GaussianBlur(small.light, (0, 0), max(0.5, 0.2 * small_px))
+        change = cv2.morphologyEx(change, cv2.MORPH_GRADIENT, _kernel(2 * small_px))
+        edges = [_edge_share(shape.contour, small, change) for shape, _ in found]
+        found = [
+            (replace(shape, is_unclear=shape.is_unclear or share < SURE_EDGES), exact)
+            for (shape, exact), share in zip(found, edges, strict=True)
+            if share > NO_EDGES
+        ]
     # In the scan of a photo, the others are only corners.
     largest = max((shape for shape, _ in found), key=_area, default=None)
     shapes = []
@@ -817,6 +907,21 @@ def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list
                 shape, exact = replace(whole, seen=seen), _scaled(whole.contour, scale)
         shapes.append(replace(shape, contour=exact))
     return shapes
+
+
+def _edge_share(contour: np.ndarray, lid: _Lid, change: np.ndarray) -> float:
+    """The share of an outline with the edge of a paper or its shadow, 1 if it is no spot anyway.
+
+    A spot on the lid may be a little darker than the rest, but it has no edges. ``change`` tells
+    how much the brightness changes at every place.
+    """
+    mask = Shape(contour, False).mask(lid.marked.shape) > 0
+    if np.percentile(np.abs(lid.light[mask] - 1), 90) > FAINT_SPOT:
+        return 1.0
+    if np.percentile(lid.tint[mask], 75) > TINTED:
+        return 1.0
+    x, y = contour[:, 0].T
+    return float((change[y, x] > SPOT_STEP).mean())
 
 
 def _with_pictures(found: list[tuple[Shape, np.ndarray]], scale: float, px: float) -> list:
