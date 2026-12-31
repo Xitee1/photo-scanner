@@ -972,7 +972,7 @@ def test_old_trash_is_erased(app):
     long_ago = datetime.now() - timedelta(days=7, hours=1)
     old.rename(folder / long_ago.strftime("%Y%m%d-%H%M%S-%f"))
     (folder / "not from the app").mkdir()
-    app.library.trash.clean()
+    app._clean_trash()
     assert sorted(path.name for path in folder.iterdir()) == [new.name, "not from the app"]
 
 
@@ -1344,6 +1344,8 @@ def test_separates_a_saved_scan(app):
         x, y = round(x / 25.4 * 600), round(y * PX)
         assert np.array_equal(part, whole[y : y + part.shape[0], x : x + part.shape[1]])
     app.undo(last_undo(app))
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(last_undo(app))  # in another window
     wait(app)
     assert files(app) == before
     assert state(app) == shown and len(app.photos_state()["photos"]) == 1

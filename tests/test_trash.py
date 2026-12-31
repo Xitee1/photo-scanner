@@ -1,6 +1,7 @@
 """What was deleted can be seen and brought back, but never to the wrong photo."""
 
 import shutil
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -147,19 +148,16 @@ def test_overwrites_no_single_file(app):
 
 
 def test_part_of_a_separated_scan_is_only_taken_from_its_photo(app):
-    put(app, "a")
     put(app, "b", scans=1)
-    entry = app.library.read_sidecar(app.library.photo("b"))["scans"][0]
-    part = {"photo": "b", "file": "b-1.tif", "is_new": True}
-    details = {"photo": "a", "options": app.library.read_sidecar(app.library.photo("b"))["master"]}
-    app.library.write_sidecar("b", {"master": details["options"], "scans": [entry]})
-    (app.library.folder / "b-note-1.tif").unlink()
-    before = files(app)
-    app._take_back(app.library.photo("b"), {**part, "scanned": "other"}, None, details)
-    assert files(app) == before
-    same = {"scanned": entry["scanned"], "position_mm": entry["position_mm"]}
-    app._take_back(app.library.photo("b"), {**part, **same}, None, details)
-    assert "b" not in photos(app)
+    photo = app.library.photo("b")
+    sidecar = app.library.read_sidecar(photo)
+    (entry,) = sidecar["scans"]
+    part = {"scanned": entry["scanned"], "position_mm": entry["position_mm"], "shape": [9, 10]}
+    assert app._path_of_part(photo, sidecar, part) == photo.scans[1]
+    for change in ({"scanned": "later"}, {"position_mm": [9, 9]}, {"shape": [9, 11]}):
+        assert app._path_of_part(photo, sidecar, part | change) is None
+    app._unsaved[photo.scans[1]] = None  # another scan is about to get this name
+    assert app._path_of_part(photo, sidecar, part) is None
 
 
 def test_deletes_forever_only_what_the_app_has_put_there(app):
@@ -179,7 +177,6 @@ def test_deletes_forever_only_what_the_app_has_put_there(app):
     left = sorted(path.relative_to(trash).as_posix() for path in trash.rglob("*"))
     assert left == [newest, f"{newest}/foreign.txt", "not from the app", "note.txt"]
     assert shown(app) == [] and shown(app, "Oma") == [("photos", "a", 1)]
-    assert app.photos_state("")["trash"] == 0
 
 
 def test_keeps_what_a_master_still_needs(app):
@@ -194,24 +191,140 @@ def test_keeps_what_a_master_still_needs(app):
     assert shown(app) == []
 
 
+def expire(app: Service, folder: str = "") -> None:
+    """Everything in the trash of a folder was deleted eight days ago."""
+    trash = app.library.folder / folder / ".trash"
+    for number, path in enumerate(sorted(trash.iterdir())):
+        moment = datetime.now() - timedelta(days=8, seconds=number)
+        path.rename(trash / moment.strftime("%Y%m%d-%H%M%S-%f"))
+
+
 def test_trash_is_cleaned_while_the_app_runs(app, monkeypatch):
     put(app, "Oma/a")
-    app.delete_photos(["Oma/a"])
-    trash = app.library.folder / "Oma" / ".trash"
-    (old,) = trash.iterdir()
-    old.rename(trash / (datetime.now() - timedelta(days=8)).strftime("%Y%m%d-%H%M%S-%f"))
     monkeypatch.setattr(service, "CLEANING_SECONDS", 0.05)
-    monkeypatch.setattr(app._backs, "start", lambda: None)
     monkeypatch.setattr(app._masters, "start", lambda: None)
     app.scanner.start = lambda: None
-    monkeypatch.setattr(app, "_clean_trash", lambda: None)
-    app.start()  # at first there was nothing to clean
-    monkeypatch.undo()
+    app.start()
+    time.sleep(0.2)  # at first there is nothing to clean
+    app.delete_photos(["Oma/a"])
+    expire(app, "Oma")
     end = time.monotonic() + 5
-    while list(trash.iterdir()):
+    while shown(app, "Oma"):
         assert time.monotonic() < end
         time.sleep(0.02)
     app._has_ended.set()
+
+
+def test_erases_only_complete_deletions_of_the_app(app):
+    for name in ("a", "b", "c"):
+        put(app, name)
+        app.delete_photos([name])
+    trash = app.library.folder / ".trash"
+    c, b, a = (trash / key for key in app.library.trash.keys(""))
+    (b / "b-1.tif").unlink()  # by somebody else
+    (c / "deleted.yaml").write_text("[")
+    (trash / "20260101-000000-000000").mkdir()
+    (trash / "20260101-000000-000000" / "foreign.tif").touch()
+    (trash / "20269999-000000-000000").mkdir()  # there is no such day
+    expire_these = {path: path.name for path in (a, b, c)}
+    for number, path in enumerate(expire_these):
+        moment = datetime.now() - timedelta(days=8, seconds=number)
+        path.rename(trash / moment.strftime("%Y%m%d-%H%M%S-%f"))
+    app._clean_trash()
+    left = sorted(path.name for path in trash.glob("*/*.tif"))
+    assert left == ["b-2.tif", "b-note-1.tif", "b.tif", "c-1.tif", "c-2.tif", "c-note-1.tif"] + [
+        "c.tif",
+        "foreign.tif",
+    ]
+    assert (trash / "20269999-000000-000000").is_dir()
+
+
+def test_deletion_that_was_interrupted_is_taken_back(app, monkeypatch):
+    put(app, "a")
+    before, rename = files(app), Path.rename
+
+    def end(path: Path, target: Path) -> Path:
+        if path.name == "a-2.tif":
+            raise SystemExit  # as if the app was gone, also nothing goes back
+        if path.parent.parent.name == ".trash" and target.suffix == ".tif":
+            raise SystemExit
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", end)
+    with pytest.raises(SystemExit):
+        app.delete_photos(["a"])
+    monkeypatch.setattr(Path, "rename", rename)
+    assert files(app) != before
+    again = Service(lambda event: None)
+    again._clean_trash()
+    assert files(app) == before and not shown(app)
+
+
+def test_erasing_goes_on_after_a_restart(app, monkeypatch):
+    put(app, "a")
+    app.delete_photos(["a"])
+    unlink = Path.unlink
+
+    def end(path: Path, **options: bool) -> None:
+        if path.name == "a-2.tif":
+            raise OSError("the connection is gone")
+        unlink(path, **options)
+
+    monkeypatch.setattr(Path, "unlink", end)
+    with pytest.raises(RequestError, match="cannot_erase"):
+        app.empty_trash("")
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert shown(app) == []
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(last_undo(app))
+    Service(lambda event: None)._clean_trash()
+    assert not list((app.library.folder / ".trash").iterdir())
+
+
+def test_two_windows_restore_the_same(app):
+    put(app, "a", scans=3)
+    before = files(app)
+    app.delete_file("a", "a-2.tif")
+    key, results = last_undo(app), []
+
+    def restore() -> None:
+        try:
+            app.undo(key)
+            results.append("restored")
+        except RequestError as error:
+            results.append(error.key)
+
+    threads = [threading.Thread(target=restore) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == ["cannot_undo"] * 3 + ["restored"]
+    now = files(app)
+    assert {name: now[name] for name in now if name.endswith(".tif")} == {
+        name: before[name] for name in before if name.endswith(".tif")
+    }
+
+
+def test_note_does_not_come_back_to_the_place_of_a_new_one(app):
+    put(app, "a")
+    app.delete_file("a", "a-note-1.tif")
+    new = app.library.folder / "a-note-1.png"
+    app.library.unsaved.add(new)  # is being saved, in another format
+    app.undo(last_undo(app))
+    assert (app.library.folder / "a-note-2.tif").exists()
+    assert not (app.library.folder / "a-note-1.tif").exists()
+
+
+def test_changed_files_are_not_restored(app):
+    put(app, "a")
+    app.delete_photos(["a"])
+    (path,) = (app.library.folder / ".trash").glob("*/a-1.tif")
+    path.write_bytes(b"something else")
+    before = files(app)
+    with pytest.raises(RequestError, match="cannot_restore"):
+        app.undo(last_undo(app))
+    assert files(app) == before and shown(app) == [("photos", "a", 1)]
 
 
 def test_trash_for_the_browser(app, web):
@@ -238,6 +351,15 @@ def test_does_not_follow_links_in_the_trash(app, tmp_path):
     (trash / "20261231-000000-000000").symlink_to(outside)
     app.empty_trash("")
     assert list(outside.glob("*.tif")) and shown(app) == []
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo("20261231-000000-000000")
+    trash.rename(tmp_path / "trash")
+    trash.symlink_to(tmp_path / "trash")
+    put(app, "b")
+    before = files(app)
+    with pytest.raises(RequestError, match="cannot_delete"):
+        app.delete_photos(["b"])
+    assert files(app) == before
 
 
 def shown_key(app: Service) -> str:
