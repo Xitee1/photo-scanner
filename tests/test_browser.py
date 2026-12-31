@@ -169,6 +169,7 @@ def test_opens_other_folders_during_a_scan(app, page):
     page.get_by_role("button", name="Album").click()
     expect(page.locator("[aria-current=page]")).to_have_text("Album")
     page.get_by_role("button", name="New folder").click()
+    expect(page.get_by_role("textbox", name="Name")).to_be_focused()
     page.keyboard.type("Page 1")
     page.keyboard.press("Enter")
     expect(page.locator("[aria-current=page]")).to_have_text("Page 1")
