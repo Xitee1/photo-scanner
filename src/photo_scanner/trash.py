@@ -21,6 +21,7 @@ import yaml
 
 from photo_scanner.changes import (
     Change,
+    erase,
     forget_staging,
     is_staging,
     is_there,
@@ -155,7 +156,7 @@ class Trash:
         """Erase a file that nobody needs. If it is not exactly the one that was expected, it is
         shown like everything else that was deleted."""
         if is_unchanged(path, size, time):
-            path.unlink()
+            erase(path)
         else:
             self.keep(path, name)
 
@@ -295,10 +296,10 @@ class Trash:
         write_safely(folder / _LIST, self._text({**deletion.details, "erased": True}))
         for name, file in deletion.files.items():
             if is_unchanged(self.file(key, name), *file):
-                self.file(key, name).unlink()
+                erase(self.file(key, name))
         for path in list(folder.iterdir()):
             forget_staging(path)
-        (folder / _LIST).unlink()
+        erase(folder / _LIST)
         files = [self.file(key, name) for name in deletion.files]
         if left := [path for path in files if is_there(path)]:
             details = {"photos": self._photos(left), "files": self._infos(left)}

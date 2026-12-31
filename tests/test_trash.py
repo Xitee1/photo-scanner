@@ -305,23 +305,37 @@ def test_erasing_goes_on_after_a_restart(app, monkeypatch):
     assert not (app.library.folder / ".trash").exists()
 
 
-def test_a_window_that_still_reads_leaves_no_folder(app, monkeypatch):
-    """With SSHFS and NFS the file stays until then, and the album could not be deleted."""
-    unlink, readers = Path.unlink, []
+@pytest.mark.parametrize("is_smb", [False, True])
+def test_a_window_that_still_reads_leaves_no_folder(app, monkeypatch, is_smb):
+    """The album could not be deleted then. SSHFS and NFS give the file a hidden name until then,
+    and SMB keeps it and lets no other file take its place."""
+    unlink, replace, readers = Path.unlink, Path.replace, []
+
+    def forget(path: Path) -> None:
+        if all(path not in reader.args or reader.finished.is_set() for reader in readers):
+            readers.append(threading.Timer(0.2, unlink, [path]))
+            readers[-1].start()
 
     def hide(path: Path, **options: bool) -> None:
         if ".trash" not in path.parts or not path.exists():
-            return unlink(path, **options)
-        hidden = path.with_name(f".fuse_hidden{len(readers)}")
-        path.rename(hidden)
-        readers.append(threading.Timer(0.2, unlink, [hidden]))
-        readers[-1].start()
+            unlink(path, **options)
+        elif is_smb:
+            forget(path)
+        else:
+            forget(path.rename(path.with_name(f".fuse_hidden{len(readers)}")))
+
+    def take_place(path: Path, new: Path) -> None:
+        if is_smb and ".trash" in new.parts and new.exists():
+            forget(new)
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        replace(path, new)
 
     put(app, "Oma/a")
     app.delete_photos(["Oma/a"])
     (key,) = in_trash(app, "Oma")
     place = app.library.folder / "Oma" / ".trash" / key.removeprefix("Oma/")
     monkeypatch.setattr(Path, "unlink", hide)
+    monkeypatch.setattr(Path, "replace", take_place)
     app.undo(last_undo(app))
     assert len(readers) == 1 and not place.exists()
     app.delete_photos(["Oma/a"])

@@ -38,7 +38,7 @@ _STAGED = re.compile(r"\.[0-9a-f]{32}\.part(\.\w+)?")
 _NOT_KNOWN = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 _NOT_FOR_FOLDERS = {errno.EACCES, errno.EPERM, errno.EBADF, errno.EISDIR}
 _STILL_READ = (".fuse_hidden", ".nfs")
-_READING_SECONDS = 1
+_READING_SECONDS = 3  # SMB closes a file a second later than the one who reads it
 litter: set[Path] = set()  # new files that nobody needs and that could not be deleted yet
 _NO_REPLACE, _AT_FDCWD = 1, -100  # see rename(2)
 
@@ -68,6 +68,27 @@ def forget_staging(path: Path) -> None:
             litter.discard(path)
         except OSError:  # the drive is away
             litter.add(path)
+
+
+def erase(path: Path) -> None:
+    """With SMB a deleted file stays for as long as somebody still reads it."""
+    path.unlink()
+    end = time.monotonic() + _READING_SECONDS
+    while is_there(path) and time.monotonic() < end:
+        time.sleep(0.02)
+
+
+def _replace(old: Path, new: Path) -> None:
+    """With SMB a file that somebody still reads is only deleted at first."""
+    end = time.monotonic() + _READING_SECONDS
+    while True:
+        try:
+            old.replace(new)
+            return
+        except FileNotFoundError:
+            if not is_there(old) or time.monotonic() > end:
+                raise
+        time.sleep(0.02)
 
 
 def remove_folder(path: Path) -> None:
@@ -170,7 +191,7 @@ def write_safely(path: Path, text: str) -> None:
         temporary.write_text(text, encoding="utf-8")
         own(temporary)
         flush(temporary)
-        temporary.replace(path)
+        _replace(temporary, path)
     except OSError:
         forget_staging(temporary)
         raise
