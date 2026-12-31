@@ -1237,6 +1237,20 @@ def test_colour_matrix_is_kept_with_the_scans(app):
 ORIGINAL = {"brightness": 0, "contrast": 0, "cast": 0}
 
 
+def test_every_photo_gets_its_own_brightness(app):
+    for seed, light in ((1, 1.0), (2, 0.4)):
+        app.scanner.lay(draw_photo(seed=seed) * np.float32(light), 1)
+        scan(app, "photo")
+    own = [app.plain(name).suggested()["brightness"] for name in photos(app)]
+    assert own[0] != own[1]
+    app.freshen(list(photos(app)), {"brightness": 0, "contrast": 60, "cast": 0, "automatic": 50})
+    wait(app)
+    looks = [photo["master"]["freshen"] for photo in photos(app).values()]
+    assert [look["brightness"] for look in looks] == [round(one / 2) for one in own]
+    assert [look["contrast"] for look in looks] == [60, 60]
+    assert not any("automatic" in look for look in looks)
+
+
 def test_freshening_up_and_back(app):
     tinted = draw_photo() * np.float32([0.7, 0.6, 0.45]) + 0.2
     app.scanner.lay(tinted, 2)

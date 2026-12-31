@@ -325,6 +325,30 @@ def test_turning_is_seen_at_once_and_clicks_add_up(app, page, monkeypatch):
     assert np.array_equal(turned, np.rot90(before, -3))
 
 
+def test_photos_are_freshened_up_each_in_its_own_way(app, page):
+    for seed, light in ((1, 1.0), (2, 0.4)):
+        app.scanner.lay(draw_photo(seed=seed) * np.float32(light), 1)
+        scan(page, app)
+    for n in (0, 1):
+        page.get_by_role("button", name="Select", exact=True).nth(n).click()
+    page.get_by_role("button", name="Freshen up").click()
+    brightness = page.locator("[data-freshen=brightness]")
+    page.get_by_role("button", name="Adjust automatically").click()
+    own = [app.plain(name).suggested()["brightness"] for name in photos(app)]
+    expect(brightness).to_have_value(str(own[0]))
+    page.get_by_role("button", name="Next photo").click()
+    expect(brightness).to_have_value(str(own[1]))
+    page.locator("[data-freshen=contrast]").fill("60")
+    page.get_by_role("button", name="Save for 2 photos").click()
+    until(lambda: app.is_working, "nothing was saved")
+    wait(app)
+    looks = [photo["master"]["freshen"] for photo in photos(app).values()]
+    assert [(look["brightness"], look["contrast"]) for look in looks] == [
+        (own[0], 60),
+        (own[1], 60),
+    ]
+
+
 # --- Notes ------------------------------------------------------------------------------
 
 

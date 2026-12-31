@@ -1593,7 +1593,7 @@ const freshenedName = () => view.edit.names[view.edit.index];
 const freshenedPhoto = () => server.photos.find(({ name }) => name === freshenedName());
 const isGray = () => freshenedPhoto().master?.color === 'gray';
 
-/** Open the editor for photos that all get the same settings. */
+/** Open the editor for photos that get the same settings, or automatically their own ones. */
 function startFreshening(names) {
   const chosen = server.photos.filter(({ name }) => names.includes(name));
   const waiting = chosen.filter(({ master, scans, busy }) => busy || (scans.length && !master));
@@ -1611,7 +1611,8 @@ function startFreshening(names) {
     index: 0, // of the photo that is shown
     ...look,
     strength: 100, // of the automatic adjustment in percent, is not stored
-    steps: [{ ...chosenLook(look), strength: 100 }], // to undo and redo
+    isAutomatic: false, // every photo gets the brightness that suits it
+    steps: [{ ...chosenLook(look), strength: 100, isAutomatic: false }], // to undo and redo
     step: 0,
     isComparing: false,
   };
@@ -1658,7 +1659,10 @@ function freshener() {
       <div class="sliders">${Object.keys(SLIDERS).map(slider).join('')}
         <div>
           <div class="automatic">
-            ${button('freshen-automatic', t('freshen_automatic'), 'text', { iconName: 'magic' })}
+            ${button('freshen-automatic', t('freshen_automatic'), 'text', {
+              iconName: 'magic',
+              attributes: `aria-pressed="${view.edit.isAutomatic && n > 1}"`,
+            })}
             <label><span>${t('freshen_strength')}</span>
               <input type="range" data-freshen="strength" min="0" max="100" />
               <output data-of="strength"></output></label></div>
@@ -1688,6 +1692,7 @@ function showFreshened() {
     slider.value = value;
     $(`[data-of=${name}]`).textContent = `${number(value)}${name === 'brightness' ? '' : ' %'}`;
   }
+  $('[data-action=freshen-automatic]')?.setAttribute('aria-pressed', edit.isAutomatic && edit.names.length > 1);
   const isPossible = {
     undo: edit.step || edit.timer,
     redo: edit.step < edit.steps.length - 1 && !edit.timer,
@@ -1752,7 +1757,7 @@ async function followSliders() {
  * Put in the suggested values of the photo that is shown, as strong as chosen. Returns whether it
  * worked.
  */
-async function adjustAutomatically() {
+async function adjustAutomatically({ onlyBrightness = false } = {}) {
   const { edit } = view;
   const loading = (edit.suggested ??= api('GET', `${photoPath(freshenedName())}/freshen`));
   const suggested = await loading;
@@ -1761,9 +1766,10 @@ async function adjustAutomatically() {
     edit.suggested = null; // the next try loads it again
     return false;
   }
-  Object.assign(edit, UNCHANGED);
-  for (const name of Object.keys(SLIDERS))
+  if (!onlyBrightness) Object.assign(edit, UNCHANGED, { isAutomatic: true });
+  for (const name of onlyBrightness ? ['brightness'] : Object.keys(SLIDERS))
     edit[name] = Math.round((suggested[name] * edit.strength) / 100) || 0; // never -0
+  render();
   showFreshened();
   followSliders();
   return true;
@@ -1774,7 +1780,8 @@ function remember() {
   const { edit } = view;
   clearTimeout(edit.timer);
   edit.timer = null;
-  const step = { ...chosenLook(edit), strength: edit.strength };
+  const { strength, isAutomatic } = edit;
+  const step = { ...chosenLook(edit), strength, isAutomatic };
   if (JSON.stringify(step) !== JSON.stringify(edit.steps[edit.step])) {
     edit.step += 1;
     edit.steps = [...edit.steps.slice(0, edit.step), step];
@@ -1790,6 +1797,8 @@ function goToStep(offset) {
   if (!step) return;
   edit.step += offset;
   Object.assign(edit, UNCHANGED, step);
+  if (edit.isAutomatic) adjustAutomatically({ onlyBrightness: true }); // another photo is shown
+  render();
   showFreshened();
   followSliders();
 }
@@ -3340,25 +3349,28 @@ const actions = {
     if (await adjustAutomatically()) remember();
   },
   'freshen-original'() {
-    Object.assign(view.edit, UNCHANGED, { picking: false });
+    Object.assign(view.edit, UNCHANGED, { picking: false, isAutomatic: false });
     remember();
     followSliders();
   },
   'freshen-undo': () => goToStep(-1),
   'freshen-redo': () => goToStep(1),
   'freshen-compare': () => {}, // works while it is held down
-  'freshen-step'(offset) {
+  async 'freshen-step'(offset) {
     const { edit } = view;
     const { length } = edit.names;
     edit.index = (edit.index + Number(offset) + length) % length;
     Object.assign(edit, { shown: null, original: null, suggested: null });
-    followSliders();
+    render();
+    if (edit.isAutomatic) await adjustAutomatically({ onlyBrightness: true });
+    else followSliders();
   },
   'freshen-pick': () => (view.edit.picking = !view.edit.picking),
   'freshen-help': () => (view.edit.help = !view.edit.help),
   async 'freshen-save'() {
-    const { names } = view.edit;
+    const { names, isAutomatic, strength } = view.edit;
     const look = chosenLook(view.edit);
+    if (isAutomatic && names.length > 1) look.automatic = strength;
     view.edit = null;
     if (!view.photo) view.selection.clear();
     await api('PUT', 'photos/freshen', { names, look });
@@ -3464,6 +3476,7 @@ document.addEventListener('input', ({ target }) => {
     view.dialog[target.name] = target.value;
   } else if (target.dataset.freshen) {
     view.edit[target.dataset.freshen] = Number(target.value);
+    if (target.dataset.freshen === 'brightness') view.edit.isAutomatic = false; // for all photos
     showFreshened();
     if (target.dataset.freshen === 'strength') adjustAutomatically();
     else followSliders();

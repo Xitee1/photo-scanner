@@ -2031,7 +2031,8 @@ class Service:
         depth = self._depth(sidecar)
         plain = Plain(images.to_bits(result, depth))
         if look := master.get("freshen"):
-            result = plain.apply(result, look)
+            master["freshen"] = plain.fitted(look)
+            result = plain.apply(result, master["freshen"])
         master_path = self.library.folder / f"{name}{self.settings.suffix}"
         files[master_path] = self._prepare_file(
             master_path, images.to_bits(result, depth), (dpi, dpi), "master"
@@ -2480,7 +2481,8 @@ class Service:
 
     @_alone
     def freshen(self, names: list[str], look: Look) -> None:
-        """Give photos the same settings, with everything at 0 none at all.
+        """Give photos the same settings, with everything at 0 none at all. The brightness may be
+        their own one.
 
         Only those that look different then are made again.
         """
@@ -2503,6 +2505,7 @@ class Service:
                 master["freshen"] = after
             is_gray = master.get("color") == "gray"
             is_other = visible(before, is_gray) != visible(after, is_gray)
+            is_other = is_other or "automatic" in look
             with self._change(masters=[name] if is_other else []) as change:
                 self._put_sidecar(change, photo, sidecar)
             if is_other:

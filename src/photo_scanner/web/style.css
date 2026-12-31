@@ -1718,6 +1718,9 @@ img.missing {
   border-radius: 20px;
   background: #bbc3ff26;
 }
+.automatic .button[aria-pressed='true'] {
+  background: #ffffff29;
+}
 .automatic label {
   flex: 1 1 200px;
   min-width: 0;

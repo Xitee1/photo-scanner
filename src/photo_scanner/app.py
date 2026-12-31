@@ -126,6 +126,7 @@ class LookBody(BaseModel):
     contrast: int = Field(ge=0, le=100)
     cast: int = Field(ge=0, le=100)
     spot: list[float] | None = Field(None, min_length=3, max_length=3)
+    automatic: int | None = Field(None, ge=0, le=100)
 
 
 class FreshenBody(NamesBody):

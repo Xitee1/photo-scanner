@@ -27,6 +27,8 @@ class Look(TypedDict):
     cast: int  # 0 to 100, how much of the colour cast is removed
     # Lab colour in the print of something that was white or grey in reality
     spot: NotRequired[list[float]]
+    # Every photo gets the brightness that suits it, as strong as this from 0 to 100
+    automatic: NotRequired[int]
 
 
 def visible(look: Look | None, is_gray: bool = False) -> tuple | None:
@@ -34,7 +36,8 @@ def visible(look: Look | None, is_gray: bool = False) -> tuple | None:
     if not look:
         return None
     cast = 0 if is_gray else look["cast"]
-    values = look["brightness"], look["contrast"], cast, look.get("spot") if cast else None
+    brightness = look.get("automatic") or look["brightness"]
+    values = brightness, look["contrast"], cast, look.get("spot") if cast else None
     return values if any(values) else None
 
 
@@ -157,6 +160,16 @@ class Plain:
         gamma = np.clip(np.log(MIDDLE) / np.log(middle), 0.7, 1.2)
         look["brightness"] = round(float(-100 * np.log2(gamma)) * trust)
         return look
+
+    def fitted(self, look: Look) -> Look:
+        """With the brightness of its own if it is automatic."""
+        strength = look.get("automatic")
+        if strength is None:
+            return look
+        others = {key: value for key, value in look.items() if key != "automatic"}
+        return Look(
+            **others | {"brightness": round(self.suggested()["brightness"] * strength / 100)}
+        )
 
     def _measure(self, look: Look) -> tuple[np.ndarray, _Tones]:
         """The small version without its cast, and what still has to be done with the tones."""
