@@ -5,12 +5,14 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  image:
+  build:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
+    outputs:
+      archive: images-${{ github.run_attempt }}.tar.zst
     steps:
       - uses: actions/checkout@v7
       - name: Run ruff check
@@ -31,8 +33,49 @@ jobs:
       # The default builder is the one that knows the image from the step before.
       - name: Add what the tests need
         run: docker buildx build --builder default --load -t photo-scanner-test -f docker/test.Dockerfile docker
+      # Save both tags together so that the shared layers travel only once.
+      - name: Pack the images
+        shell: bash
+        run: |
+          docker image save photo-scanner photo-scanner-test |
+            zstd -1 -T0 -o "$RUNNER_TEMP/images-$GITHUB_RUN_ATTEMPT.tar.zst"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/images-${{ github.run_attempt }}.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.archive }}
+          path: ${{ runner.temp }}
+      - run: docker image load -i "$RUNNER_TEMP/${{ needs.build.outputs.archive }}"
       - name: Test
-        run: docker run --rm --network none --dns 127.0.0.1 -v "$PWD:/tests:ro" photo-scanner-test
+        run: |
+          docker run --rm --pull never --network none --dns 127.0.0.1 -v "$PWD:/tests:ro" \
+            -e TEST_GROUP=${{ matrix.group }} photo-scanner-test
+
+  publish:
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.archive }}
+          path: ${{ runner.temp }}
+      - run: docker image load -i "$RUNNER_TEMP/${{ needs.build.outputs.archive }}"
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io

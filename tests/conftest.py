@@ -26,6 +26,27 @@ WHITE_PAGE = (0.93, 0.92, 0.90)  # of an album
 workers.be_modest()
 
 
+def _group_for(item: pytest.Item) -> str:
+    """About 650 seconds of work per group in the GitHub run of 19a2649."""
+    file = item.path.stem
+    if file == "test_service" and item.name < "test_t":
+        return "1"
+    if file in {"test_browser", "test_safety", "test_shown"}:
+        return "2"
+    if file in {"test_doubts", "test_folders", "test_power", "test_processing", "test_usual"}:
+        return "3"
+    return "4"  # the rest of test_service and all new files
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if group := os.environ.get("TEST_GROUP"):
+        selected, others = [], []
+        for item in items:
+            (selected if _group_for(item) == group else others).append(item)
+        config.hook.pytest_deselected(items=others)
+        items[:] = selected
+
+
 def only_if(is_possible: object, reason: str) -> pytest.MarkDecorator:
     """Skips a test that is not possible here. With ALL_TESTS=1 it fails instead."""
     return pytest.mark.skipif(not is_possible and not os.environ.get("ALL_TESTS"), reason=reason)

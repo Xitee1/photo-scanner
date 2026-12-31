@@ -227,6 +227,11 @@ docker run --rm --network none --dns 127.0.0.1 -v "$PWD:/tests:ro" photo-scanner
 One test fails if the app or a package that it uses asks for any address outside, apart from the
 download from Epson and network scanners.
 
+GitHub runs both Ruff checks before building the image. Four jobs then run the tests in
+parallel with the same images. To run just one group locally, add `-e TEST_GROUP=1` before
+`photo-scanner-test` in the last command (groups 1 to 4). New test files join group 4
+automatically. The split in `tests/conftest.py` is based on the test durations in the job logs.
+
 To run the app with the virtual scanner of SANE, set
 `SANE_CONFIG_DIR=/usr/share/photo-scanner/test-scanner`.
 
