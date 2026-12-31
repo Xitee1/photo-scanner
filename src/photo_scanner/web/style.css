@@ -937,7 +937,7 @@ input[type='range'] {
   width: 100%;
 }
 /* On a laptop everything fits without scrolling. */
-@media (max-height: 860px) {
+@media (max-height: 900px) {
   .controls {
     padding-top: 8px;
   }
@@ -1010,27 +1010,43 @@ input[type='range'] {
   text-align: center;
   margin-top: 8px;
 }
-.import {
-  margin-top: 8px;
-}
-.import > div {
+.sources {
   display: flex;
   align-items: center;
-  gap: 4px;
-}
-.import > .caption {
-  align-items: start;
   gap: 8px;
-  margin-top: 8px;
 }
-.import > .caption .icon {
+.sources .button {
+  flex: 1;
+  min-width: 0;
+}
+.sources .icon-button {
+  border: 1px solid var(--outline);
+  color: var(--primary);
+}
+.sources .icon-button:disabled {
+  border-color: color-mix(in srgb, var(--on-surface) 12%, transparent);
+}
+.start .camera {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.start .camera .icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
-.import > .again {
-  flex-direction: column;
-  margin-bottom: 8px;
+.start .camera span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.again {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
 }
 /* Where files land that are dragged over the window */
 .dropping {

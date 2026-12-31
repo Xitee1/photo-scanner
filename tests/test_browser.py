@@ -469,13 +469,15 @@ def test_the_keyboard_stays_in_a_dialog(app, page):
     expect(tile(page, "foto-0001")).to_be_focused()
 
 
-def test_everything_fits_on_a_laptop(app, page):
+@pytest.mark.parametrize("height", [800, 900, 901])
+def test_everything_fits_on_a_laptop(app, page, height):
+    page.set_viewport_size({"width": 1440, "height": height})
     for kind in ("Photo", "Note"):
         page.get_by_role("radio", name=kind).click()
-        height, visible = page.locator(".controls").evaluate(
+        needed, visible = page.locator(".controls").evaluate(
             "area => [area.scrollHeight, area.clientHeight]"
         )
-        assert height <= visible
+        assert needed <= visible
     page.get_by_role("button", name="Settings").click()
     dialog = page.get_by_role("dialog")
     height, visible = dialog.evaluate("area => [area.scrollHeight, area.clientHeight]")

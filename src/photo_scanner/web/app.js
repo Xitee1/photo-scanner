@@ -1147,7 +1147,9 @@ function notReady() {
 function scannerChoice() {
   const { scanners = [], target, phase } = server.scanner;
   const label = t('add_network_scanner');
-  if (!scanners.length) return `<button class="link" data-action="network">${label}</button>`;
+  const camera = iconButton('cameras', 'camera', t('setup_camera'));
+  if (!scanners.length)
+    return `<div class="choice"><div><button class="link" data-action="network">${label}</button></div>${camera}</div>`;
   const names = scanners.map((scanner) => [
     scanner.id,
     escape(scannerName(scanner) + (scanner.answers ? '' : ` – ${t('unreachable')}`)),
@@ -1159,7 +1161,7 @@ function scannerChoice() {
   const choice = `${select('scanner', t('scanner'), names, target, locked && 'disabled', locked || name)}
     ${network ? `<div class="caption">${escape(place(network))}${state}</div>` : ''}`; // often cut off above
   return `<div class="choice"><div>${names.length > 1 ? choice : name}</div>
-    ${iconButton('network', 'network', label, '', locked)}</div>`;
+    ${camera}${iconButton('network', 'network', label, '', locked)}</div>`;
 }
 
 const troubleBox = (text) =>
@@ -1226,11 +1228,12 @@ function renderSide() {
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${view.isAsking && isSlow ? troubleBox(t('drive_slow')) : ''}
       ${isConnecting ? `<div class="caption connecting">${escape(notReady())}</div>` : ''}
+      ${importedAlready()}
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
-      ${running || scanner.queued ? stop : start}
+      <div class="sources">${running || scanner.queued ? stop : start}${importButton()}</div>
       <div class="caption estimate">${estimate()}</div>
-      ${importTools()}
+      ${camerasInUse()}
     </div>`,
   );
   showHatched();
@@ -1275,6 +1278,7 @@ function importTarget(place) {
   if (!connection.isOpen) reason = t('connection_lost');
   else if (wrong) reason = t(`message_folder_${wrong}`);
   else if (kind !== 'photo' && !name) reason = t('message_no_photo_yet');
+  else if (kind !== 'photo' && isWaiting(name)) reason = t('busy'); // it has no name yet
   else if (kind === 'scan') reason = whyNoScan(photo) || undefined;
   const text = t(`import_${kind}`, { name: titleOf(name ?? ''), folder: folderName(folder) });
   const request = { kind, folder, ...(name && { photo: name }) };
@@ -1302,24 +1306,34 @@ const imports = createImports({
 const cameraName = ({ camera, focal, raw }) =>
   `${camera}, ${number(focal, focal % 1 ? 1 : 0)} mm, ${raw ? 'RAW' : 'JPG'}`;
 
-/** Below the button for a scan. It also says which cameras are set up, and since when. */
-function importTools() {
-  const { known } = imports;
-  const { cameras = [] } = server.scanner;
+/** Beside the button for a scan, which stays the more important one. */
+function importButton() {
   const target = importTarget();
+  return iconButton('import', 'import', t('import'), '', target ? target.reason : t('finish_first'));
+}
+
+/** Somebody may want the same picture a second time. */
+function importedAlready() {
+  const { known } = imports;
+  if (!known.length) return '';
   const names = [...new Set(known.map(({ photo }) => photo))];
   const params = { name: names };
-  const again = known.length
-    ? `${troubleBox(escape(messageText({ key: `already_imported${names.length > 1 ? '_n' : ''}`, params })))}
-      <div class="again">${button('import-again', t('import_anyway'), 'outlined')}
-        ${button('import-forget', t('cancel'), 'text')}</div>`
-    : '';
-  const inUse = cameras
+  const key = `already_imported${names.length > 1 ? '_n' : ''}`;
+  return `${troubleBox(escape(messageText({ key, params })))}
+    <div class="again">${button('import-again', t('import_anyway'), 'outlined')}
+      ${button('import-forget', t('cancel'), 'text')}</div>`;
+}
+
+/** What the next pictures are measured with, nothing if no camera is set up. */
+function camerasInUse() {
+  const { cameras = [] } = server.scanner;
+  return cameras
     .filter(({ on }) => on)
-    .map((one) => `<div class="caption">${icon('camera')}<span>${escape(cameraName(one))}<br />${date(one.measured)}</span></div>`);
-  return `<div class="import">${again}<div>
-      ${button('import', t('import'), 'outlined', { iconName: 'import', reason: target ? target.reason : t('finish_first') })}
-      ${iconButton('cameras', 'camera', t('setup_camera'))}</div>${inUse.join('')}</div>`;
+    .map((one) => {
+      const text = `${escape(cameraName(one))} · ${date(one.measured)}`;
+      return `<div class="caption camera" title="${text}">${icon('camera')}<span>${text}</span></div>`;
+    })
+    .join('');
 }
 
 /** The cameras that are set up, and a white sheet for another one or for a new place. */

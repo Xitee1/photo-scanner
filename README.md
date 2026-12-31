@@ -159,7 +159,7 @@ but you can still enter the address of the scanner.
 1. Put the photo on a table or leave it in the album, and photograph it from above. All four edges
    have to be visible. Raw files (CR2) are the best, they have 14 bits per colour and nothing is
    sharpened.
-2. Click "Import" or drag the files into the window. While you drag, you see what they become:
+2. Click the button beside "Scan" or drag the files into the window. While you drag, you see what they become:
 
    | Dropped on | They become |
    |---|---|
@@ -170,7 +170,7 @@ but you can still enter the address of the scanner.
 
    Several photos in one picture become several photos.
 3. For the real size and even light, photograph a blank white A4 sheet first and import it with the
-   camera symbol beside "Import". It has to be seen as a whole and stand out from the table. This holds
+   camera symbol at the top left. It has to be seen as a whole and stand out from the table. This holds
    for pictures of the same camera, focal length and file type, as long as the camera and the lamp
    stay where they are. Photograph the sheet again if you move them, or turn it off there.
 
