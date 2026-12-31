@@ -622,6 +622,21 @@ def test_drive_with_the_photos_is_missing(app, page):
     expect(tile(page, "foto-0001")).to_be_visible()
 
 
+def test_scan_whose_album_is_gone_is_saved_here(app, page):
+    expect(page.locator("[aria-current=page]")).to_have_text("Photos")
+    folder = app.library.folder / app.new_folder("", "Oma")
+    app.scan_to("Oma")
+    app.scanner.on_line = lambda: folder.exists() and folder.rmdir()
+    app.scanner.lay(draw_photo(), 2)
+    app.request(Request("photo"))
+    wait(app)
+    side = page.locator("#side")
+    expect(side.get_by_role("alert")).to_contain_text("Oma")
+    side.get_by_role("button", name="Save here").click()
+    expect(tile(page, "foto-0001")).to_be_visible()
+    expect(side.get_by_role("alert")).to_have_count(0)
+
+
 def test_says_which_dates_are_dropped(app, page):
     for name, date in (("a", "1965"), ("b", "1974-07"), ("c", "1980")):
         put(app, name)

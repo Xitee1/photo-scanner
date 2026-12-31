@@ -573,7 +573,7 @@ function renderSide() {
     </div>
     <div class="start">
       ${canScan || isConnecting ? '' : troubleBox(notReady())}
-      ${(scanner.troubles ?? []).map((trouble) => troubleBox(escape(messageText(trouble)))).join('')}
+      ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
@@ -583,6 +583,13 @@ function renderSide() {
   );
   showHatched();
   showProgress();
+}
+
+/** What the last scan has met with. If its folder is gone, it can go to the open one. */
+function scanTrouble(trouble) {
+  const gone = trouble.key === 'scan_waits' && view.folder !== null ? trouble.params.folder : null;
+  return `${troubleBox(escape(messageText(trouble)))}
+    ${gone === null ? '' : button('save-here', t('save_here'), 'outlined resolve', { attributes: `data-value="${escape(gone)}"` })}`;
 }
 
 /** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
@@ -3261,6 +3268,7 @@ const actions = {
 
   folder: (folder) => goTo(folder),
   'use-library': () => api('PUT', 'folder/usual'),
+  'save-here': (gone) => api('PUT', 'scans/waiting', { gone, folder: view.folder }),
   'scan-here': () => scanTo(view.folder),
   menu: () => (view.menu = !view.menu),
   'ask-rename-folder'() {

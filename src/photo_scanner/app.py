@@ -118,6 +118,11 @@ class MergeBody(NamesBody):
     taken: str | None = None  # the date that was shown for the photo
 
 
+class WaitingBody(BaseModel):
+    gone: str
+    folder: str
+
+
 class EditBody(BaseModel):
     turn: int = Field(multiple_of=90)
     angle: float
@@ -403,6 +408,12 @@ def _post_scan(body: ScanBody) -> None:
 @app.put("/api/scans/note", status_code=204)
 def _put_note(body: NoteBody) -> None:
     service.choose_for_note(body.photo, body.folder)
+
+
+@app.put("/api/scans/waiting", status_code=202)
+def _put_waiting(body: WaitingBody) -> None:
+    """Scans whose folder is gone go to another one."""
+    service.save_here(body.gone, body.folder)
 
 
 @app.delete("/api/scans", status_code=202)

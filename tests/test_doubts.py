@@ -282,7 +282,10 @@ def test_album_became_a_link(app, monkeypatch, tmp_path, taken):  # noqa: F811
     app.scanner.on_line = swap
     one_photo(app)
     assert not list(outside.iterdir()) and "scan_waits" in told(app)
-    assert len(app._late()) == len(taken) == 1
+    app.new_folder("", "Opa")
+    app.save_here("Oma", "Opa")
+    wait(app)
+    assert raws(app, "Opa") == taken and not app._late() and "scan_waits" not in told(app)
 
 
 # --- New scans ----------------------------------------------------------------------------

@@ -1826,6 +1826,27 @@ class Service:
         for name in ready:
             self._ask_rebuild(name)
 
+    def save_here(self, gone: str, folder: str) -> None:
+        """Scans that wait for a folder that is gone go to another one, as photos of their own."""
+        with self._lock:
+            if not self.library.is_folder(folder):
+                raise RequestError("folder_gone", folder=folder)
+            for scan in self._late() if self._is_gone(gone) else ():
+                if scan.place != gone:
+                    continue
+                pending = self.pending_path(scan.version)
+                if scan.version not in self._unassigned:
+                    path = self.library.folder / scan.file
+                    if pictures := self.previews.shown(path):
+                        self.previews.show(pending, pictures)
+                    self.previews.hide(path)
+                    self._free(scan)
+                    self._unassigned[scan.version] = scan
+                # Those that belong to the same photo find each other by their captures.
+                scan.place, scan.photo, scan.file, scan.is_told = folder, None, None, False
+                self._keep(scan)
+        self.try_again()
+
     def _keep(self, scan: Unsaved) -> bool:
         """Put it on the disk of the computer. Without that it stays in the memory."""
         try:
