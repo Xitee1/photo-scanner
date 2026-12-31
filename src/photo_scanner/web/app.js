@@ -104,7 +104,9 @@ const date = (text) =>
     timeStyle: 'short',
   });
 const megabytes = (bytes) =>
-  bytes < 1e9
+  bytes < 1e5
+    ? `${number(Math.ceil(bytes / 1e3))} kB`
+    : bytes < 1e9
     ? `${number(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB`
     : `${number(bytes / 1e9, bytes < 1e10 ? 1 : 0)} GB`;
 const duration = (seconds) =>
@@ -2664,7 +2666,7 @@ function details(photo) {
     }
     if (shown.angle_on_glass !== undefined && !shown.imported) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
     if (shown.size_mm && !shown.no_size) add('size', millimetres(shown.size_mm));
-    add('file', megabytes(shown.bytes));
+    if (shown.bytes !== undefined) add('file', megabytes(shown.bytes));
   }
   const unsent = unsaved.find((entry) => nameNow(entry.name) === photo.name && entry.reason)?.reason;
   let title = t('master');
