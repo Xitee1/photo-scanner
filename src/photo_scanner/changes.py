@@ -136,6 +136,14 @@ def flush(path: Path) -> None:
         os.close(file)
 
 
+def _flush_new(path: Path) -> None:
+    """With SMB a file has the time of the server after it was flushed, so give it its own again."""
+    _, moment = size_and_time(path)
+    flush(path)
+    with contextlib.suppress(OSError):  # not every folder allows it
+        os.utime(path, ns=(moment, moment))
+
+
 def write_safely(path: Path, text: str) -> None:
     """Like ``write_text``, and it is on the disk after that."""
     make_folder(path.parent)
@@ -294,7 +302,7 @@ class Changes:
     def _run(self, change: Change) -> None:
         if not change.moves:
             return
-        list(at_once(flush, change.staged))
+        list(at_once(_flush_new, change.staged))
         text = self._describe(change)
         self.is_settled = False
         failure, is_written = None, False

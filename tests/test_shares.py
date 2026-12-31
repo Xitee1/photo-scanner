@@ -18,7 +18,14 @@ app = drawn.app  # the fixture
 SECOND = 10**9
 
 
-def test_new_files_have_a_time_that_every_drive_keeps(app):
+def test_new_files_have_a_time_that_every_drive_keeps(app, monkeypatch):
+    fsync = os.fsync
+
+    def like_smb(file: int) -> None:
+        fsync(file)
+        os.utime(file)  # that of the server
+
+    monkeypatch.setattr(os, "fsync", like_smb)
     app.scanner.lay(draw_photo(), 0)
     scan(app, "photo")
     app.update_photo("foto-0001", note="Oma", taken="1965")
@@ -245,13 +252,13 @@ def test_drive_is_full(app, monkeypatch):
     """With SSHFS the error itself only says that writing has failed."""
     app.scanner.lay(draw_photo(), 0)
     scan(app, "photo")
-    write, info = images.write, os.statvfs(app.library.folder)
+    write = images.write
     assert not app.library.is_full()
 
     def fail(*args: object) -> None:
         raise OSError(5, "Input/output error")
 
-    space = SimpleNamespace(f_bavail=100, f_frsize=info.f_frsize)
+    space = SimpleNamespace(f_bavail=100, f_frsize=4096)
     monkeypatch.setattr(os, "statvfs", lambda path: space)
     monkeypatch.setattr(changes, "write_safely", fail)
     with pytest.raises(RequestError, match="drive_full"):
