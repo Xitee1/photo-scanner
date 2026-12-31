@@ -353,7 +353,8 @@ def test_changed_files_are_not_restored(app):
 
 def test_trash_for_the_browser(app, web):
     put(app, "Oma/a")
-    web.post("/api/photos/delete", json={"names": ["Oma/a"]})
+    version = app.photos_state("Oma")["photos"][0]["version"]
+    web.post("/api/photos/delete", json={"photos": {"Oma/a": version}})
     (entry,) = web.get("/api/trash", params={"folder": "Oma"}).json()
     picture = web.get(f"/api/trash/{entry['picture']}.jpg")
     assert picture.headers["content-type"] == "image/jpeg"

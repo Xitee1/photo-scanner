@@ -90,6 +90,10 @@ class NamesBody(BaseModel):
     names: list[str] = Field(min_length=1)
 
 
+class ShownBody(BaseModel):
+    photos: dict[str, str] = Field(min_length=1)  # versions by names, as they were shown
+
+
 class EraseBody(BaseModel):
     entries: dict[str, str] = Field(min_length=1)  # versions by keys, as they were shown
 
@@ -117,12 +121,12 @@ class SplitBody(BaseModel):
     file: str
 
 
-class MoveBody(NamesBody):
+class MoveBody(ShownBody):
     folder: str
 
 
-class MergeBody(NamesBody):
-    names: list[str] = Field(min_length=2)
+class MergeBody(ShownBody):
+    photos: dict[str, str] = Field(min_length=2)
     taken: str | None = None  # the date that was shown for the photo
 
 
@@ -139,6 +143,8 @@ class EditBody(BaseModel):
     turn: int = Field(multiple_of=90)
     angle: float
     crop_mm: list[float] = Field(min_length=4, max_length=4)
+    file: str  # the scan on which it was drawn
+    version: str = Field(pattern=r"^\d+$")
 
 
 class LookBody(BaseModel):
@@ -250,7 +256,8 @@ app.add_middleware(guard.Guard)
 
 @app.exception_handler(RequestError)
 async def _request_error(_: Request, error: RequestError) -> JSONResponse:
-    if error.key == "unknown_photo":  # another program was faster, the page shows it as well
+    # Somebody was faster, the page shows it as well.
+    if error.key in ("unknown_photo", "changed_meanwhile"):
         service.library.look_again()
         service.emit_photos()
     return JSONResponse({"key": error.key, "params": error.params}, status_code=409)
@@ -519,13 +526,13 @@ def _put_keep_scans(body: KeepBody) -> None:
 
 
 @app.post("/api/photos/delete_raws", status_code=202)
-def _post_delete_raws(body: NamesBody) -> None:
-    service.delete_raws(body.names)
+def _post_delete_raws(body: ShownBody) -> None:
+    service.delete_raws(body.photos, body.photos)
 
 
 @app.post("/api/photos/delete", status_code=204)
-def _post_delete(body: NamesBody) -> None:
-    service.delete_photos(body.names)
+def _post_delete(body: ShownBody) -> None:
+    service.delete_photos(body.photos, body.photos)
 
 
 @app.post("/api/undo/{key:path}", status_code=202)
@@ -560,12 +567,12 @@ def _get_deleted(picture: str) -> Response:
 
 @app.post("/api/photos/move", status_code=204)
 def _post_move(body: MoveBody) -> None:
-    service.move(body.names, body.folder)
+    service.move(body.photos, body.folder, body.photos)
 
 
 @app.post("/api/photos/merge", status_code=202)
 def _post_merge(body: MergeBody) -> None:
-    service.merge(body.names, body.taken)
+    service.merge(body.photos, body.taken, body.photos)
 
 
 @app.post("/api/photos/{name:path}/split", status_code=202)
@@ -585,7 +592,7 @@ def _post_separate(name: str, body: SplitBody) -> None:
 
 @app.put("/api/photos/{name:path}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
-    service.edit(name, body.turn, body.angle, body.crop_mm)
+    service.edit(name, body.turn, body.angle, body.crop_mm, (body.file, body.version))
 
 
 @app.get("/api/photos/{name:path}/freshen")
@@ -624,8 +631,8 @@ def _delete_text(name: str, file: str) -> None:
 
 
 @app.delete("/api/photos/{name:path}/files/{file}", status_code=204)
-def _delete_file(name: str, file: str) -> None:
-    service.delete_file(name, file)
+def _delete_file(name: str, file: str, version: Annotated[str, Query(pattern=r"^\d+$")]) -> None:
+    service.delete_file(name, file, version)
 
 
 def _path(file: str) -> Path:

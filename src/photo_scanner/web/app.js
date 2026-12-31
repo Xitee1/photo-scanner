@@ -52,6 +52,11 @@ const titleOf = (name) => name.split('/').at(-1);
 const inside = (folder, title) => (folder ? `${folder}/${title}` : title);
 /** New scans go to the open folder. With an old address or in several windows it may be another. */
 const isDestination = () => server.scanner.destination === view.folder;
+/** What tells the app which photos were meant, even if others have their names meanwhile. */
+const asShown = (names) => {
+  const photos = server.photos.filter(({ name }) => names.includes(name));
+  return Object.fromEntries(photos.map(({ name, version }) => [name, version]));
+};
 const currentPhoto = () => server.photos.find((photo) => photo.name === view.photo);
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
@@ -1304,8 +1309,11 @@ const NOT_READY = [
   ...['cut_off', 'check_crop', 'check_turn'],
 ];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
+/** Nothing as long as only the other photos are shown. */
 const chosenForReview = () =>
-  server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));
+  view.review.only
+    ? []
+    : server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));
 
 /** The overview while choosing the photos whose raw scans will be deleted. */
 function reviewed() {
@@ -3387,14 +3395,14 @@ const actions = {
       text: t('delete_raws_text'),
       action: 'delete-raws',
       label: t('delete_raws_label'),
-      names,
+      photos: asShown(names),
     };
   },
   'delete-raws'() {
-    const { names } = view.dialog;
+    const { photos } = view.dialog;
     leaveReview();
     leaveDialog();
-    return api('POST', 'photos/delete_raws', { names });
+    return api('POST', 'photos/delete_raws', { photos });
   },
   'clear-search'() {
     clearSearch();
@@ -3429,7 +3437,7 @@ const actions = {
       title: t('delete_photos_title', { n: view.selection.size }),
       text: t('delete_photos_text'),
       action: 'delete-photos',
-      names: [...view.selection],
+      photos: asShown([...view.selection]),
     };
   },
 
@@ -3493,13 +3501,15 @@ const actions = {
 
   'ask-move'() {
     const { folder, selection } = view;
-    view.dialog = { kind: 'move', names: [...selection].sort(), folder, folders: server.folders };
+    const names = [...selection].sort();
+    const photos = asShown(names);
+    view.dialog = { kind: 'move', names, photos, folder, folders: server.folders };
   },
   browse: (folder) => browse(view.dialog, folder),
   async move() {
-    const { names, folder } = view.dialog;
+    const { photos, folder } = view.dialog;
     view.dialog = null;
-    if ((await api('POST', 'photos/move', { names, folder })) !== undefined) view.selection.clear();
+    if ((await api('POST', 'photos/move', { photos, folder })) !== undefined) view.selection.clear();
   },
   'ask-merge'() {
     const names = [...view.selection].sort();
@@ -3511,13 +3521,14 @@ const actions = {
     const [kept, ...lost] = [...new Set(dated.map(({ taken }) => dateText(taken)))];
     const text = lost.length ? t('merge_dates', { kept, lost: lost.join(', ') }) : '';
     const taken = dated[0]?.taken ?? '';
-    view.dialog = { kind: 'confirm', title, text, action: 'merge', names, taken };
+    const shown = asShown(names);
+    view.dialog = { kind: 'confirm', title, text, action: 'merge', photos: shown, taken };
   },
   merge() {
-    const { names, taken } = view.dialog;
+    const { photos, taken } = view.dialog;
     view.dialog = null;
     view.selection.clear();
-    return api('POST', 'photos/merge', { names, taken });
+    return api('POST', 'photos/merge', { photos, taken });
   },
   separate: () => api('POST', `${photoPath(view.photo)}/separate`, { file: view.file }),
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
@@ -3567,11 +3578,12 @@ const actions = {
   },
   'ask-delete-photo': () => askDeletePhoto(view.photo),
   async 'delete-photos'() {
-    const { names } = view.dialog;
+    const { photos } = view.dialog;
+    const names = Object.keys(photos);
     view.dialog = null;
     view.selection.clear();
     const next = names.includes(view.photo) ? (nextPhoto(1) ?? nextPhoto(-1)) : null;
-    const done = await api('POST', 'photos/delete', { names });
+    const done = await api('POST', 'photos/delete', { photos });
     if (done !== undefined && next && !names.includes(next)) open(next);
   },
   'take-date': (taken) => savePhoto(view.photo, { taken }),
@@ -3617,7 +3629,8 @@ const actions = {
     if (view.file === file) view.file = null;
     Object.assign(photo, { scans: others(scans), notes: others(notes) }); // gone at once
     render();
-    const done = await api('DELETE', `${photoPath(photo.name)}/files/${encodeURIComponent(file)}`);
+    const path = `${photoPath(photo.name)}/files/${encodeURIComponent(file)}`;
+    const done = await api('DELETE', `${path}?version=${version}`);
     if (done === undefined) Object.assign(photo, { scans, notes });
   },
 
@@ -3680,12 +3693,14 @@ const actions = {
     $('#main').source = null;
   },
   async 'edit-save'() {
-    const { turn, angle, fine, crop } = view.edit;
+    const { image, turn, angle, fine, crop } = view.edit;
     view.edit = null;
     await api('PUT', `${photoPath(view.photo)}/edit`, {
       turn,
       angle: Number((angle + fine).toFixed(3)),
       crop_mm: crop.map((value) => Number(value.toFixed(2))),
+      file: image.file,
+      version: image.version,
     });
   },
 };
@@ -3704,7 +3719,7 @@ function askDeletePhoto(name, isOnlyScan = false) {
     ...(isOnlyScan && { label: t('delete_photo') }),
     text: t('delete_photo_text', { name: whole(titleOf(name)) }),
     action: 'delete-photos',
-    names: [name],
+    photos: asShown([name]),
   };
 }
 

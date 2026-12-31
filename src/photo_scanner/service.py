@@ -3,6 +3,8 @@
 import contextlib
 import copy
 import functools
+import hashlib
+import json
 import logging
 import math
 import os
@@ -314,6 +316,31 @@ def _named(master: MasterEntry, old: str, new: str) -> MasterEntry:
 def _identify(sidecar: Sidecar) -> str:
     """What tells later that this is still the photo to which something in the trash belongs."""
     return sidecar.setdefault("id", uuid4().hex)
+
+
+def _version(photo: Photo, sidecar: Sidecar, size: Callable[[Path], int]) -> str:
+    """Tells whether this is still the photo that somebody has seen, with the same scans and notes.
+
+    A new master of the same scans and other texts do not matter. ``size`` returns that of a file.
+    """
+    entries = {
+        entry["file"]: entry for key in ("scans", "note_scans") for entry in sidecar.get(key, [])
+    }
+
+    def picture(path: Path) -> str | int:
+        entry = entries.get(path.name, {})
+        return _capture(entry) if "capture" in entry or "scanned" in entry else size(path)
+
+    pictures = [[*map(picture, paths.values())] for paths in (photo.scans, photo.notes)]
+    if photo.master and not photo.scans:
+        pictures.append([sidecar.get("master_digest"), size(photo.master)])
+    return hashlib.sha256(json.dumps(pictures).encode()).hexdigest()[:16]
+
+
+def _has_version(path: Path, version: str) -> bool:
+    """Whether a file is still the one that was shown with this version. A new file always has
+    another time, but it may be only a second later."""
+    return size_and_time(path)[1] == int(version)
 
 
 def _places(entries: Iterable[ScanEntry]) -> list[tuple]:
@@ -1090,7 +1117,7 @@ class Service:
             return {
                 "file": path.name,
                 "number": number,
-                "version": unsaved.version if unsaved else changed,
+                "version": str(unsaved.version if unsaved else changed),
                 "bytes": unsaved.image.nbytes if unsaved else size,
                 "saving": bool(unsaved),
                 **{k: v for k, v in details.get(path.name, {}).items() if k not in HIDDEN},
@@ -1101,6 +1128,7 @@ class Service:
             master = file_state(photo.master) | sidecar.get("master", {})
         return {
             "name": photo.name,
+            "version": _version(photo, sidecar, lambda path: file_state(path)["bytes"]),
             "note": sidecar.get("note", ""),
             "taken": sidecar.get("taken", ""),
             "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
@@ -2805,6 +2833,21 @@ class Service:
         self._check_files(photo)
         return photo
 
+    def _check_shown(self, photos: list[Photo], shown: dict[str, str] | None) -> None:
+        """Refuse to change photos that are not the ones any more that somebody has seen. ``shown``
+        has their versions by their names."""
+        if shown is not None:
+            for photo, version in zip(photos, at_once(self._version_now, photos), strict=True):
+                if version != shown.get(photo.name):
+                    raise RequestError("changed_meanwhile", name=photo.name)
+
+    def _version_now(self, photo: Photo) -> str:
+        try:
+            sidecar = self._read(photo)
+        except RequestError:  # it cannot be read
+            sidecar = self._with_unsaved(photo, {})
+        return _version(photo, sidecar, lambda path: path.lstat().st_size)
+
     @staticmethod
     def _check_files(photo: Photo) -> None:
         """Nobody knows which one is meant if two of its pictures have the same name."""
@@ -3168,11 +3211,22 @@ class Service:
         self.emit_photos()
 
     @_alone
-    def edit(self, name: str, turn: int, angle: float, crop: list[float]) -> None:
+    def edit(
+        self,
+        name: str,
+        turn: int,
+        angle: float,
+        crop: list[float],
+        shown: tuple[str, str] | None = None,
+    ) -> None:
+        """``shown`` are the name and the version of the scan on which the crop was drawn."""
         photo = self._photo(name)
         self._check_raws(photo)
         if not photo.scans:
             raise RequestError("no_scans", name=name)
+        first = photo.scans[min(photo.scans)]
+        if shown and (first.name != shown[0] or not _has_version(first, shown[1])):
+            raise RequestError("changed_meanwhile", name=name)
         sidecar = self.library.read_sidecar(photo)
         master = sidecar.setdefault("master", {})
         automatic = master.get("automatic", {})
@@ -3258,14 +3312,16 @@ class Service:
 
     # --- Deleting and undoing it -------------------------------------------------------
 
-    def delete_photos(self, names: list[str]) -> None:
-        """A scan that is running for one of them becomes a photo of its own."""
+    def delete_photos(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
+        """A scan that is running for one of them becomes a photo of its own. ``shown`` are the
+        versions that were shown with the question."""
         with self._lock:
             names = self._from_one_folder(names)
             running = self._current and self._current.photo
             photos = self._photos(names, calculating=[running])
             if running in names and self._is_busy(running):
                 raise RequestError("photo_busy", name=running)
+            self._check_shown(photos, shown)
             files = [path for photo in photos for path in photo.files]
             details = {
                 title_of(photo.name): [path.name for path in photo.files] for photo in photos
@@ -3282,8 +3338,9 @@ class Service:
         self.emit_photos()
 
     @staticmethod
-    def _from_one_folder(names: list[str]) -> list[str]:
+    def _from_one_folder(names: Iterable[str]) -> list[str]:
         """Without those that are there twice."""
+        names = list(names)
         if len({folder_of(name) for name in names}) > 1:
             raise RequestError("unknown_photo", name=names[-1])
         return list(dict.fromkeys(names))
@@ -3294,14 +3351,19 @@ class Service:
             self._folders.with_trash.append(folder)
             self._save_folders()
 
-    def delete_file(self, name: str, file: str) -> None:
-        """Delete one scan or one note. The master follows in the background."""
+    def delete_file(self, name: str, file: str, version: str | None = None) -> None:
+        """Delete one scan or one note. The master follows in the background. ``version`` is the one
+        of the file that was shown with the question."""
         with self._lock:
             photo = self._photo(name, calculating=True)
             sidecar = self.library.read_sidecar(photo)
             path = self.library.path(name, file)
             if path in self._unsaved:
                 raise RequestError("photo_busy", name=name)
+            if path not in [*photo.scans.values(), *photo.notes.values()]:
+                raise RequestError("unknown_photo", name=file)
+            if version is not None and not _has_version(path, version):
+                raise RequestError("changed_meanwhile", name=file)
             if path in photo.notes.values():
                 entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
                 entry = entries.pop(file, {})
@@ -3312,10 +3374,8 @@ class Service:
                     details |= {"note": file, "entry": entry}
                     self.library.trash.put(change, key, [path], details)
                     self._put_sidecar(change, photo, sidecar)
-            elif path in photo.scans.values():
-                key = self._delete_scan(photo, sidecar, path)
             else:
-                raise RequestError("unknown_photo", name=file)
+                key = self._delete_scan(photo, sidecar, path)
         self._message("deleted", key, file=inside(folder_of(name), file))
         self.emit_photos()
 
@@ -3592,7 +3652,7 @@ class Service:
 
     # --- Moving to other folders -------------------------------------------------------
 
-    def move(self, names: list[str], folder: str) -> None:
+    def move(self, names: Iterable[str], folder: str, shown: dict[str, str] | None = None) -> None:
         """Move photos to another folder. They get other names if there are some with theirs."""
         with self._lock:
             names = sorted(self._from_one_folder(names))
@@ -3600,6 +3660,8 @@ class Service:
                 raise RequestError("folder_gone", folder=folder)
             if folder_of(names[0]) == folder:
                 return
+            if shown is not None:
+                self._check_shown(self._photos(names), shown)
             key = f"move-{uuid4().hex}"
             moved = self._move(names, folder)
             self._moves[key] = folder, {photo: name for name, (_, photo) in moved.items()}
@@ -3790,8 +3852,9 @@ class Service:
             return "check_crop"
         return "check_turn" if master.get("check_turn") else None
 
-    def delete_raws(self, names: list[str]) -> None:
-        """Move the scans of finished photos to the trash. The masters stay as they are."""
+    def delete_raws(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
+        """Move the scans of finished photos to the trash. The masters stay as they are. Photos that
+        do not have the version any more that was shown keep their scans."""
         with self._lock:
             names = self._from_one_folder(names)
             if not self.library.is_folder(folder_of(names[0])):
@@ -3801,9 +3864,9 @@ class Service:
             free = [n for n in names if not self._is_busy(n) and n not in self._expected()]
             self._tidied = set(free)  # nothing may change them until this is done
             self._moving.update(free)
-        self._start(self._tidying, self._delete_raws, names, free)
+        self._start(self._tidying, self._delete_raws, names, free, shown)
 
-    def _delete_raws(self, names: list[str], free: list[str]) -> None:
+    def _delete_raws(self, names: list[str], free: list[str], shown: dict[str, str] | None) -> None:
         folder, ready = folder_of(names[0]), {}
 
         def tell(done: int) -> None:
@@ -3827,6 +3890,8 @@ class Service:
                 if self._why_not(photo, sidecar, {path.name: files[path] for path in files}):
                     return None
                 if images.digest(photo.master) != sidecar["master_digest"]:
+                    return None
+                if shown is not None and self._version_now(photo) != shown.get(name):
                     return None
                 infos.update(files)
                 return (photo, sidecar) if images.is_complete(photo.master) else None
@@ -4507,10 +4572,13 @@ class Service:
         is_alone = len(photo.scans) == 1 and not photo.notes  # also without an entry for them
         return is_same and is_alone and not any(map(sidecar.get, texts))
 
-    def merge(self, names: list[str], taken: str | None = None) -> None:
+    def merge(
+        self, names: Iterable[str], taken: str | None = None, shown: dict[str, str] | None = None
+    ) -> None:
         """Move the scans and notes of all photos to the first one.
 
-        ``taken`` is the date that somebody was told the photo will have.
+        ``taken`` is the date that somebody was told the photo will have, ``shown`` are the versions
+        of the photos then.
         """
         names = sorted(self._from_one_folder(names))
         with self._lock:
@@ -4518,6 +4586,7 @@ class Service:
                 self._check_raws(self._photo(name))
                 if not self._photo(name).scans:
                     raise RequestError("no_scans", name=name)
+            self._check_shown(self._photos(names), shown)
             sidecars = [self.library.read_sidecar(self._photo(name)) for name in names]
             if taken not in (None, self._date_of(sidecars).get("taken", "")):
                 raise RequestError("changed_meanwhile", name=names[0])

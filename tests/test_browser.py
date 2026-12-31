@@ -597,6 +597,38 @@ def test_a_question_deletes_only_what_it_is_about(app, page):
     assert len(photos(app)["foto-0001"]["notes"]) == 1
 
 
+def test_a_crop_is_refused_if_the_scan_is_another_one(app, page):
+    for place in (2, 181):
+        app.scanner.lay(draw_photo(), place)
+        scan(page, app)
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Crop and rotate").click()
+    app.split("foto-0001", "foto-0001-1.tif")  # in another window
+    wait(app)
+    before = photos(app)["foto-0001"]["master"]["crop_mm"]
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator("body")).to_contain_text("foto-0001 was changed in the meantime")
+    assert photos(app)["foto-0001"]["master"]["crop_mm"] == before
+
+
+def test_raw_scans_that_are_not_shown_are_not_deleted(app, page):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 1)
+        scan(page, app)
+    app.keep_scans(["foto-0001"], True)
+    page.get_by_role("button", name="More").click()
+    page.get_by_role("menuitem", name="Delete raw scans").click()
+    delete = page.locator("[data-action=ask-delete-raws]")
+    expect(delete).to_have_text(re.compile("of 1 photo"))
+    page.get_by_role("button", name="1 kept").click()
+    expect(delete).to_be_disabled()
+    page.get_by_role("button", name="1 kept").click()
+    delete.click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete raw scans").click()
+    until(lambda: not photos(app)["foto-0002"]["scans"], "nothing was deleted")
+    assert photos(app)["foto-0001"]["scans"]
+
+
 def test_deletes_the_selected_photos_with_the_keyboard(app, page, album):
     expect(page.locator(".count")).to_have_text("60 photos")
     for n in (0, 1):
