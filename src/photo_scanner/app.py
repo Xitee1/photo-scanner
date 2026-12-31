@@ -393,6 +393,30 @@ def _post_undo(key: str) -> None:
     service.undo(key)
 
 
+@app.get("/api/trash")
+def _get_trash(folder: str) -> list[dict]:
+    """What was deleted in a folder."""
+    return service.trash_state(folder)
+
+
+@app.delete("/api/trash", status_code=204)
+def _delete_trash(folder: str) -> None:
+    service.empty_trash(folder)
+
+
+@app.delete("/api/trash/{key:path}", status_code=204)
+def _delete_deletion(key: str) -> None:
+    service.erase(key)
+
+
+@app.get("/api/trash/{picture}.jpg")
+def _get_deleted(picture: str) -> Response:
+    """A preview that was kept."""
+    if not (data := service.previews.by_key(picture)):
+        raise HTTPException(404)
+    return Response(data, media_type="image/jpeg", headers=FOREVER)
+
+
 @app.post("/api/photos/merge", status_code=202)
 def _post_merge(body: MergeBody) -> None:
     service.merge(body.names)

@@ -109,10 +109,24 @@ class Previews:
             if file.exists():
                 file.replace(self._file(new, size))
 
+    @classmethod
+    def _key(cls, path: Path, info: os.stat_result) -> str:
+        return cls._key_of(path, info.st_size, info.st_mtime_ns)
+
     @staticmethod
-    def _key(path: Path, info: os.stat_result) -> str:
-        text = f"{path}|{info.st_size}|{info.st_mtime_ns}"
-        return hashlib.sha256(text.encode()).hexdigest()[:32]
+    def _key_of(path: Path, size: int, time: int) -> str:
+        return hashlib.sha256(f"{path}|{size}|{time}".encode()).hexdigest()[:32]
+
+    def kept(self, path: Path, size: int, time: int) -> str | None:
+        """The key of a preview that is still there, also if the file is not there any more."""
+        key = self._key_of(path, size, time)
+        return key if self._file(key, SMALL).exists() else None
+
+    def by_key(self, key: str) -> bytes | None:
+        try:
+            return self._file(key, SMALL).read_bytes() if key.isalnum() else None
+        except FileNotFoundError:
+            return None
 
     def _file(self, key: str, size: int) -> Path:
         return self._folder / f"{key}-{size}.jpg"

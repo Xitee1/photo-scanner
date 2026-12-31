@@ -15,6 +15,7 @@ const server = {
   pending: [], // scans that belong to no photo yet
   last: [], // photos of the last scan
   noted: null, // the photo that gets the next note
+  trash: 0, // number of deletions in the folder that can be undone
 };
 // The names of folders and photos begin with the folder in which they lie: "Oma/Album 1/foto-0001".
 const view = {
@@ -24,6 +25,7 @@ const view = {
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
   details: false,
   glass: false, // the glass is shown in the main area
+  trash: null, // what was deleted in the folder, while it is shown
   edit: null,
   selection: new Set(),
   anchor: null, // the photo that was chosen last, a range begins there
@@ -162,6 +164,7 @@ function receive({ type, ...data }) {
     if (before) showNewFile(before);
     if (!loaded) followAddress();
     loaded = true;
+    if (view.trash) loadTrash();
     render();
     if (view.edit?.hasFailed) {
       view.edit.wanted = null; // it was being calculated
@@ -289,7 +292,7 @@ function renderTop() {
   update(
     $('#top'),
     `<h1>${t('title')}</h1>
-    <span class="spacer"></span>${view.photo || view.edit ? '' : searchBar() + zoom}
+    <span class="spacer"></span>${view.photo || view.edit || view.trash ? '' : searchBar() + zoom}
     ${iconButton('theme', 'theme', t('theme'))}
     ${iconButton('settings', 'settings', t('settings'))}
     ${view.selection.size && !view.photo && !view.edit ? selection : ''}`,
@@ -698,16 +701,17 @@ function pathRow() {
     iconName: 'newFolder',
     attributes: `title="${t('new_folder')}" ${isReading() ? 'disabled' : ''}`,
   });
+  const trash = server.trash ? iconButton('trash', 'delete', t('trash')) : '';
   return `<div class="path">${path.length > 1 ? up : `<span class="first">${icon('folder')}</span>`}
-    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${add}</div>`;
+    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${add}${trash}</div>`;
 }
 
 /** Show a folder. New scans keep going where they went. */
 function show(folder) {
   loaded = false;
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
-  Object.assign(view, { folder, ...nothing, glass: false });
-  Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null });
+  Object.assign(view, { folder, ...nothing, glass: false, trash: null });
+  Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
   view.selection.clear();
   if (socket.readyState === WebSocket.OPEN) socket.send(folder);
 }
@@ -750,6 +754,77 @@ function freeTitle() {
   const next = () => (n === 1 ? title : `${title} (${n})`);
   while (titles.includes(next().toLowerCase())) n += 1;
   return next();
+}
+
+// --- Trash ------------------------------------------------------------------
+
+async function loadTrash() {
+  const { folder } = view;
+  const found = await api('GET', `trash?${new URLSearchParams({ folder })}`);
+  if (!view.trash || view.folder !== folder) return; // it was left meanwhile
+  view.trash = found ?? [];
+  renderMain();
+}
+
+/** What was deleted, for example "Scan 2 von foto-0012". */
+const deletedName = ({ kind, photo, n, number: part }) =>
+  t(kind === 'photos' && n === 1 ? 'deleted_photo' : `deleted_${kind}`, {
+    name: photo,
+    n: n ?? part,
+  });
+
+function dayName(day) {
+  const today = new Date();
+  const daysAgo = [0, 1].find((n) => {
+    const other = new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
+    return dateOf(other) === day;
+  });
+  return daysAgo === undefined ? dateText(day) : t(['today', 'yesterday'][daysAgo]);
+}
+const dateOf = (day) =>
+  [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join('-');
+
+function trashView() {
+  const { trash } = view;
+  const row = (entry) => {
+    const id = `data-value="${escape(entry.key)}"`;
+    const left = t(entry.days_left === 1 ? 'one_day_left' : 'days_left', { n: entry.days_left });
+    return `<li><i>${
+      entry.picture
+        ? `<img alt="" loading="lazy" src="api/trash/${entry.picture}.jpg" />`
+        : icon('image')
+    }</i><div><span>${escape(deletedName(entry))}</span>
+      <div class="caption">${megabytes(entry.bytes)} · ${left}</div></div>
+      ${iconButton('restore', 'restore', t('restore'), id)}
+      ${iconButton('ask-erase', 'deleteForever', t('erase'), id)}</li>`;
+  };
+  const days = Map.groupBy(trash, ({ deleted }) => deleted.slice(0, 10));
+  const groups = [...days].map(
+    ([day, entries]) => `<h2>${dayName(day)}</h2><ul>${entries.map(row).join('')}</ul>`,
+  );
+  const empty = button('ask-empty-trash', t('empty_trash'), 'text', {
+    attributes: trash.length ? '' : 'disabled',
+  });
+  const title = `${t('trash')} – ${escape(folderName(view.folder))}`;
+  return `<div class="overview"><div class="path">${iconButton('trash', 'back', t('back'))}
+      <h1 dir="auto">${title}</h1>${empty}</div>
+    <div class="contents trash" data-scroll="trash">
+      ${groups.join('') || `<div class="empty">${t(server.trash ? 'busy_trash' : 'trash_is_empty')}</div>`}
+    </div></div>`;
+}
+
+function askErase(entries, title, action, label) {
+  const bytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  view.dialog = {
+    kind: 'confirm',
+    title,
+    text: t('erase_text', { size: megabytes(bytes) }),
+    action,
+    label,
+    key: entries[0].key,
+  };
 }
 
 // --- Search -----------------------------------------------------------------
@@ -1914,6 +1989,10 @@ function renderMain() {
     loadFull(); // it has a size only with the zoom
     return placePicture();
   }
+  if (view.trash) {
+    document.body.classList.remove('details-open');
+    return update(main, trashView());
+  }
   if (photo && view.file && !findFile(photo, view.file)) view.file = null;
   const showDetails = Boolean(photo && view.details && !view.edit);
   document.body.classList.toggle('details-open', showDetails);
@@ -2259,6 +2338,15 @@ function showMessage(text, undo) {
   setTimeout(() => message.remove(), undo ? 10000 : 5000);
 }
 
+/** What was deleted is back or gone forever. */
+const removeUndo = (key) => $(`#snackbar [data-undo="${CSS.escape(key)}"]`)?.remove();
+
+/** Close the dialog at once, the answer of the server may take a while. */
+function leaveDialog() {
+  view.dialog = null;
+  renderDialog();
+}
+
 // --- Sound ------------------------------------------------------------------
 
 // Frequency in Hz, start and length in seconds
@@ -2328,6 +2416,8 @@ function followAddress() {
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
   open(name ? inside(view.folder, name) : null, file ?? null);
   view.glass = query.has('glass');
+  if (!query.has('trash')) view.trash = null;
+  else if (!view.trash) openTrash();
 }
 
 function updateAddress(isCorrection = false) {
@@ -2339,6 +2429,7 @@ function updateAddress(isCorrection = false) {
   if (view.missing.size) query.set('without', [...view.missing].join());
   if (view.check) query.set('check', '');
   if (view.glass) query.set('glass', '');
+  if (view.trash) query.set('trash', '');
   const search = `?${query}`;
   if (hash === location.hash && search === location.search) return;
   // The back button leads from a photo to the overview, not through all photos seen before.
@@ -2346,6 +2437,7 @@ function updateAddress(isCorrection = false) {
   const isNew =
     Boolean(hash) !== Boolean(location.hash) ||
     view.glass !== new URLSearchParams(location.search).has('glass') ||
+    Boolean(view.trash) !== new URLSearchParams(location.search).has('trash') ||
     (before !== null && before !== folder);
   history[isNew && !isCorrection ? 'pushState' : 'replaceState'](
     null,
@@ -2393,7 +2485,14 @@ function chooseSlot(slot) {
 
 function open(name, file = null) {
   chooseSlot(null);
-  Object.assign(view, { photo: name, file, edit: null, picker: null, glass: false });
+  Object.assign(view, { photo: name, file, edit: null, picker: null, glass: false, trash: null });
+}
+
+function openTrash() {
+  open(null);
+  view.selection.clear();
+  view.trash = [];
+  loadTrash();
 }
 
 /** Go to the next photo that is found, also if the open one does not match any more. */
@@ -2619,6 +2718,29 @@ const actions = {
     view.glass = !view.glass;
     Object.assign(zoom, { url: null, width: null }); // opens as a whole
   },
+  trash: () => (view.trash ? open(null) : openTrash()),
+  restore: (key) => actions.undo(key),
+  'ask-erase'(key) {
+    const entry = view.trash.find((other) => other.key === key);
+    if (!entry) return;
+    askErase([entry], t('erase_title', { what: deletedName(entry) }), 'erase', t('erase'));
+  },
+  erase() {
+    const { key } = view.dialog;
+    leaveDialog();
+    removeUndo(key);
+    return api('DELETE', `trash/${encodeURIComponent(key)}`);
+  },
+  'ask-empty-trash'() {
+    const { length: n } = view.trash;
+    const title = t(n === 1 ? 'empty_trash_title_one' : 'empty_trash_title', { n });
+    askErase(view.trash, title, 'empty-trash', t('empty_trash'));
+  },
+  'empty-trash'() {
+    leaveDialog();
+    for (const { key } of view.trash) removeUndo(key);
+    return api('DELETE', `trash?${new URLSearchParams({ folder: view.folder })}`);
+  },
   home: () => open(null),
   step: (offset) => step(Number(offset)),
   show(file) {
@@ -2643,7 +2765,7 @@ const actions = {
   'take-date': (taken) => api('PATCH', photoPath(view.photo), { taken }),
   'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
   undo(key) {
-    $(`#snackbar [data-undo="${CSS.escape(key)}"]`)?.remove();
+    removeUndo(key);
     return api('POST', `undo/${encodeURIComponent(key)}`);
   },
   'ask-delete-file'() {
@@ -2893,6 +3015,7 @@ document.addEventListener('keydown', (event) => {
       Object.assign(keys, { ArrowLeft: ['freshen-step', -1], ArrowRight: ['freshen-step', 1] });
   } else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
   else if (view.glass) keys = { Escape: 'glass' };
+  else if (view.trash) keys = { Escape: 'trash' };
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';

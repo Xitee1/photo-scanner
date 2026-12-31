@@ -22,7 +22,7 @@ from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
-from tests.conftest import DPI, lay_out, place
+from tests.conftest import DPI, all_files, lay_out, place
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -464,8 +464,7 @@ def photos(app: Service) -> dict[str, dict]:
 
 
 def files(app: Service) -> dict[str, bytes]:
-    folder = app.library.folder
-    return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+    return all_files(app.library.folder)
 
 
 def last_undo(app: Service) -> str:

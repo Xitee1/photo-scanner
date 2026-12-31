@@ -15,6 +15,7 @@ from photo_scanner import images, processing, settings
 from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
+from tests.conftest import all_files
 from tests.test_service import draw_photo, last_undo, photos, scan, state, wait
 
 app = drawn.app  # the fixture
@@ -37,8 +38,7 @@ def make(app: Service, *folders: str) -> None:
 
 
 def files(app: Service, folder: str) -> dict[str, bytes]:
-    paths = (app.library.folder / folder).iterdir()
-    return {path.name: path.read_bytes() for path in paths if path.is_file()}
+    return all_files(app.library.folder / folder)
 
 
 def everything(folder: Path) -> dict[str, tuple]:

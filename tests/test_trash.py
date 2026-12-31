@@ -1,0 +1,244 @@
+"""What was deleted can be seen and brought back, but never to the wrong photo."""
+
+import shutil
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from photo_scanner import images, service
+from photo_scanner.service import RequestError, Service
+from tests import test_folders, test_service
+from tests.conftest import all_files
+from tests.test_service import last_undo, photos
+
+app, web = test_service.app, test_folders.web  # the fixtures
+
+
+@pytest.fixture(autouse=True)
+def rebuilt(app, monkeypatch) -> list[str]:
+    """Photos whose masters would be made. The pictures here are too small for this."""
+    names: list[str] = []
+    monkeypatch.setattr(app, "_ask_rebuild", names.append)
+    return names
+
+
+def put(app: Service, name: str, *, scans: int = 2, value: int = 1) -> None:
+    """A finished photo with scans and a note."""
+    folder, _, title = name.rpartition("/")
+    files = [f"{title}-{n}.tif" for n in range(1, scans + 1)]
+    path = app.library.folder / folder
+    path.mkdir(exist_ok=True)
+    for number, file in enumerate([f"{title}.tif", *files, f"{title}-note-1.tif"]):
+        picture = np.full((9 + number, 9, 3), value, np.uint8)
+        images.write(path / file, picture, None, "tiff")
+        info = (path / file).stat()
+        app.previews.add(path / file, info, app.previews.make(picture, None))
+    entries = [
+        {"file": file, "scanned": f"{name} {value}", "position_mm": [n, 0], "used": True}
+        for n, file in enumerate(files)
+    ]
+    master = {"turn": 0, "crop_mm": [0, 0, 9, 9], "combined_from": files}
+    notes = [{"file": f"{title}-note-1.tif", "scanned": name}]
+    app.library.write_sidecar(name, {"master": master, "scans": entries, "note_scans": notes})
+
+
+def shown(app: Service, folder: str = "") -> list[tuple]:
+    entries = app.trash_state(folder)
+    return [(e["kind"], e["photo"], e.get("number") or e["n"]) for e in entries]
+
+
+def files(app: Service, folder: str = "") -> dict[str, bytes]:
+    return all_files(app.library.folder / folder)
+
+
+def test_shows_what_was_deleted(app, monkeypatch):
+    for name in ("a", "b", "c", "Oma/a"):
+        put(app, name)
+    monkeypatch.setattr(images, "read", None)  # nothing is read for the list
+    size = sum(map(len, files(app, "Oma").values()))
+    app.delete_file("a", "a-note-1.tif")
+    app.delete_file("a", "a-2.tif")
+    app.delete_photos(["b", "c"])
+    app.delete_photos(["Oma/a"])
+    assert shown(app) == [("photos", "b", 2), ("scan", "a", 2), ("note", "a", 1)]
+    assert app.photos_state("")["trash"] == 3
+    (entry,) = app.trash_state("Oma")
+    assert (entry["kind"], entry["n"], entry["days_left"]) == ("photos", 1, 7)
+    assert entry["bytes"] == pytest.approx(size, abs=99)
+    pictures = [entry["picture"] for entry in app.trash_state("")]
+    assert len(set(pictures)) == 3 and all(map(app.previews.by_key, pictures))
+    shutil.rmtree(app.previews._folder)
+    assert [entry["picture"] for entry in app.trash_state("")] == [None] * 3
+
+
+def test_finds_the_photo_with_its_new_name(app):
+    put(app, "a")
+    before = files(app)
+    app.delete_file("a", "a-note-1.tif")
+    note = last_undo(app)
+    app.delete_file("a", "a-2.tif")
+    scan = last_undo(app)
+    app.update_photo("a", "Garden")
+    put(app, "a", value=2)  # another one has the old name now
+    other = {name: data for name, data in files(app).items() if name.startswith("a")}
+    app.undo(note)
+    app.undo(scan)
+    now = files(app)
+    assert {name: data for name, data in now.items() if name.startswith("a")} == other
+    assert now["Garden-2.tif"] == before["a-2.tif"]
+    assert now["Garden-note-1.tif"] == before["a-note-1.tif"]
+    entries = app.library.read_sidecar(app.library.photo("Garden"))
+    assert [entry["file"] for entry in entries["scans"]] == ["Garden-1.tif", "Garden-2.tif"]
+    assert [entry["file"] for entry in entries["note_scans"]] == ["Garden-note-1.tif"]
+
+
+def test_scans_of_a_photo_that_is_gone(app, rebuilt):
+    put(app, "foto-0001", scans=3)
+    before = files(app)
+    keys = []
+    for number in (2, 3):
+        app.delete_file("foto-0001", f"foto-0001-{number}.tif")
+        keys.append(last_undo(app))
+    app.delete_photos(["foto-0001"])
+    put(app, "foto-0001", value=2)
+    other = files(app)
+    rebuilt.clear()
+    app.undo(keys[0])
+    assert list(photos(app)) == ["foto-0001", "foto-0002"]  # it goes to no other photo
+    assert files(app)["foto-0002-2.tif"] == before["foto-0001-2.tif"]
+    app.undo(keys[1])  # both belong together
+    assert [scan["file"] for scan in photos(app)["foto-0002"]["scans"]] == [
+        "foto-0002-2.tif",
+        "foto-0002-3.tif",
+    ]
+    assert rebuilt == ["foto-0002", "foto-0002"]
+    assert other.items() <= files(app).items()
+
+
+def test_note_of_a_photo_that_is_gone_stays_in_the_trash(app):
+    put(app, "a")
+    app.delete_file("a", "a-note-1.tif")
+    note = last_undo(app)
+    app.delete_photos(["a"])
+    photo = last_undo(app)
+    put(app, "a", value=2)
+    before = files(app)
+    with pytest.raises(RequestError, match="note_without_photo"):
+        app.undo(note)
+    assert files(app) == before and len(shown(app)) == 2
+    app.undo(photo)
+    app.undo(note)
+    assert photos(app)["a (2)"]["notes"] and not photos(app)["a"]["notes"][1:]
+
+
+def test_overwrites_no_single_file(app):
+    put(app, "foto-0001")
+    app.delete_photos(["foto-0001"])
+    images.write(
+        app.library.folder / "foto-0001-1.tif", np.zeros((3, 3, 3), np.uint8), None, "tiff"
+    )
+    before = files(app)
+    app.undo(last_undo(app))
+    assert before.items() <= files(app).items()
+    assert "foto-0002" in photos(app)
+
+
+def test_part_of_a_separated_scan_is_only_taken_from_its_photo(app):
+    put(app, "a")
+    put(app, "b", scans=1)
+    entry = app.library.read_sidecar(app.library.photo("b"))["scans"][0]
+    part = {"photo": "b", "file": "b-1.tif", "is_new": True}
+    details = {"photo": "a", "options": app.library.read_sidecar(app.library.photo("b"))["master"]}
+    app.library.write_sidecar("b", {"master": details["options"], "scans": [entry]})
+    (app.library.folder / "b-note-1.tif").unlink()
+    before = files(app)
+    app._take_back(app.library.photo("b"), {**part, "scanned": "other"}, None, details)
+    assert files(app) == before
+    same = {"scanned": entry["scanned"], "position_mm": entry["position_mm"]}
+    app._take_back(app.library.photo("b"), {**part, **same}, None, details)
+    assert "b" not in photos(app)
+
+
+def test_deletes_forever_only_what_the_app_has_put_there(app):
+    for name in ("a", "b", "Oma/a"):
+        put(app, name)
+        app.delete_photos([name])
+    trash = app.library.folder / ".trash"
+    newest, oldest = (entry["key"] for entry in app.trash_state(""))
+    (trash / "not from the app").mkdir()
+    (trash / "note.txt").touch()
+    (trash / newest / "foreign.txt").touch()
+    app.erase(oldest)
+    assert not (trash / oldest).exists() and shown(app) == [("photos", "b", 1)]
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(oldest)
+    app.empty_trash("")
+    left = sorted(path.relative_to(trash).as_posix() for path in trash.rglob("*"))
+    assert left == [newest, f"{newest}/foreign.txt", "not from the app", "note.txt"]
+    assert shown(app) == [] and shown(app, "Oma") == [("photos", "a", 1)]
+    assert app.photos_state("")["trash"] == 0
+
+
+def test_keeps_what_a_master_still_needs(app):
+    put(app, "a")
+    app.delete_file("a", "a-1.tif")
+    app._waiting.add("a")  # rotation and crop refer to the scan in the trash
+    for erase in (lambda: app.erase(last_undo(app)), lambda: app.empty_trash("")):
+        with pytest.raises(RequestError, match="still_working"):
+            erase()
+    app._waiting.clear()
+    app.empty_trash("")
+    assert shown(app) == []
+
+
+def test_trash_is_cleaned_while_the_app_runs(app, monkeypatch):
+    put(app, "Oma/a")
+    app.delete_photos(["Oma/a"])
+    trash = app.library.folder / "Oma" / ".trash"
+    (old,) = trash.iterdir()
+    old.rename(trash / (datetime.now() - timedelta(days=8)).strftime("%Y%m%d-%H%M%S-%f"))
+    monkeypatch.setattr(service, "CLEANING_SECONDS", 0.05)
+    monkeypatch.setattr(app._backs, "start", lambda: None)
+    monkeypatch.setattr(app._masters, "start", lambda: None)
+    app.scanner.start = lambda: None
+    monkeypatch.setattr(app, "_clean_trash", lambda: None)
+    app.start()  # at first there was nothing to clean
+    monkeypatch.undo()
+    end = time.monotonic() + 5
+    while list(trash.iterdir()):
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    app._has_ended.set()
+
+
+def test_trash_for_the_browser(app, web):
+    put(app, "Oma/a")
+    web.post("/api/photos/delete", json={"names": ["Oma/a"]})
+    (entry,) = web.get("/api/trash", params={"folder": "Oma"}).json()
+    picture = web.get(f"/api/trash/{entry['picture']}.jpg")
+    assert picture.headers["content-type"] == "image/jpeg"
+    assert web.get("/api/trash/..%2Fsettings.jpg").status_code in (404, 405)
+    assert web.get("/api/trash", params={"folder": "../x"}).status_code == 409
+    for key in ("Oma/../20261231-000000-000000", "20261231-000000-000000", "Oma/x"):
+        assert web.delete(f"/api/trash/{key.replace('/', '%2F')}").status_code == 409
+    assert web.delete(f"/api/trash/{entry['key'].replace('/', '%2F')}").status_code == 204
+    assert web.get("/api/trash", params={"folder": "Oma"}).json() == []
+    assert web.delete("/api/trash", params={"folder": "Oma"}).status_code == 204
+
+
+def test_does_not_follow_links_in_the_trash(app, tmp_path):
+    put(app, "a")
+    app.delete_photos(["a"])
+    trash = app.library.folder / ".trash"
+    outside: Path = tmp_path / "outside"
+    (trash / shown_key(app)).rename(outside)
+    (trash / "20261231-000000-000000").symlink_to(outside)
+    app.empty_trash("")
+    assert list(outside.glob("*.tif")) and shown(app) == []
+
+
+def shown_key(app: Service) -> str:
+    return app.trash_state("")[0]["key"]

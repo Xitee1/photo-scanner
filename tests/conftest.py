@@ -1,6 +1,8 @@
 """Draws photos and puts them on the glass, so the tests need no scanner."""
 
 import os
+import re
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -88,6 +90,12 @@ def lay_out(*photos: tuple, dpi: int = 100) -> np.ndarray:
         glass = glass * (1 - cover[..., None]) + turned * cover[..., None]
     glass += np.random.default_rng(5).normal(0, 0.004, glass.shape)
     return np.clip(glass, 0, 1).astype(np.float32)
+
+
+def all_files(folder: Path) -> dict[str, bytes]:
+    """The files in a folder, without the id that a photo keeps after a deletion was undone."""
+    files = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+    return {name: re.sub(rb"\s*<scan:Id>\w+</scan:Id>", b"", data) for name, data in files.items()}
 
 
 @pytest.fixture

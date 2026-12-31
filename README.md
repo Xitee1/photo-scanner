@@ -129,9 +129,8 @@ but you can still enter the address of the scanner.
 All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
 changed.
 
-Deleting something in the app moves the files to the hidden folder `.trash` next to them, so you can
-undo it.
-Files that have been there for more than 7 days are erased when the app starts.
+Deleting something in the app moves the files to the hidden folder `.trash` next to them. The trash
+of the open folder shows them for 7 days, so you can restore them or delete them forever.
 
 The XMP file belongs next to the master, also when you copy photos somewhere else. Entries that other
 programs add to it are kept.
