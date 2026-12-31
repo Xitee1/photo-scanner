@@ -160,6 +160,28 @@
  
    return (SANE_STATUS_GOOD);
  }
+--- a/backend/epkowa_ip.h
++++ b/backend/epkowa_ip.h
+@@ -95,2 +95,3 @@
+   device_type *_device;
++  int v330;
+   void	      *_module;
+--- a/backend/epkowa_ip.c
++++ b/backend/epkowa_ip.c
+@@ -63,1 +63,2 @@
+ #include "sane/sanei_usb.h"
++#include "v330.h"
+@@ -149,2 +150,3 @@
+   device->interpreter->_device = device;
++  device->interpreter->v330 = usb_product_id == 0x0142;
+   device->interpreter->_module = _load (next->library, device);
+@@ -367,4 +369,6 @@
+     if (size != n)
+       err_minor ("Did not read number of bytes requested");
++    if (g_epson->interpreter->v330)
++      v330_written (n);
+     return n;
+   }
 --- a/lib/pngstream.cc
 +++ b/lib/pngstream.cc
 @@ -83,7 +83,12 @@

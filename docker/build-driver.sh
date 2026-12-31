@@ -18,6 +18,7 @@ fetch "$ISCAN_URL" "$ISCAN_SHA256" iscan.tar.gz
 tar -xzf iscan.tar.gz
 cd iscan-2.30.4
 patch -p1 -i /build/docker/epkowa.patch
+cp /build/docker/v330.h backend/
 ln -s libesmod-x86_64.c2.so non-free/libesmod-x86_64.so
 
 # Only the backend is needed. The GTK variables keep configure from looking

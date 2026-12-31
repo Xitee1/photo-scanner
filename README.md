@@ -247,7 +247,8 @@ This project is released under the [GPL-3.0](LICENSE). It builds on:
   [sane-airscan](https://github.com/alexpevzner/sane-airscan) (GPL with an exception)
 - [iscan](https://support.epson.net/linux/en/iscan_c.html), Epson's driver (GPL). `docker/epkowa.patch`
   contains fixes from the [AUR package](https://aur.archlinux.org/packages/iscan) and from
-  [hean01/iscan](https://github.com/hean01/iscan), and makes all buttons work.
+  [hean01/iscan](https://github.com/hean01/iscan), makes all buttons work and adjusts USB
+  transfers for the V330.
 - [deep-image-orientation-detection](https://github.com/duartebarbosadev/deep-image-orientation-detection)
   (MIT)
 - Text models from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), used in the same way as in
