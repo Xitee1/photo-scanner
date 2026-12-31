@@ -205,15 +205,12 @@ def test_a_network_scanner_that_does_not_stop(app, monkeypatch):
 def test_a_scan_with_missing_lines_is_not_used(app):
     """A full disk may leave a file that is only a bit too short."""
     (app.folder / "short").touch()
-    events = []
-    app.emit = events.append
     app.request(Request("photo"))
     end = time.monotonic() + 30
     while app.scanner_state()["phase"] != "idle":
         assert time.monotonic() < end
         time.sleep(0.01)
-    messages = [event for event in events if event["type"] == "message"]
-    assert [message["key"] for message in messages] == ["scan_failed"]
+    assert [trouble["key"] for trouble in app.scanner_state()["troubles"]] == ["scan_failed"]
     assert app.photos_state()["photos"] == []
 
 

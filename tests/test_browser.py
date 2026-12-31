@@ -91,6 +91,60 @@ def test_a_scan_becomes_a_photo(app, page):
     expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
 
 
+def test_a_fault_stays_above_the_button(app, page):
+    scan(page, app)
+    fault = page.locator("#side").get_by_role("alert")
+    expect(fault).to_contain_text("There is no photo on the glass")
+    page.reload()
+    expect(fault).to_contain_text("There is no photo on the glass")
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    expect(fault).to_have_count(0)
+
+
+def test_opens_other_folders_during_a_scan(app, page):
+    app.new_folder("", "Album")
+    go_on = threading.Event()
+    app.scanner.on_line = lambda: go_on.wait(20)
+    app.scanner.lay(draw_photo(), 2)
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
+    page.get_by_role("button", name="Album").click()
+    expect(page.locator("[aria-current=page]")).to_have_text("Album")
+    page.get_by_role("button", name="New folder").click()
+    page.keyboard.type("Page 1")
+    page.keyboard.press("Enter")
+    expect(page.locator("[aria-current=page]")).to_have_text("Page 1")
+    go_on.set()
+    wait(app)
+    assert list(app.library.photos()) == ["foto-0001"]
+
+
+def test_a_refused_text_stays_with_the_reason(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    taken = page.get_by_label("Taken")
+    for typed, reason in (("Oma 1974", "For example 1965"), ("2099", "in the future")):
+        taken.fill(typed)
+        taken.press("Tab")
+        expect(page.locator(".details").get_by_role("alert")).to_contain_text(reason)
+        expect(taken).to_have_value(typed)
+    taken.fill("summer 1974")
+    taken.press("Tab")
+    expect(taken).to_have_value("June 1974 – August 1974")
+    expect(page.locator(".details").get_by_role("alert")).to_have_count(0)
+    assert photos(app)["foto-0001"]["taken"] == "1974-06/1974-08"
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="New folder").click()
+    page.keyboard.type("Rome / Italy")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("must not contain")
+    page.keyboard.type("Rome")  # the wrong name is selected
+    page.keyboard.press("Enter")
+    expect(page.locator("[aria-current=page]")).to_have_text("Rome")
+
+
 # --- Overview ---------------------------------------------------------------------------
 
 

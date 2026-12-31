@@ -32,7 +32,7 @@ def test_a_nas_that_does_not_change_the_owner(app, owners, monkeypatch, caplog):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
     assert state(app)["master"] and len(state(app)["scans"]) == 1
-    assert [event["key"] for event in app.events] == ["saved"]
+    assert not app.events and not app.scanner_state()["troubles"]
     told = [text for record in caplog.records if "owner" in (text := record.getMessage())]
     assert told and len(told) == len(set(told))  # once for every folder
 

@@ -483,6 +483,7 @@ function renderSide() {
     </div>
     <div class="start">
       ${scanner.connected ? '' : `<div class="caption">${notReady()}</div>`}
+      ${(scanner.troubles ?? []).map((trouble) => `<div class="trouble" role="alert">${icon('warning')}<span>${escape(messageText(trouble))}</span></div>`).join('')}
       ${scanProgress}
       ${destination()}
       ${running || scanner.queued ? stop : start}

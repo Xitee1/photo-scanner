@@ -49,6 +49,16 @@ HIDDEN = ("file", "capture", "streaks")  # details of a scan that the browser do
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
+# What the scan before the next one has met with, it stays visible until then
+LASTING = {"nothing_found", "too_close", "at_the_edge", "scan_failed"}
+WAITING = {"not_saved", "not_safe", "scan_waits"}  # as long as there are such scans
+# Parts of what the drivers say, and what helps then
+FAULTS = {
+    "disconnected": "scanner_gone",
+    "not connected": "scanner_gone",
+    "Device busy": "scanner_is_used",
+    "cover is open": "cover_open",
+}
 LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
@@ -290,6 +300,7 @@ class Service:
         self._seen: dict[str, NetworkScanner] = {}  # in the network just now, by their addresses
         self.profile: Profile | None = None  # of the scanner in use, or of the last one
         self._status: dict = {"phase": "idle"}
+        self._troubles: list[dict] = []  # keys and parameters of texts
         self._noted: dict[str, str] = {}  # photos that were chosen for the next note, by folders
         self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
@@ -632,6 +643,7 @@ class Service:
             and {"measured": self.setup.measured, "streaks": self.setup.streaks},
             "live": self.live.version,
             "reading": self.live.edge is not None,
+            "troubles": self._troubles,
             **self._status,
             "done": self._done,
             "outlines": self._outlines,
@@ -770,6 +782,27 @@ class Service:
         """Tell the user something. ``undo`` is what ``undo`` needs to take it back."""
         self.emit({"type": "message", "key": key, "params": params, "undo": undo})
 
+    def _tell(self, error: RequestError) -> None:
+        """Say why something was not possible."""
+        if error.key in LASTING:
+            self._warn(error.key, **error.params)
+        else:
+            self._message(error.key, **error.params)
+
+    def _warn(self, key: str, **params: object) -> None:
+        """Somebody may be looking for the next photo, so this stays until the next scan."""
+        trouble = {"key": key, "params": params}
+        if trouble not in self._troubles:
+            self._troubles = [*self._troubles, trouble]
+            self.emit(self.scanner_state())
+
+    def _end_warnings(self) -> None:
+        """Nobody has to worry about scans any more once all of them are saved."""
+        with self._lock:
+            if not self._late():
+                still = [trouble for trouble in self._troubles if trouble["key"] not in WAITING]
+                self._troubles = still
+
     def _set_status(self, phase: str, **details: object) -> None:
         self._status = {"phase": phase, **details}
         self.emit(self.scanner_state())
@@ -906,6 +939,7 @@ class Service:
                 raise RequestError("scanner_busy")
             self._current = request
             self._outlines = []
+            self._troubles = [one for one in self._troubles if one["key"] in WAITING]
             self.live.clear(self.profile.glass)
             self._done = 0.0
             self._set_status("searching", kind=request.kind)
@@ -971,7 +1005,7 @@ class Service:
                 self._scan_photos(request)
             failed = False
         except RequestError as error:
-            self._message(error.key, **error.params)
+            self._tell(error)
         except ScanStopped:
             stopped, failed = True, False
             self._outlines = []
@@ -979,10 +1013,11 @@ class Service:
             self._message("stopped")
         except ScannerError as error:
             log.warning("scan failed: %s", error)
-            self._message("scan_failed", reason=str(error))
+            known = (key for part, key in FAULTS.items() if part in str(error))
+            self._warn(next(known, "scan_failed"))
         except Exception:
             log.exception("scan failed")
-            self._message("scan_failed", reason="internal error")
+            self._warn("scan_failed")
         with self._lock:
             self._current = None
             self._stopping = False
@@ -1071,10 +1106,10 @@ class Service:
             raise RequestError("nothing_found")
         self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
         if request.kind != "note" and any(one.is_unclear for one in prints):
-            self._message("too_close")
+            self._warn("too_close")
         cut_off = {one.area for one in prints if one.sides and request.kind != "note"}
         if cut_off:
-            self._message("at_the_edge")
+            self._warn("at_the_edge")
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
         wanted = {
@@ -1192,7 +1227,7 @@ class Service:
             try:
                 job(*args)
             except RequestError as error:
-                self._message(error.key, **error.params)
+                self._tell(error)
             except Exception:
                 log.exception("job failed")
                 self._message("job_failed")
@@ -1444,13 +1479,13 @@ class Service:
             return
         scan.is_told = is_safe  # it is told again as long as there is any danger
         if not is_safe:
-            self._message("not_safe")
+            self._warn("not_safe")
         elif not self.library.is_folder(scan.place) and self.library.is_reachable():
-            self._message("scan_waits", folder=scan.place)
+            self._warn("scan_waits", folder=scan.place)
         elif isinstance(error, RequestError):
-            self._message(error.key, **error.params)
+            self._tell(error)
         else:
-            self._message("not_saved")
+            self._warn("not_saved")
 
     def _keep_trying(self) -> None:
         while not self._has_ended.wait(RETRY_SECONDS):
@@ -1507,6 +1542,7 @@ class Service:
             return
         self._shelf.remove(scan)
         self.previews.hide(path)
+        self._end_warnings()
         finish()
 
     def _free(self, scan: Unsaved) -> None:
@@ -1593,7 +1629,6 @@ class Service:
             self._free(scan)
 
         def finish() -> None:
-            self._message("saved", file=self.library.name(place))
             self._read_back(place, result, dpi)
 
         return finish
@@ -2045,7 +2080,6 @@ class Service:
             self._deletions.pop(name, None)
             self._keep_plain(name, master_path, plain)
             self._emptied.pop(name, None)
-            self._message("saved", file=self.library.name(master_path))
             return lambda: self._judge(name, sidecar, added)
 
         return save

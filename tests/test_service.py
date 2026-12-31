@@ -18,7 +18,7 @@ from photo_scanner.backs import Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.live import LiveView
-from photo_scanner.scanner import Area, Found, ScanStopped
+from photo_scanner.scanner import Area, Found, ScannerError, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
@@ -148,6 +148,10 @@ def wait(app: Service, seconds: float = 90) -> None:
 def scan(app: Service, *args: str) -> None:
     app.request(Request(*args))
     wait(app)
+
+
+def troubles(app: Service) -> list[str]:
+    return [trouble["key"] for trouble in app.scanner_state()["troubles"]]
 
 
 def state(app: Service) -> dict:
@@ -358,6 +362,32 @@ def test_stopping_saves_nothing(app, scans):
     app.scanner.on_line = lambda: None
     scan(app, "photo")
     assert list(app.library.photos()) == ["foto-0001"]
+
+
+def test_a_fault_stays_until_the_next_scan(app):
+    def fail(text: str) -> Callable:
+        def scan_nothing(*args: object, **kwargs: object) -> None:
+            raise ScannerError(text)
+
+        return scan_nothing
+
+    works = app.scanner.scan
+    faults = {
+        "cannot read: Error during device I/O": "scan_failed",
+        "cannot start: Device busy": "scanner_is_used",
+        "cannot start: Scanner cover is open": "cover_open",
+        "scanner disconnected": "scanner_gone",
+    }
+    for text, key in faults.items():
+        app.scanner.scan = fail(text)
+        scan(app, "photo")
+        assert troubles(app) == [key]
+    app.scanner.scan = works
+    scan(app, "photo")
+    assert troubles(app) == ["nothing_found"]
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    assert troubles(app) == [] and not app.events
 
 
 def test_live_picture_grows(app):
@@ -706,6 +736,8 @@ def two_scans(app: Service) -> dict[str, bytes]:
 
 def test_note_does_not_wait_for_the_master(app, monkeypatch):
     """Nothing gets lost that comes while a master is made."""
+    made, keep = [], app._keep_plain
+    monkeypatch.setattr(app, "_keep_plain", lambda *args: (made.append(args[0]), keep(*args)))
     slow = SlowFiles(monkeypatch)
     slow.stop()
     app.scanner.lay(draw_photo(), 2)
@@ -725,8 +757,7 @@ def test_note_does_not_wait_for_the_master(app, monkeypatch):
     assert photo["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
     assert (photo["note"], photo["tags"], photo["taken"]) == ("Oma", ["Family"], "1996-04")
     assert photo["notes"][0]["dpi"] and not photo["busy"]
-    masters = [event for event in app.events if event["params"].get("file") == "foto-0001.tif"]
-    assert len(masters) == 1  # the first one was given up
+    assert made == ["foto-0001"]  # the first one was given up
 
 
 def test_shows_a_scan_before_it_is_saved(app, monkeypatch):
@@ -788,7 +819,7 @@ def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
         until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     if fails:
         wait(app)
-        assert app.events[-1]["key"] == "not_saved"
+        assert troubles(app)[-1] == "not_saved"
     app.scanner.close = lambda: None
     app.close()
     gate.set()
@@ -982,7 +1013,7 @@ def test_date_from_the_back(app):
     messages = len(app.events)
     add_note(app)
     assert dated(app) == ("", False, [])
-    assert [event["key"] for event in app.events[messages:]] == ["saved"]
+    assert not app.events[messages:]
     add_note(app, "1996-04")
     assert dated(app) == ("1996-04", True, [])
     assert app.events[-1]["key"] == "date_entered"
@@ -1348,7 +1379,7 @@ def test_outlines_of_the_photos_that_were_found(app):
     scan(app, "photo")
     assert seen[0] == [] and [one["sides"] for one in seen[-1]] == [("left",), ()]
     assert app.scanner_state()["outlines"] == seen[-1]
-    assert "at_the_edge" in [event["key"] for event in app.events]
+    assert troubles(app) == ["at_the_edge"]
     assert len(app.photos_state()["photos"]) == 2  # it does not keep anybody from scanning
     app.scanner.on_line = app.stop
     scan(app, "photo")
@@ -1406,7 +1437,7 @@ def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
 def test_tells_if_photos_are_too_close(app):
     lay_together(app, (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90))
     scan(app, "photo")
-    assert "too_close" in [event["key"] for event in app.events]
+    assert troubles(app) == ["too_close"]
     assert len(app.photos_state()["photos"]) == 1
 
 

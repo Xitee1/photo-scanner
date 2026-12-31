@@ -73,7 +73,8 @@ def restart(app: Service) -> Service:
 
 
 def told(app: Service) -> list[str]:
-    return [event["key"] for event in app.events]
+    lasting = [trouble["key"] for trouble in app.scanner_state()["troubles"]]
+    return [event["key"] for event in app.events] + lasting
 
 
 def raws(app: Service, folder: str = "") -> list[bytes]:

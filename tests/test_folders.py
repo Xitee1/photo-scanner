@@ -222,7 +222,6 @@ def test_master_is_finished_in_its_folder(app, monkeypatch):
     wait(app)
     assert app.photos_state("A")["photos"][0]["master"]["combined_from"] == ["foto-0001-1.tif"]
     assert state(app)["scans"] == [] and app.destination == "B"
-    assert app.events[-1]["params"] == {"file": "A/foto-0001.tif"}
 
 
 def test_stamp_is_read_after_the_change(app):
