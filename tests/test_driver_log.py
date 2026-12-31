@@ -28,10 +28,10 @@ class Flatbed:
 
     def pressed(self): return set()
     def close(self): pass
-    def prepare(self, area, dpi, color, depth): pass
+    def prepare(self, area, dpi, color, depth): return self.parameters(), None
     def parameters(self): return SimpleNamespace(pixels_per_line=18464, lines=13929)
 
-    def scan(self, path, on_start, on_progress, should_stop):
+    def scan(self, path, on_start, on_progress, should_stop, columns):
         logging.info("sane_start begins")
         os.write(2, (
             f"device.c:242: [epkowa]{{I}} SANE_START: Scan offset (x, y): ({path}, 0)\n"

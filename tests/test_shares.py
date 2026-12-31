@@ -132,6 +132,7 @@ def test_folder_is_renamed_but_the_rest_fails(app, monkeypatch):
     app.scan_to("Oma")
     app._unfinished = {"Oma/a"}
     app.viewed = {"Oma"}
+    monkeypatch.setattr(app, "_resume_masters", lambda: None)  # it would be done with it at once
 
     def fail(names: set[str]) -> None:
         raise OSError(5, "Input/output error")
