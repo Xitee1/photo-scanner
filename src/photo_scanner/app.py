@@ -594,7 +594,8 @@ def _get_preview(file: str, size: int = SMALL) -> Response:
     path = service.library.folder / file
     data = service.previews.get(path if service.previews.is_shown(path) else _path(file), size)
     if data is None:
-        raise HTTPException(503, headers={"Cache-Control": "no-store"})
+        # Nothing is wrong, so this is no error, but without a picture the browser takes it for one.
+        return Response(status_code=202, headers={"Cache-Control": "no-store"})
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
