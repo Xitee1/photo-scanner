@@ -14,7 +14,7 @@ from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import only_if
 from tests.test_folders import put
-from tests.test_service import draw_photo, lay_together, wait
+from tests.test_service import draw_photo, lay_together, photos, wait
 
 CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
@@ -216,6 +216,25 @@ def test_an_open_photo_shows_only_its_own_scans(app, page, monkeypatch):
     expect(page.locator(".strip .tile")).to_have_count(4)  # master, scan, and two to add more
     go_on.set()
     wait(app)
+
+
+def test_a_question_deletes_only_what_it_is_about(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    app.scanner.lay(draw_photo(), 181)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Scan 1").click()
+    page.get_by_role("button", name="Delete this scan").click()
+    app.request(Request("note", "foto-0001"))  # it is shown as soon as it is there
+    until(lambda: photos(app)["foto-0001"]["notes"], "there is no note")
+    wait(app)
+    expect(page.locator(".toolbar b")).to_have_text("foto-0001-note-1.tif")
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    until(lambda: len(photos(app)["foto-0001"]["scans"]) == 1, "nothing was deleted")
+    wait(app)
+    assert [entry["file"] for entry in photos(app)["foto-0001"]["scans"]] == ["foto-0001-2.tif"]
+    assert len(photos(app)["foto-0001"]["notes"]) == 1
 
 
 # --- Notes ------------------------------------------------------------------------------

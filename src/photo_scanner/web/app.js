@@ -3222,14 +3222,21 @@ const actions = {
       title: t(`delete_${what}_title`, { n: file.number }),
       text: t(`delete_${what}_text`, { file: file.file }),
       action: 'delete-file',
+      photo: photo.name,
+      file: file.file,
+      version: file.version,
     };
   },
   async 'delete-file'() {
-    const { file } = view;
-    const photo = currentPhoto();
+    const { photo: name, file, version } = view.dialog;
+    view.dialog = null;
+    const photo = server.photos.find((other) => other.name === name);
+    // Something may have come or changed while the question was open.
+    if (!photo || findFile(photo, file)?.version !== version)
+      return showMessage(t('message_changed_meanwhile', { file }));
     const { scans, notes } = photo;
     const others = (entries) => entries.filter((entry) => entry.file !== file);
-    Object.assign(view, { dialog: null, file: null });
+    if (view.file === file) view.file = null;
     Object.assign(photo, { scans: others(scans), notes: others(notes) }); // gone at once
     render();
     const done = await api('DELETE', `${photoPath(photo.name)}/files/${encodeURIComponent(file)}`);

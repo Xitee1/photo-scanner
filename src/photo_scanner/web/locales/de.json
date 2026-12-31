@@ -344,6 +344,7 @@
   "message_separated": "Getrennt in {names}",
   "message_only_one_photo": "Nur ein Foto gefunden",
   "message_cut_off_replaced": "{name}: abgeschnittener Scan ersetzt",
+  "message_changed_meanwhile": "{file} hat sich inzwischen geändert und wurde nicht gelöscht.",
   "message_scan_left": "Zeigt nicht {name} und ist jetzt {new}",
   "message_split": "{file} ist jetzt {name}",
   "message_merged": "{n} Fotos zu {name} kombiniert",
