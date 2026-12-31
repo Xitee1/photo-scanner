@@ -271,6 +271,25 @@ def test_split_and_merge(app):
     assert not [name for name in files if name.startswith("foto-0002")]
 
 
+def test_a_photo_that_was_scanned_as_a_note(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", tags=["Oma"])
+    app.scanner.lay(draw_photo(60, 45, seed=2), 0)
+    scan(app, "note", "foto-0001")
+    app.split("foto-0001", "foto-0001-note-1.tif")
+    wait(app)
+    old, new = photos(app)["foto-0001"], photos(app)["foto-0002"]
+    assert not old["notes"] and old["tags"] == ["Oma"] and not new["tags"]
+    assert new["scans"][0]["file"] == "foto-0002-1.tif"
+    assert new["master"]["size_mm"] == pytest.approx([51.5, 36.5], abs=1)  # without the border
+    original = draw_photo(60, 45, seed=2)[51:-51, 51:-51]
+    master = conftest.display(images.read(app.library.folder / "foto-0002.tif"))
+    assert (
+        np.abs(images.resize(master, original.shape[1], original.shape[0]) - original).mean() < 0.05
+    )
+
+
 @pytest.mark.parametrize("scans", [1, 2])
 def test_stopping_saves_nothing(app, scans):
     """Stop in the search for photos or in the real scan."""

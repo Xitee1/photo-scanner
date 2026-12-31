@@ -1688,7 +1688,7 @@ class Service:
 
     def _load_scan(self, path: Path, entry: ScanEntry | None, master: MasterEntry) -> Scan:
         """A scan as it lay on the glass."""
-        entry = entry or {"dpi": [round(v) for v in images.read_dpi(path) or (300, 300)]}
+        entry = entry or {"dpi": self._dpi_of(path)}
         return self._prepare(
             images.turned(images.read(path), entry.get("turn", 0) // 90),
             entry,
@@ -2047,12 +2047,15 @@ class Service:
         entry["turn"] = turn
 
     @staticmethod
+    def _dpi_of(path: Path) -> list[int]:
+        return [round(value) for value in images.read_dpi(path) or (300, 300)]
+
+    @staticmethod
     def _entries(sidecar: Sidecar, paths: list[Path]) -> list[ScanEntry]:
         entries = {entry["file"]: entry for entry in sidecar.setdefault("scans", [])}
         for path in paths:
             if path.name not in entries:  # a scan that was copied into the folder
-                dpi = [round(value) for value in images.read_dpi(path) or (300, 300)]
-                entries[path.name] = {"file": path.name, "dpi": dpi}
+                entries[path.name] = {"file": path.name, "dpi": Service._dpi_of(path)}
                 sidecar["scans"].append(entries[path.name])
         return [entries[path.name] for path in paths]
 
@@ -3072,7 +3075,9 @@ class Service:
         return entry
 
     def split(self, name: str, file: str) -> None:
-        """Make a scan a photo of its own. The masters follow in the background."""
+        """Make a scan or a note a photo of its own. The masters follow in the background."""
+        if self.library.path(name, file) in self._photo(name, calculating=True).notes.values():
+            return self._split_note(name, file)
         with self._lock:
             photo = self._photo(name)
             self._check_raws(photo)
@@ -3099,6 +3104,32 @@ class Service:
                 self._put_sidecar(change, photo, sidecar)
             for changed in (name, new_name):
                 self._ask_rebuild(changed)
+        self._message("split", file=self.library.name(path), name=new_name)
+        self.emit_photos()
+
+    @_alone
+    def _split_note(self, name: str, file: str) -> None:
+        """A photo was scanned as a note by mistake. Its picture is corrected already."""
+        photo = self._photo(name, calculating=True)
+        path = self.library.path(name, file)
+        if path in self._unsaved or not path.exists():
+            raise RequestError("photo_busy", name=name)
+        sidecar = self.library.read_sidecar(photo)
+        entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
+        entry = entries.pop(file, None) or {"dpi": self._dpi_of(path)}
+        entry.pop("dates", None)
+        new_name = self._next_name(folder_of(name))
+        new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
+        finish = self.settings.photo
+        master = {"cut_border": finish.cut_border, "detect_turn": finish.turn}
+        master |= {"remove_streaks": False, "even_light": False}
+        new_sidecar = {"master": master, "scans": [{**entry, "file": new_path.name}]}
+        self.library.write_sidecar(new_name, new_sidecar)
+        path.rename(new_path)
+        self.previews.moved(path, new_path)
+        sidecar["note_scans"] = list(entries.values())
+        self.library.write_sidecar(name, sidecar)
+        self._ask_rebuild(new_name)
         self._message("split", file=self.library.name(path), name=new_name)
         self.emit_photos()
 

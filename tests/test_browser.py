@@ -87,3 +87,41 @@ def test_a_scan_becomes_a_photo(app, page):
     scan(page, app)
     tile(page, "foto-0001").click()
     expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+
+
+# --- Notes ------------------------------------------------------------------------------
+
+
+def choose_note(page: Page) -> None:
+    page.get_by_role("radio", name="Note").click()
+
+
+def test_after_a_note_the_next_print_is_a_new_photo(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    choose_note(page)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(page, app, "Scan note")
+    expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
+    app.scanner.lay(draw_photo(seed=3), 0)
+    scan(page, app)
+    expect(tile(page, "foto-0002")).to_be_visible()
+    choose_note(page)  # it was meant for the next scan, so the button on the scanner uses it up
+    app._on_button("3")
+    until(lambda: app.scanner_state()["phase"] != "idle", "no scan has begun")
+    wait(app)
+    expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
+
+
+def test_a_note_becomes_a_photo(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    choose_note(page)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(page, app, "Scan note")
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Note 1").click()
+    page.get_by_role("button", name="Save as a new photo").click()
+    page.get_by_role("button", name="Back to overview").click()
+    expect(tile(page, "foto-0002")).to_be_visible()
+    expect(page.locator(".badges span")).to_have_count(0)

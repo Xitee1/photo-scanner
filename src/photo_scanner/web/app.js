@@ -148,7 +148,12 @@ function receive({ type, ...data }) {
     render();
   } else if (type === 'scanner') {
     const { phase } = server.scanner;
-    if (isRunning() && data.phase === 'returning' && data.failed) playTone('failed');
+    if (isRunning() && data.phase === 'returning') {
+      if (data.failed) playTone('failed');
+      // The next print must not become a note of the photo before.
+      const isSaved = data.kind === 'note' && !data.failed && !data.stopped;
+      if (isSaved && view.slot !== 'note') view.kind = 'photo';
+    }
     if (phase === 'returning' && data.phase === 'idle' && data.ready) playTone('ready');
     server.scanner = data;
     followSetup();
@@ -1085,7 +1090,7 @@ function viewer(photo) {
     ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), locked);
   const what = isNote ? 'note' : 'photo';
-  const canSplit = file && !isNote && scans.length > 1;
+  const canSplit = file && (isNote || scans.length > 1);
   const canSeparate = file && !isNote;
   const isUnsure = master?.check_turn && !file;
   const confirm = isUnsure
