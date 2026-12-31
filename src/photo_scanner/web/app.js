@@ -470,7 +470,7 @@ function renderSide() {
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: `${scanner.connected && possible ? '' : 'disabled'}
+        attributes: `${view.slot ? 'data-next' : ''} ${scanner.connected && possible ? '' : 'disabled'}
       ${reason ? `title="${reason}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
@@ -1452,7 +1452,17 @@ for (const type of ['error', 'load'])
 /** Shows how to place the photo again, turned, or the note. */
 const freePlace = (kind, photo) => `<div class="bed"><div class="lay ${kind}">${
   kind === 'note' ? icon('note') : photo ? previewImage(photo) : ''
-}</div></div>`;
+}</div></div>
+  <ol class="steps">${stepItems([kind === 'note' ? 'place_note' : 'place_photo', 'scan'], isRunning() ? 2 : 1)}</ol>`;
+
+const stepItems = (keys, current) =>
+  keys
+    .map((key, index) => {
+      const done = index + 1 < current;
+      return `<li class="${done ? 'done' : ''}" ${index + 1 === current ? 'aria-current="step"' : ''}>
+        <b>${done ? icon('check') : index + 1}</b>${t(key)}</li>`;
+    })
+    .join('');
 
 function details(photo) {
   const { master, scans, notes } = photo;
@@ -2518,13 +2528,7 @@ function settingsDialog() {
 
 /** Three steps with a white sheet: place it, scan it, mark the streaks. */
 function setupDialog({ step: current, measured, streaks = [] }) {
-  const steps = ['place_sheet', 'scan', 'mark_streaks']
-    .map((key, index) => {
-      const done = index + 1 < current;
-      return `<li class="${done ? 'done' : ''}" ${index + 1 === current ? 'aria-current="step"' : ''}>
-        <b>${done ? icon('check') : index + 1}</b>${t(key)}</li>`;
-    })
-    .join('');
+  const steps = stepItems(['place_sheet', 'scan', 'mark_streaks'], current);
   const sides = ['streaks_from', 'streaks_to'];
   const place = (index, side) => `data-area="${index}" data-side="${side}"`;
   const handles = streaks.map(

@@ -316,6 +316,8 @@
   "no_streaks": "Keine Streifen",
   "place_sheet": "Weißes Blatt auflegen",
   "mark_streaks": "Streifen markieren",
+  "place_photo": "Foto gedreht auflegen",
+  "place_note": "Rückseite oder Zettel auflegen",
   "place_sheet_text": "Weißes Blatt auf das ganze Glas legen",
   "high_contrast": "Ganze Breite des Glases in mm, Kontrast stark erhöht",
   "streaks_from": "Von (mm)",

@@ -1521,7 +1521,7 @@ img.missing {
 /* Free place for a scan */
 .bed {
   position: absolute;
-  inset: 0;
+  inset: 0 0 32px;
   margin: auto;
   height: min(78%, 420px);
   aspect-ratio: var(--glass);
@@ -1555,6 +1555,29 @@ img.missing {
     transform: none;
   }
   45%,
+.stage > .steps {
+  position: absolute;
+  inset: auto 0 8px;
+  justify-content: center;
+  margin: 0;
+  color: #ffffffb3;
+}
+.stage > .steps [aria-current] {
+  color: #fff;
+}
+/* The next step after placing the photo */
+.start .button[data-next]:enabled {
+  animation: next 1.6s infinite;
+}
+@keyframes next {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 60%, transparent);
+  }
+  70%,
+  to {
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
   88% {
     transform: rotate(90deg);
   }
@@ -1617,6 +1640,7 @@ img.missing {
   height: 24px;
   margin: -12px;
   display: grid;
+  .start .button[data-next],
   place-items: center;
 }
 .crop i::after {

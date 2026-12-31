@@ -387,6 +387,22 @@ def test_after_a_note_the_next_print_is_a_new_photo(app, page):
     choose_note(page)
     app.scanner.lay(draw_photo(seed=2), 0)
     scan(page, app, "Scan note")
+
+
+def test_shows_that_the_photo_is_placed_before_the_scan(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    page.locator(".strip").get_by_role("button", name="Scan note").click()
+    steps = page.locator(".stage").get_by_role("listitem")
+    expect(steps).to_have_text(["1Place the back or a slip of paper", "2Scan"])
+    expect(steps.first).to_have_attribute("aria-current", "step")
+    assert app.scanner_state()["phase"] == "idle"  # only the big button scans
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(page, app, "Scan note")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0001-note-1.tif")
+    expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
+
     expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
     app.scanner.lay(draw_photo(seed=3), 0)
     scan(page, app)
