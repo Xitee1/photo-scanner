@@ -54,7 +54,15 @@ from photo_scanner.previews import Pictures, Previews
 from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
-from photo_scanner.settings import Folders, ScannerSettings, ScanSettings, Settings, own
+from photo_scanner.settings import (
+    Folders,
+    ScannerSettings,
+    ScanSettings,
+    Settings,
+    make_folder,
+    own,
+    write_text,
+)
 from photo_scanner.sidecar import Automatic, MasterEntry, ScanEntry, Sidecar, clean_tags
 from photo_scanner.trash import Deletion
 from photo_scanner.unsaved import Shelf, Unsaved
@@ -402,6 +410,9 @@ class Service:
         self.profile: Profile | None = None  # of the scanner in use, or of the last one
         self._status: dict = {"phase": "idle"}
         self._troubles: list[dict] = []  # keys and parameters of texts
+        self._running = settings.CONFIG_DIR / "scanning"  # is there as long as a scan runs
+        if self._running.exists():
+            self._troubles.append({"key": "interrupted", "params": {}})
         self._noted: dict[str, str] = {}  # photos that were chosen for the next note, by folders
         self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
@@ -1300,6 +1311,7 @@ class Service:
             if request.kind == "setup":
                 self._scan_sheet()
             else:
+                self._note_running()
                 self._scan_photos(request)
             failed = False
         except RequestError as error:
@@ -1316,6 +1328,9 @@ class Service:
         except Exception:
             log.exception("scan failed")
             self._warn("scan_failed")
+        if not (self._has_ended.is_set() and (stopped or failed)):  # or the next start tells it
+            with contextlib.suppress(OSError):
+                self._running.unlink(missing_ok=True)
         with self._lock:
             self._current = None
             self._stopping = False
@@ -1333,6 +1348,14 @@ class Service:
                 self._message(error.key, **error.params)
         self.scanner.scans_ended()
         self._follow_choice()
+
+    def _note_running(self) -> None:
+        """If the app ends before the scan does, the photo is missing and somebody has to know."""
+        try:
+            make_folder(self._running.parent)
+            write_text(self._running, "")
+        except OSError as error:  # the scan is worth more than this
+            log.warning("cannot note that a scan is running: %s", error)
 
     def _options(self, kind: str) -> ScanSettings:
         kind = "note" if kind == "note" else "photo"

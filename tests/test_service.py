@@ -867,6 +867,30 @@ def test_recognises_a_photo_without_its_master(app, monkeypatch):
     assert names_and_scans(app) == {"foto-0001": 2}
 
 
+@pytest.mark.parametrize("ends", ["app", "power", "stopped", "well"])
+def test_tells_at_the_next_start_that_a_scan_was_interrupted(app, ends):
+    def end() -> None:
+        app.scanner.on_line = lambda: None
+        if ends == "power":
+            seen.append(troubles(Service(lambda event: None)))
+        elif ends == "app":
+            app._has_ended.set()  # before it closes the scanner
+            raise ScannerError("scanner disconnected")
+        elif ends == "stopped":
+            app.stop()
+
+    seen: list[list[str]] = []
+    app.scanner.on_line = end
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    again = Service(lambda event: None)
+    seen.append(troubles(again))
+    if ends == "power":
+        assert seen == [["interrupted"], []]
+    else:
+        assert seen == [["interrupted"] if ends == "app" else []]
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
     app.scanner.lay(draw_photo(), 2)

@@ -313,6 +313,7 @@
   "message_cannot_delete": "{name} could not be deleted.",
   "message_no_white_sheet": "The sheet does not cover the whole glass. Place it again.",
   "message_scan_failed": "The scan did not work. Scan again. If that does not help, switch the scanner off, and on again after 10 seconds.",
+  "message_interrupted": "The last scan was interrupted. Scan again.",
   "message_scanner_gone": "The scanner could not be reached any more during the scan. Check cable and power supply, then scan again.",
   "message_scanner_is_used": "The scanner is busy. Wait a moment and scan again.",
   "message_cover_open": "The cover of the scanner is open. Close it and scan again.",

@@ -313,6 +313,7 @@
   "message_cannot_delete": "{name} ließ sich nicht löschen.",
   "message_no_white_sheet": "Das Blatt deckt nicht das ganze Glas ab. Leg es noch einmal auf.",
   "message_scan_failed": "Der Scan hat nicht geklappt. Scanne noch einmal. Hilft das nicht, schalte den Scanner aus und nach 10 Sekunden wieder ein.",
+  "message_interrupted": "Der letzte Scan wurde unterbrochen. Scanne noch einmal.",
   "message_scanner_gone": "Der Scanner war während des Scans nicht mehr erreichbar. Prüf Kabel und Netzteil und scanne noch einmal.",
   "message_scanner_is_used": "Der Scanner ist gerade beschäftigt. Warte kurz und scanne noch einmal.",
   "message_cover_open": "Der Deckel des Scanners ist offen. Schließ ihn und scanne noch einmal.",
