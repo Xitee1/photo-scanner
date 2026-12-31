@@ -108,8 +108,9 @@ function receive({ type, ...data }) {
     document.documentElement.style.setProperty('--glass', ratio);
     render();
   } else if (type === 'scanner') {
-    if (isRunning() && data.phase === 'returning' && !data.stopped)
-      playTone(data.failed ? 'failed' : 'ready');
+    const { phase } = server.scanner;
+    if (isRunning() && data.phase === 'returning' && data.failed) playTone('failed');
+    if (phase === 'returning' && data.phase === 'idle' && data.ready) playTone('ready');
     server.scanner = data;
     followSetup();
     renderSide();

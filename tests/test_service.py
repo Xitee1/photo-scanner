@@ -990,6 +990,30 @@ def test_tells_how_a_scan_has_ended(app):
     assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]
 
 
+def test_tells_when_the_next_photo_can_be_placed(app):
+    ready = []
+
+    def follow(event: dict) -> None:
+        if event.get("phase") == "idle" and "ready" in event:
+            ready.append(event["ready"])
+        if event.get("phase") == "returning" and is_placed:
+            is_placed.pop()
+            app.request(Request("photo"))
+
+    app.emit, is_placed = follow, []
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    assert set(ready) == {True}
+    ready.clear()
+    is_placed.append(True)  # another scan was started while the carriage moves back
+    scan(app, "photo")
+    assert list(dict.fromkeys(ready)) == [False, True]
+    ready.clear()
+    app.scanner.on_line = app.stop
+    scan(app, "photo")
+    assert set(ready) == {False}
+
+
 def test_colour_matrix_is_kept_with_the_scans(app):
     matrix = [1.2663, -0.2157, -0.0506, -0.1412, 1.2428, -0.1016, -0.0028, -0.3303, 1.3331]
     tinted = draw_photo() * np.float32([1.0, 0.7, 0.5])

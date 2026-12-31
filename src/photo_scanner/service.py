@@ -513,7 +513,8 @@ class Service:
         time.sleep(self.profile.return_seconds)
         with self._lock:
             queued, self._queued = self._queued, None
-            self._set_status("idle")
+            # The next photo can be placed, unless it was already.
+            self._set_status("idle", ready=not (queued or stopped or failed))
         if queued:
             try:
                 self.request(queued)
