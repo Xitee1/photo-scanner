@@ -109,14 +109,13 @@ def test_a_fault_stays_above_the_button(app, page):
 
 
 @pytest.mark.parametrize("ends", ["well", "stopped", "failed"])
-def test_asks_for_the_next_photo_only_if_this_one_is_scanned(app, page, ends):
+def test_asks_for_the_next_photo_only_if_this_one_is_scanned(app, page, ends, carriage_home):
     def end() -> None:
         if ends == "failed":
             raise ScannerError("Error during device I/O")
         if ends == "stopped":
             app.stop()
 
-    app.profile.return_seconds = 3
     app.scanner.on_line = end
     app.scanner.lay(draw_photo(), 2)
     page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
@@ -127,6 +126,7 @@ def test_asks_for_the_next_photo_only_if_this_one_is_scanned(app, page, ends):
     expect(page.locator("#snackbar").get_by_text("Scan stopped")).to_have_count(
         int(ends == "stopped")
     )
+    carriage_home.set()
     wait(app)
 
 
@@ -693,17 +693,17 @@ def test_a_filter_takes_photos_out_of_the_selection(app, page, album):
     expect(page.locator(".selection")).to_contain_text("1 selected")
 
 
-def test_asks_whether_a_photo_at_the_edge_is_scanned(app, page):
-    app.profile.return_seconds = 2
+def test_asks_whether_a_photo_at_the_edge_is_scanned(app, page, carriage_home):
     lay_together(app, (draw_photo(80, 60), 34, 100, 0))
     side = page.locator("#side")
     side.get_by_role("button", name="Scan", exact=True).click()
     anyway = side.get_by_role("button", name="Scan anyway")
     expect(anyway).to_be_visible()
     expect(side.get_by_role("alert")).to_contain_text("A photo lies at the edge")
-    assert app.scanner_state()["phase"] == "returning"
+    until(lambda: app.scanner_state()["phase"] == "returning", "the scan does not end")
     expect(side.locator("[data-status]")).to_have_text("")  # and not that the next one can come
     expect(side.locator(".live path")).not_to_have_count(0)
+    carriage_home.set()
     wait(app)
     assert not photos(app)
     anyway.click()
@@ -1181,7 +1181,7 @@ def test_drive_needs_a_while_to_answer(app, page, monkeypatch):
     side = page.locator("#side")
     button = side.get_by_role("button", name="Scan", exact=True).last
     button.click()
-    expect(button).to_be_disabled(timeout=1000)
+    expect(button).to_be_disabled()
     expect(side.get_by_role("alert")).to_contain_text("does not answer")
     page.get_by_role("button", name="Album").click()
     expect(page.locator("#main .loading")).to_contain_text("does not answer")

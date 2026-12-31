@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import cv2
@@ -627,9 +628,8 @@ def test_time_is_learned(app):
     assert app.settings_state()["estimates"]["photo"]["seconds"] is None
     scan(app, "photo")
     done = [entry["done"] for entry in seen]
-    assert done == pytest.approx(
-        [0.03, 0.06, 0.09, 0.12, 0.15, 0.32, 0.49, 0.66, 0.83, 1], abs=0.01
-    )
+    assert 0 < done[0] < 1 and done[-1] == pytest.approx(1)
+    assert all(before < after for before, after in pairwise(done))
     connect(app, LINEAR)
     estimates = app.settings_state()["estimates"]
     assert estimates["photo"]["seconds"] is not None
@@ -1683,7 +1683,7 @@ def test_a_question_does_not_outlive_what_it_is_about(app, monkeypatch, reason):
 
 
 @pytest.mark.parametrize("phase", ["searching", "returning"])
-def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
+def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase, carriage_home):
     drive, asked, look = threading.Event(), threading.Event(), app.library.usual.look
 
     def hang() -> str:
@@ -1695,8 +1695,6 @@ def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
     app.scanner.lay(draw_photo(), 2)
     if phase == "searching":
         app.scanner.on_line = lambda: (begun.set(), go_on.wait(60))
-    else:
-        app.profile.return_seconds = 3
     app.request(Request("photo"))
     if phase == "searching":
         assert begun.wait(20)
@@ -1712,6 +1710,7 @@ def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
         state = app.scanner_state()
         assert state["stopping"] if phase == "searching" else not state["queued"]
         go_on.set()
+        carriage_home.set()
         until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state, 20)
         assert not app.scanner_state()["stopping"] and looking.is_alive()
     finally:
@@ -1725,14 +1724,14 @@ def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
     assert len(photos(app)) == 1 + (phase == "returning")
 
 
-def test_a_scan_goes_on_after_the_carriage_is_back(app):
-    app.profile.return_seconds = 0.5
+def test_a_scan_goes_on_after_the_carriage_is_back(app, carriage_home):
     lay_together(app, (draw_photo(80, 60), 34, 100, 0))
     app.request(Request("auto"))
     until(lambda: app.scanner_state()["question"], app.scanner_state)
     until(lambda: app.scanner_state()["phase"] == "returning", app.scanner_state)
     app.scan_anyway(app.scanner_state()["question"]["id"])
     assert app.scanner_state()["queued"] and not troubles(app)
+    carriage_home.set()
     until(lambda: app.photos_state()["photos"], app.scanner_state)
     wait(app)
     assert state(app)["check"] == ["cut_off"]

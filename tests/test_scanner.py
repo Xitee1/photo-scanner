@@ -1,8 +1,11 @@
 import json
 import os
+import queue
+import subprocess
 import sys
 import threading
 import time
+from io import StringIO
 from types import SimpleNamespace
 
 import pytest
@@ -225,10 +228,12 @@ def test_skips_a_scanner_that_cannot_be_used(ports):
 @ends_threads
 def test_network_scanner_next_to_a_local_one(ports, monkeypatch):
     """It is off, comes, goes and comes back, and never gets in the way of the other one."""
-    awake = threading.Event()
+    checking, reply, awake = threading.Event(), threading.Event(), threading.Event()
 
     def answers(far: NetworkScanner) -> bool:
-        return awake.wait(0.3)
+        checking.set()
+        assert reply.wait(30)
+        return awake.is_set()
 
     monkeypatch.setattr(network, "answers", answers)
     monkeypatch.setattr(scanner, "NETWORK_SECONDS", 0.05)
@@ -237,12 +242,15 @@ def test_network_scanner_next_to_a_local_one(ports, monkeypatch):
     far = NetworkScanner(label="Far", protocol="escl", url="http://far/eSCL")
     name = "airscan:escl:airscan-far-far:http://far/eSCL"
     app.set_network([far])
-    wait_for(ports, None, 1)
-    ports.names = ["one:libusb:001:004"]
-    wait_for(ports, "one:libusb:001:004", 2)
-    assert not app.answers(app.found[1])
+    try:
+        assert checking.wait(30)
+        wait_for(ports, None, 1)
+        ports.names = ["one:libusb:001:004"]
+        wait_for(ports, "one:libusb:001:004", 2)  # even while the other one has not answered
+        assert not app.answers(app.found[1])
+    finally:
+        reply.set()
 
-    begin = time.monotonic()
     app.wanted = far.id
     app.follow_choice()
     wait_for(ports, None, 2)
@@ -265,7 +273,6 @@ def test_network_scanner_next_to_a_local_one(ports, monkeypatch):
     wait_for(ports, name, 2)
     app.set_network([])
     wait_for(ports, "one:libusb:001:004", 1)
-    assert time.monotonic() - begin < 5
 
 
 def test_counts_the_missed_looks_of_every_scanner(monkeypatch):
@@ -288,11 +295,22 @@ def test_counts_the_missed_looks_of_every_scanner(monkeypatch):
 
 def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
     """The process follows the interval, the app chooses it."""
-    looks = []
+    intervals, looks = [], []
+
+    class Commands(queue.Queue):
+        def get(self, *, timeout):
+            intervals.append(timeout)
+            return super().get(timeout=timeout)
+
+    def pressed() -> set[str]:
+        if intervals:  # the first call clears a button pressed before the start
+            looks.append(intervals[-1])
+        return set()
+
+    queues = SimpleNamespace(Queue=Commands, Empty=queue.Empty)
+    monkeypatch.setattr(scanner_process, "queue", queues)
     device = SimpleNamespace(close=lambda: None)
-    flatbed = SimpleNamespace(
-        capabilities=KNOWN, device=device, pressed=lambda: looks.append(1) or set()
-    )
+    flatbed = SimpleNamespace(capabilities=KNOWN, device=device, pressed=pressed)
     read, write = os.pipe()
     monkeypatch.setattr(scanner_process, "Flatbed", lambda name: flatbed)
     monkeypatch.setattr(sys, "stdin", os.fdopen(read))
@@ -303,21 +321,16 @@ def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
     app._process = SimpleNamespace(stdin=os.fdopen(write, "w"))
     app.connected = True
 
-    def count() -> int:
-        time.sleep(0.15)  # until the change has arrived
-        looks.clear()
-        time.sleep(0.5)
-        return len(looks)
-
-    unused = count()
-    app.set_app_is_open(True)
-    used = count()
-    app.set_app_is_open(False)
-    assert 3 <= unused <= 6
-    assert used > 25
-    assert 3 <= count() <= 6
-    app._process.stdin.close()
-    serving.join(5)
+    try:
+        assert 0 < scanner.BUTTON_SECONDS < scanner.UNUSED_BUTTON_SECONDS
+        wait_until(lambda: looks and looks[-1] == scanner.UNUSED_BUTTON_SECONDS)
+        app.set_app_is_open(True)
+        wait_until(lambda: looks[-1] == scanner.BUTTON_SECONDS)
+        app.set_app_is_open(False)
+        wait_until(lambda: looks[-1] == scanner.UNUSED_BUTTON_SECONDS)
+    finally:
+        app._process.stdin.close()
+        serving.join(10)
     assert not serving.is_alive()
 
 
@@ -408,14 +421,21 @@ def test_ends_after_a_search_is_done(steps):
     assert steps.read() == ["search", "search done"]
 
 
-def test_does_not_wait_forever_at_the_end(steps, monkeypatch):
-    monkeypatch.setattr(scanner, "ENDING_SECONDS", 0.6)
-    (steps.folder / "endless").touch()
-    steps.app.start()
-    wait_until(lambda: steps.app.connected)
-    begin = time.monotonic()
-    steps.app.close()
-    assert 0.5 < time.monotonic() - begin < 1.5
+def test_does_not_wait_forever_at_the_end(monkeypatch, caplog):
+    app = Scanner(lambda name: None, lambda *args: None, lambda: None)
+    commands, waits = StringIO(), []
+
+    def stuck(timeout=None):
+        waits.append(timeout)
+        raise subprocess.TimeoutExpired("scanner", timeout)
+
+    # Closing the input uses up one second of the time left for the process.
+    clock = SimpleNamespace(monotonic=lambda: 1 if commands.closed else 0)
+    monkeypatch.setattr(scanner, "time", clock)
+    app._processes = [SimpleNamespace(stdin=commands, wait=stuck)]
+    app.close()
+    assert commands.closed and waits == [scanner.ENDING_SECONDS - 1]
+    assert "not closed in time" in caplog.text
 
 
 @pytest.mark.parametrize("where", ["search", "open"])

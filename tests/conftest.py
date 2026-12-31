@@ -8,12 +8,13 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images, workers
+from photo_scanner import images, service, workers
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.processing import Scan
 
@@ -177,6 +178,21 @@ def all_files(folder: Path) -> dict[str, bytes]:
 @pytest.fixture
 def photo() -> np.ndarray:
     return draw_photo()
+
+
+@pytest.fixture
+def carriage_home(monkeypatch):
+    """Keep the drawn scanner on its way back until the test lets it arrive."""
+    home = threading.Event()
+
+    def return_to_start(seconds: float) -> None:
+        assert home.wait(60)
+
+    clock = Mock(wraps=time)
+    clock.sleep.side_effect = return_to_start
+    monkeypatch.setattr(service, "time", clock)
+    yield home
+    home.set()
 
 
 def display(master: np.ndarray) -> np.ndarray:

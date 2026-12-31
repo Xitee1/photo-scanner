@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import threading
 import time
 
 import pytest
@@ -74,14 +75,25 @@ def test_the_folder_is_still_watched_after_a_failure(app, web, module, monkeypat
     ]
 
 
-@pytest.mark.parametrize("wait", [0, 1.5])
-def test_the_app_ends_at_once(web, module, wait):
-    """The watcher used to hold it up for five seconds, and Docker only waits for ten."""
-    with TestClient(module.app) as client:
-        client.get("/")
-        time.sleep(wait)
-        begun = time.monotonic()
-    assert time.monotonic() - begun < 1
+@pytest.mark.parametrize("after_first_change", [False, True])
+def test_the_app_ends_at_once(app, module, monkeypatch, after_first_change):
+    """Shutdown must wake the watcher even if no more changes arrive."""
+    waiting, stopped = threading.Event(), threading.Event()
+
+    async def watch(*paths, stop_event, **options):
+        if after_first_change:
+            yield set()
+        waiting.set()
+        await stop_event.wait()
+        stopped.set()  # cancelling the task instead used to hold up shutdown
+
+    monkeypatch.setattr(module, "awatch", watch)
+    monkeypatch.setattr(module, "service", app)
+    app.start = lambda: None  # do not look for scanners
+    app.scanner.close = lambda: None
+    with TestClient(module.app):
+        assert waiting.wait(30)
+    assert stopped.is_set()
 
 
 def test_changes_of_other_computers_are_seen(app, web, module, monkeypatch):
