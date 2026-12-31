@@ -32,6 +32,7 @@ from photo_scanner.changes import (
     Change,
     Changes,
     is_there,
+    set_time,
     size_and_time,
     write_safely,
 )
@@ -588,6 +589,7 @@ class Library:
         temporary = change.stage(place.parent, ".xmp")
         if not old:
             sidecar.write(temporary, data)
+            set_time(temporary)
             return temporary, place, old
 
         def write() -> None:
@@ -597,6 +599,7 @@ class Library:
             is_same = digest in (None, hashlib.sha256(content).digest())
             now = data if is_same else sidecar.merged(before, data, sidecar.read(old, content))
             sidecar.write(temporary, now, old, content)
+            set_time(temporary)
             change.expect(old, file)
 
         def write_again() -> None:

@@ -26,6 +26,7 @@ from photo_scanner.changes import (
     is_there,
     is_unchanged,
     rename,
+    set_time,
     size_and_time,
     write_safely,
 )
@@ -175,6 +176,7 @@ class Trash:
         temporary = change.stage(folder, ".yaml")
         temporary.write_text(self._text(details), encoding="utf-8")
         own(temporary)
+        set_time(temporary)
         if change.is_there(folder / _LIST):  # the new one says all that the old one did
             change.retire(folder / _LIST)
         change.move(temporary, folder / _LIST)

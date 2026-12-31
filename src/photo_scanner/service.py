@@ -36,8 +36,10 @@ from photo_scanner.changes import (
     is_there,
     is_unchanged,
     rename,
+    set_time,
     size_and_time,
     staging,
+    time_for,
 )
 from photo_scanner.discovery import Search
 from photo_scanner.errors import RequestError
@@ -1762,6 +1764,8 @@ class Service:
         with self._staged([temporary]):
             images.write(temporary, image, dpi, self._format(path))
             own(temporary)
+            # Pictures are told apart by their times, also if they are made in the same second.
+            set_time(temporary, path)
             if is_checked and not np.array_equal(images.read(temporary), image):
                 raise OSError(f"{path.name} was not written correctly")
         try:
@@ -3049,7 +3053,7 @@ class Service:
             return None
         if not is_there(photo.master):  # another program was faster
             raise RequestError("unknown_photo", name=photo.name)
-        now = time.time_ns()
+        now = time_for(photo.master)
         if _is_own(photo.master, sidecar):
             sidecar["master_file"] = [sidecar["master_file"][0], now]
         return now
@@ -4331,6 +4335,7 @@ class Service:
             parts[-1].pictures = self.previews.make(image, dpi)
             images.write(temporary, image, dpi, self._format(path))
             own(temporary)
+            set_time(temporary)
         del scan, cuts, image  # the memory gets free
         self._assign(name, parts, known)
         with self._lock:

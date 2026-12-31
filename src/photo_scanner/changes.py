@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 FOLDER = ".photo-scanner"
-_SAME_TIME = 2_000_000_000  # ns, some drives round the time of a file
+_SECOND = 1_000_000_000  # ns
+_SAME_TIME = 2 * _SECOND  # some drives round the time of a file
 _STAGED = re.compile(r"\.[0-9a-f]{32}\.part(\.\w+)?")
 _NOT_POSSIBLE = {
     errno.EINVAL,
@@ -86,16 +88,37 @@ def is_there(path: Path) -> bool:
 
 def is_same(one: Collection[int], other: Collection[int]) -> bool:
     """Whether two files with these sizes and times are the same one."""
-    (size, time), (other_size, other_time) = one, other
-    return size == other_size and abs(time - other_time) < _SAME_TIME
+    (size, changed), (other_size, other_changed) = one, other
+    return size == other_size and abs(changed - other_changed) < _SAME_TIME
 
 
-def is_unchanged(path: Path, size: int, time: int) -> bool:
+def is_unchanged(path: Path, size: int, changed: int) -> bool:
     """Whether this is still the file that had this size and time."""
     try:
-        return is_same(size_and_time(path), (size, time))
+        return is_same(size_and_time(path), (size, changed))
     except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+def time_for(old: Path | None = None) -> int:
+    """The present time as every drive keeps it, SSHFS only knows full seconds. It is another one
+    than that of the ``old`` file, because pictures are told apart by it."""
+    before = size_and_time(old)[1] if old and is_there(old) else 0
+    return max(time.time_ns(), before + _SECOND) // _SECOND * _SECOND
+
+
+def set_time(path: Path, old: Path | None = None) -> None:
+    """Give a new file a time that stays. Otherwise SMB shows the clock of this computer at first
+    and that of the server later. ``old`` is the file that goes away for it."""
+    moment = time_for(old)
+    with contextlib.suppress(OSError):  # not every folder allows it
+        os.utime(path, ns=(moment, moment))
+
+
+def look_again(folder: Path) -> None:
+    """With NFS a file from another computer is missing for half a minute without this."""
+    with os.scandir(folder):
+        pass
 
 
 def flush(path: Path) -> None:
@@ -314,11 +337,12 @@ class Changes:
                 raise Outdated(errno.ESTALE, "Another program has changed this file", str(path))
 
     def _describe(self, change: Change) -> str:
-        self._check_expected(change)
         where: dict[Path, tuple[int, int]] = {}
         before, moves = Change(self._trash), []
         for folder in {path.parent for move in change.moves for path in move}:
             self._is_inside(folder / "file")
+            look_again(folder)
+        self._check_expected(change)
         paths = list(dict.fromkeys(path for move in change.moves for path in move))
         before.start_with(dict(zip(paths, at_once(is_there, paths), strict=True)))
         for old, new in change.moves:
