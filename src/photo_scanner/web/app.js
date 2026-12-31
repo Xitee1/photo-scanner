@@ -314,6 +314,7 @@ const toggle = (name, label, on, action = 'toggle') =>
     data-value="${name}"><span>${label}</span><i></i></button>`;
 
 const progressBar = '<div class="progress"><i></i></div>';
+const endlessBar = '<div class="progress endless"><i></i></div>';
 const scanProgress = `<div class="caption" data-status></div>
   <div class="progress" data-progress><i></i></div>`;
 
@@ -1004,7 +1005,7 @@ function scrollToTop() {
 
 function overview() {
   if (!loaded) {
-    const html = `<div class="overview">${openPath()}<div class="loading">${busyBox()}</div></div>`;
+    const html = `<div class="overview">${openPath()}<div class="loading">${endlessBar}</div></div>`;
     return { html, items: [] };
   }
   if (view.review) return reviewed();
@@ -2803,7 +2804,7 @@ function networkDialog({ found, isAdding }) {
   const title = t('add_network_scanner');
   return `<div class="dialog" role="dialog" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
     <div class="caption">${t('searching_network')}</div>
-    <div class="progress endless"><i></i></div>
+    ${endlessBar}
     <ul class="scanners">${others.join('')}</ul>
     <div class="address">
       <label class="field"><span>${t('address')}</span>

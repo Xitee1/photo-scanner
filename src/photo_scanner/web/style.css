@@ -923,7 +923,7 @@ input[type='range'] {
   gap: 16px;
 }
 .loading {
-  position: relative;
+  padding: 0 20px;
   opacity: 0;
   animation: appear 0.2s 0.4s forwards; /* mostly the folder is there before */
 }
