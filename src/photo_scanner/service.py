@@ -408,6 +408,13 @@ class Part:
     small: Scan
     pictures: Pictures = field(default_factory=dict)
     photo: str | None = None  # None for a new one
+    compared: list[tuple] = field(default_factory=list)  # what this showed then, see _pictures
+
+
+def _pictures(photo: Photo) -> list[tuple]:
+    """Tells whether a photo still shows the same. Its master may be made again meanwhile."""
+    paths = [*photo.scans.values()] or [photo.master]
+    return [(path.name, *size_and_time(path)) for path in paths if path and is_there(path)]
 
 
 @dataclass
@@ -1385,7 +1392,7 @@ class Service:
             photo = self.library.find(request.photo)
             if not photo:
                 raise RequestError("unknown_photo", name=request.photo)
-            if photo.name in self._tidied:
+            if photo.name in self._tidied or photo.name in self._separations:
                 raise RequestError("photo_busy", name=photo.name)
             self._check_files(photo)
             self.library.read_sidecar(photo)  # the scan could not be entered into a broken one
@@ -4127,11 +4134,15 @@ class Service:
             with self._lock:
                 self._moving.discard(name)
                 del self._separations[name]
+                if name in self._waiting:  # its master had to wait, both are jobs for this photo
+                    self._waiting.discard(name)
+                    self._ask_rebuild(name)
 
     def _cut_and_assign(self, name: str, file: str, files: list[Path]) -> None:
         parts: list[Part] = []
         before = self.library.read_sidecar(self.library.photo(name))
         path = self.library.path(name, file)
+        read = size_and_time(path)
         entry = self._entries(copy.deepcopy(before), [path])[0]
         known = self._other_scan(name, path)
         scan = self._load_scan(path, entry, {})
@@ -4152,7 +4163,7 @@ class Service:
         del scan, cuts, image  # the memory gets free
         self._assign(name, parts, known)
         with self._lock:
-            key = self._replace_by_parts(name, path, parts, options)
+            key = self._replace_by_parts(name, path, read, parts, options)
         names = list(dict.fromkeys(part.photo for part in parts))
         self._message("separated", key, names=names)
 
@@ -4197,7 +4208,9 @@ class Service:
             best = int(np.argmax(likeness))
             own_part = parts[best] if likeness[best] >= processing.SAME_PHOTO else None
         likenesses: list[dict[str, float]] = [{} for _ in parts]
-        for other in self._recent_photos(folder_of(name)):
+        recent = self._recent_photos(folder_of(name))
+        compared = {other: _pictures(self.library.photo(other)) for other in recent}
+        for other in recent:
             # One after the other, these may be whole masters.
             if other != name and (reference := self._reference(other)):
                 for part, found in zip(parts, likenesses, strict=True):
@@ -4209,6 +4222,7 @@ class Service:
                 continue
             best = max(found, key=found.get, default=None)
             part.photo = best if best and found[best] >= processing.SAME_PHOTO else None
+            part.compared = compared.get(part.photo, [])
 
     @staticmethod
     def _likeness(known: Scan, scan: Scan) -> float:
@@ -4218,9 +4232,17 @@ class Service:
             return 0.0
 
     def _replace_by_parts(
-        self, name: str, path: Path, parts: list[Part], options: MasterEntry
+        self,
+        name: str,
+        path: Path,
+        read: tuple[int, int],
+        parts: list[Part],
+        options: MasterEntry,
     ) -> str:
-        """Move the scan to the trash and give every part its place."""
+        """Move the scan to the trash and give every part its place.
+
+        ``read`` tells which file it was when the parts were cut out.
+        """
         folder, trash = folder_of(name), self.library.trash
         photos = self.library.photos(folder)
         photo, key = photos[name], trash.new_key(folder)
@@ -4244,7 +4266,8 @@ class Service:
         sidecars, new, places = {name: sidecar}, [], []
         for part in parts:
             known = photos.get(part.photo)
-            if part.photo != name and (not known or not self._can_get_scans(known)):
+            is_same = part.photo == name or (known and _pictures(known) == part.compared)
+            if not is_same or (part.photo != name and not self._can_get_scans(known)):
                 part.photo = None  # it was changed since the photos were compared
             is_new = not part.photo
             if is_new:
@@ -4269,6 +4292,7 @@ class Service:
             details["parts"].append({"photo": title_of(part.photo), "file": own_path.name, **place})
         with self._change(masters=sidecars) as change:
             files = [path, *([photo.master] if photo.master else [])]
+            change.expect(path, read)
             self.library.trash.put(change, key, files, details)
             for part, own_path in places:
                 change.add(part.file, own_path)
@@ -4287,6 +4311,8 @@ class Service:
 
     def _can_get_scans(self, photo: Photo) -> bool:
         """Whether the master would still show everything after one more scan."""
+        if photo.name in self._separations:
+            return False
         if not photo.scans:
             return not photo.master
         is_waiting = photo.name in self._waiting

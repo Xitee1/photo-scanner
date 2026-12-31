@@ -28,7 +28,18 @@ from tests.test_safety import (
     told,
     two_photos,
 )
-from tests.test_service import draw_photo, files, in_trash, last_undo, photos, scan, state, wait
+from tests.test_service import (
+    draw_photo,
+    files,
+    in_trash,
+    last_undo,
+    lay_together,
+    photos,
+    save_together,
+    scan,
+    state,
+    wait,
+)
 
 app = drawn.app  # the fixture
 
@@ -198,6 +209,28 @@ def test_undo_leaves_a_note_of_somebody_else(app):
     app.undo(last_undo(app))
     wait(app)
     assert files(app)["foto-0002-note-1.tif"] == note and original in files(app).values()
+
+
+def test_scan_was_replaced_while_it_is_separated(app, monkeypatch):
+    known, new = draw_photo(), draw_photo(seed=7)
+    lay_together(app, (known, 80, 60, 0))
+    scan(app, "photo")
+    save_together(app, "foto-0001", (known, 80, 60, 1), (new, 82, 111, 2))
+    path, real = app.library.folder / "foto-0001-2.tif", Service._assign
+
+    def replace_and_assign(self: Service, *args: object) -> None:
+        real(self, *args)
+        images.write(path, new, (300, 300), "tiff")
+
+    monkeypatch.setattr(Service, "_assign", replace_and_assign)
+    before = len(files(app))
+    app.separate("foto-0001", path.name)
+    with pytest.raises(RequestError, match="photo_busy"):
+        app.request(Request("scan", "foto-0001"))
+    wait(app)
+    assert np.array_equal(images.read(path), new)
+    assert len(files(app)) == before and "changed_meanwhile" in told(app)
+    assert not state(app)["busy"]
 
 
 def test_undo_of_separating_erases_nothing(app):
