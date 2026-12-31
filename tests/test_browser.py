@@ -759,6 +759,21 @@ def test_scan_waits_for_the_drive(app, page, monkeypatch):
     expect(page.locator(".item").get_by_text("Waiting")).to_have_count(0)
 
 
+def test_the_picture_keeps_its_size_while_the_master_is_made(app, page, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    stage = page.locator(".stage")
+    before = stage.bounding_box()
+    go_on, make = threading.Event(), app._make_master
+    monkeypatch.setattr(app, "_make_master", lambda *args: (go_on.wait(20), make(*args))[1])
+    app.turn("foto-0001", 90)
+    expect(stage).to_contain_text("Calculating master")
+    assert stage.bounding_box() == before
+    go_on.set()
+    wait(app)
+
+
 def test_scan_whose_album_is_gone_is_saved_here(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Photos")
     folder = app.library.folder / app.new_folder("", "Oma")

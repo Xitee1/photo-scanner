@@ -1510,7 +1510,7 @@ function viewer(photo) {
   const scanTiles = scans.map((scan) => {
     if (scan.used === false)
       return tile(scan, t('scan_n', { n: scan.number }), t('unused'), t('unused_tooltip'), 'unused');
-    return tile(scan, t('scan_n', { n: scan.number }), isRaw(photo, scan) ? t('busy') : '');
+    return tile(scan, t('scan_n', { n: scan.number }), '', isRaw(photo, scan) ? t('busy') : '');
   });
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
@@ -1545,7 +1545,7 @@ function viewer(photo) {
       ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
-      ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
+      ${tile(master, t('master'), '', busy ? t('master_busy') : '', '', busy ? busyBox() : '')}<hr />
       ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
@@ -1639,10 +1639,6 @@ function details(photo) {
     }
     if (shown.angle_on_glass !== undefined) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
     if (shown.size_mm) add('size', millimetres(shown.size_mm));
-    if (shown.angle !== undefined) {
-      const angle = ((((shown.turn + shown.angle + 180) % 360) + 360) % 360) - 180;
-      add('turned', `${number(Number(angle.toFixed(1)) || 0, 1).replace('-', '−')}°`); // never -0
-    }
     add('file', megabytes(shown.bytes));
   }
   let title = t('master');
