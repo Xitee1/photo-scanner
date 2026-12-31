@@ -108,6 +108,10 @@ docker compose up -d
 
 Then open <http://localhost:8330>.
 
+Other web pages cannot use the app or read from it. It answers under every IP address, under names
+of a home network like `laptop` or `scanner.lan`, and under any name behind a proxy with HTTPS. Only
+for a public name without HTTPS, set `ALLOWED_HOSTS: scan.example.com`.
+
 If a V330 or V33 is connected, the app downloads its plugin and firmware from Epson, because Epson
 does not allow others to distribute them. By using the app with these scanners you accept Epson's
 licence, which is then in `config/epson/COPYING.EPSON.en.txt`. To archive them for yourself, keep

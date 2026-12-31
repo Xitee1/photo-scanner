@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from watchfiles import awatch
 
-from photo_scanner import images
+from photo_scanner import guard, images
 from photo_scanner.export import zip_file
 from photo_scanner.library import folder_of, title_of
 from photo_scanner.previews import LARGE, SMALL
@@ -181,11 +181,19 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(guard.Guard)
 
 
 @app.exception_handler(RequestError)
 async def _request_error(_: Request, error: RequestError) -> JSONResponse:
     return JSONResponse({"key": error.key, "params": error.params}, status_code=409)
+
+
+@app.get("/api/key")
+def _get_key(response: Response) -> dict:
+    """What the page of the app sends with its requests. Others cannot read this."""
+    response.headers["Cache-Control"] = "no-store"
+    return {"key": guard.KEY}
 
 
 @app.websocket("/api/events")

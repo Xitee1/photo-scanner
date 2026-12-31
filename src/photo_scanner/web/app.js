@@ -82,10 +82,12 @@ const duration = (seconds) =>
 
 // --- Server -----------------------------------------------------------------
 
+let key = ''; // shows the app that a request comes from its own page
+
 async function api(method, path, body) {
   const response = await fetch(`api/${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: { 'Scanner-Key': key, ...(body && { 'Content-Type': 'application/json' }) },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.ok) return response.status === 200 ? response.json() : null;
@@ -116,15 +118,18 @@ const previewImage = (entry, attributes = '') =>
     ${busyBox('', 'waiting')}`;
 const fullUrl = (entry) => `api/${filePath(entry.file)}/full.jpg?v=${entry.version}`;
 
-function openSocket(path) {
+function openSocket(path, values) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-  return new WebSocket(`${protocol}://${location.host}/api/${path}`);
+  const query = new URLSearchParams({ ...values, key });
+  return new WebSocket(`${protocol}://${location.host}/api/${path}?${query}`);
 }
 
 let socket;
-function connect() {
+async function connect() {
+  const answer = await fetch('api/key').catch(() => null);
+  if (answer?.ok) ({ key } = await answer.json()); // a new one whenever the app starts
   const { folder } = view;
-  socket = openSocket(folder === null ? 'events' : `events?${new URLSearchParams({ folder })}`);
+  socket = openSocket('events', folder === null ? {} : { folder });
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
     showMessage(t('connection_lost'));
@@ -750,7 +755,7 @@ function show(folder) {
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
   view.selection.clear();
-  if (socket.readyState === WebSocket.OPEN) socket.send(folder);
+  if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
 }
 
 /** Go to a folder. New scans go there from now on, so this is not possible while one is read. */
