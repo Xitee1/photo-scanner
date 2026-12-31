@@ -205,7 +205,16 @@ class Flatbed:
         log.info(
             "scanning %.1f x %.1f mm at 0.0, %.1f mm, requested %.1f x %.1f mm at %.1f, %.1f mm, "
             "keeping %d of %d pixels per line from offset %d",
-            right.maximum, height, top, width, height, left, top, pixels, full, first,
+            right.maximum,
+            height,
+            top,
+            width,
+            height,
+            left,
+            top,
+            pixels,
+            full,
+            first,
         )
         return info, range(first, first + pixels)
 

@@ -151,9 +151,7 @@ def test_epkowa_offers_what_it_always_did(open_flatbed, name, extra):
 
 
 def test_epkowa_keeps_the_requested_area_at_4800_dpi_across_the_glass(open_flatbed):
-    device = EpsonDevice(
-        {"x-resolution": choice(100, 4800), "y-resolution": choice(100, 2400)}
-    )
+    device = EpsonDevice({"x-resolution": choice(100, 4800), "y-resolution": choice(100, 2400)})
     scanner = open_flatbed(device, "epkowa:interpreter:001:007")
     info, columns = scanner.prepare((0.125, 20, 25.45, 70), (4800, 2400), "color", 8)
     assert columns is None
