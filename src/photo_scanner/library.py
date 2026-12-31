@@ -540,7 +540,8 @@ class Library:
         name, data, old, image = one
         place = self.path(name, f"{image or title_of(name) + self.suffix}.xmp")
         if old and old.parent == place.parent:
-            is_only_spelled = old.name.casefold() == place.name.casefold()
+            is_same_photo = _stem(old.name) == title_of(name)  # it may only get another case
+            is_only_spelled = is_same_photo and old.name.casefold() == place.name.casefold()
             if is_only_spelled or change.is_there(place):  # there may be two for this photo
                 place = old
         temporary = change.stage(place.parent, ".xmp")

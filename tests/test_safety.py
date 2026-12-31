@@ -202,6 +202,15 @@ def test_new_name_must_be_free(app, title):
     assert files(app) == before
 
 
+def test_another_case_takes_everything_along(app):
+    picture(app, "Garden.tif", 1)
+    app.update_photo("Garden", None, "Oma", "1965", ["Ulla"])
+    app.update_photo("Garden", "garden")
+    assert set(files(app)) == {"garden.tif", "garden.tif.xmp"}
+    photo = photos(app)["garden"]
+    assert (photo["note"], photo["taken"], photo["tags"]) == ("Oma", "1965", ["Ulla"])
+
+
 def test_renaming_fails(app, monkeypatch):
     for name in ("House.tif", "House-1.tif", "House-2.tif"):
         picture(app, name, len(name))
