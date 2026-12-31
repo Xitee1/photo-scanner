@@ -287,7 +287,7 @@ function scannerSelect(name, label, options, value, reason) {
 
 /** What was typed stays in the field with the reason why it is refused. */
 const refuse = (name, text) => (reason) => (view.wrong[name] = { text, reason });
-const CHECKED = ['name', 'taken', 'title'];
+const CHECKED = ['name', 'taken', 'title', 'address'];
 /** Whether a name was entered, otherwise the field says so. */
 function hasName(field, text) {
   if (text.trim()) return true;
@@ -2850,8 +2850,8 @@ function networkDialog({ found, isAdding }) {
   const title = t('add_network_scanner');
   return `<div class="dialog steady" role="dialog" tabindex="-1" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
     <div class="address">
-      <label class="field"><span>${t('address')}</span>
-        <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <div class="field"><label><span>${t('address')}</span>
+        <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label></div>
       ${button('add-address', t(isAdding ? 'connecting_to_address' : 'add'), 'filled', {
         attributes: isAdding ? 'disabled' : '',
       })}</div>
@@ -2873,11 +2873,11 @@ function searchNetwork() {
   dialog.socket.onclose = () => setTimeout(() => view.dialog === dialog && searchNetwork(), 2000);
 }
 
-async function addScanner(address) {
+async function addScanner(address, onError) {
   const { dialog } = view;
   dialog.isAdding = true;
   render();
-  const isAdded = (await api('POST', 'network', { address })) !== undefined;
+  const isAdded = (await api('POST', 'network', { address }, onError)) !== undefined;
   dialog.isAdding = false;
   return isAdded;
 }
@@ -3187,7 +3187,8 @@ const actions = {
   async 'add-address'() {
     const { dialog } = view;
     if (dialog.isAdding || !dialog.address.trim()) return;
-    if (await addScanner(dialog.address)) {
+    delete view.wrong.address;
+    if (await addScanner(dialog.address, refuse('address', dialog.address))) {
       dialog.address = '';
       const field = $('[name=address]');
       if (field) field.value = '';
