@@ -1178,7 +1178,7 @@ def test_date_from_the_back(app):
     messages = len(app.events)
     add_note(app)
     assert dated(app) == ("", False, [])
-    assert not app.events[messages:]
+    assert [event["key"] for event in app.events[messages:]] == ["nothing_read"]
     add_note(app, "1996-04")
     assert dated(app) == ("1996-04", True, [])
     assert app.events[-1]["key"] == "date_entered"

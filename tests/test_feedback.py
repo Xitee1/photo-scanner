@@ -1,0 +1,153 @@
+"""One can always see whether something is going on, one test for each way to show it."""
+
+import threading
+from collections.abc import Iterator
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from photo_scanner import export
+from photo_scanner.backs import NOTHING
+from tests import test_browser as browsing
+from tests.test_browser import tile
+from tests.test_folders import put
+from tests.test_service import being_read, draw_photo, photos, scan
+
+pytestmark = browsing.pytestmark
+app, browser, address, page = (  # the fixtures
+    browsing.app,
+    browsing.browser,
+    browsing.address,
+    browsing.page,
+)
+
+
+class Gate:
+    """Lets the calls of a function through one by one."""
+
+    def __init__(self) -> None:
+        self._free = threading.Semaphore(0)
+
+    def hold(self, monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> None:
+        call = getattr(owner, name)
+
+        def wait(*args: object, **options: object) -> object:
+            assert self._free.acquire(timeout=30)
+            return call(*args, **options)
+
+        monkeypatch.setattr(owner, name, wait)
+
+    def open(self, times: int = 1) -> None:
+        self._free.release(times)
+
+
+@pytest.fixture
+def gate() -> Iterator[Gate]:
+    gate = Gate()
+    yield gate
+    gate.open(99)
+
+
+def select(page: Page, *names: str) -> None:
+    for name in names:
+        page.locator(".item", has=tile(page, name)).hover()
+        page.locator(f'.pick[data-value="{name}"]').click()
+
+
+def progress(page: Page):
+    return page.locator("#progress")
+
+
+def test_a_button_works_until_the_answer_is_there(app, page, gate, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    gate.hold(monkeypatch, app, "detect")
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Crop and rotate").click()
+    automatic = page.get_by_role("button", name="Automatic")
+    automatic.click()
+    expect(automatic).to_have_attribute("aria-busy", "true")
+    expect(page.locator(".over .busy")).to_have_text("Detecting the crop")
+    expect(page.locator("#spoken")).to_have_text("Detecting the crop")
+    gate.open()
+    expect(page.locator("#snackbar")).to_contain_text("Crop has not changed")
+    expect(automatic).not_to_have_attribute("aria-busy", "true")
+    expect(page.locator(".over .busy")).to_have_count(0)
+
+
+def test_photos_show_the_work_and_are_counted(app, page, gate, monkeypatch):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    gate.hold(monkeypatch, app, "_find_edges")
+    select(page, "foto-0001", "foto-0002")
+    page.get_by_role("button", name="Detect crop again").click()
+    working = page.locator(".item .busy:not(.waiting)")
+    expect(working).to_have_text(["Detecting the crop"] * 2)
+    expect(progress(page)).to_have_text("Detecting the crop, 0 of 2")
+    gate.open()
+    expect(progress(page)).to_have_text("Detecting the crop, 1 of 2")
+    expect(working).to_have_count(1)
+    page.locator(".item:has(.busy:not(.waiting)) .open").click()
+    crop = page.get_by_role("button", name="Crop and rotate")
+    expect(crop).to_be_disabled()
+    expect(crop).to_have_attribute("title", "Detecting the crop")
+    gate.open()
+    expect(crop).to_be_enabled()
+    expect(progress(page)).to_have_count(0)
+
+
+def test_a_message_shows_what_has_no_other_place(app, page, gate, monkeypatch):
+    put(app, "foto-0001")
+    app.emit_photos()
+    select(page, "foto-0001")
+    page.keyboard.press("Delete")
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    expect(tile(page, "foto-0001")).to_have_count(0)
+    gate.hold(monkeypatch, app, "undo")
+    page.locator("#snackbar").get_by_role("button", name="Undo").click()
+    expect(progress(page)).to_have_text("Undoing")
+    gate.open()
+    expect(tile(page, "foto-0001")).to_be_visible()
+    expect(progress(page)).to_have_count(0)
+
+
+def test_texts_tell_when_they_are_saved(app, page, gate, monkeypatch):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    gate.hold(monkeypatch, app, "update_photo")
+    page.get_by_role("textbox", name="Note").fill("Oma")
+    page.keyboard.press("Tab")
+    state = page.locator(".details [data-saved]")
+    expect(state).to_have_text("Saving")
+    gate.open()
+    expect(state).to_have_text("Saved")
+    expect(state).to_have_text("")
+
+
+def test_a_download_is_counted(app, page, gate, monkeypatch):
+    for number in (1, 2):
+        put(app, f"foto-000{number}", number)
+    app.emit_photos()
+    gate.hold(monkeypatch, export, "jpg")
+    select(page, "foto-0001", "foto-0002")
+    button = page.get_by_role("button", name="Download as JPG")
+    button.click()
+    gate.open()
+    expect(progress(page)).to_have_text("Preparing the download, 1 of 2")
+    expect(button).to_have_attribute("aria-busy", "true")
+    gate.open()
+    expect(progress(page)).to_have_count(0)
+    expect(button).not_to_have_attribute("aria-busy", "true")
+
+
+def test_a_note_tells_as_long_as_it_is_read(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    app._being_read = {"mark": being_read(app, "foto-0001-note-1.tif")}
+    assert photos(app)["foto-0001"]["notes"][0]["reading"]
+    app._on_back("mark", NOTHING)
+    assert not photos(app)["foto-0001"]["notes"][0]["reading"]
