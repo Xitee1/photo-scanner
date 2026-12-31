@@ -35,6 +35,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
   a year or a period like `1960–1965`. Immich and other programs read the text as the description
   and sort the photo by its date.
+- **Reads the date on the back**: a stamp of the photo lab is entered by itself when you scan the
+  back, anything less certain is suggested.
 - **Tags** tell for example albums apart. Immich and digiKam read them as well. Date, tags and notes
   can be added to several photos at once.
 - **Search** over names, notes, tags and dates. Two filters show the photos that still lack a date
@@ -179,6 +181,8 @@ This project is released under the [GPL-3.0](LICENSE). It builds on:
   [hean01/iscan](https://github.com/hean01/iscan), and makes all buttons work.
 - [deep-image-orientation-detection](https://github.com/duartebarbosadev/deep-image-orientation-detection)
   (MIT)
+- [RapidOCR](https://github.com/RapidAI/RapidOCR) with models from
+  [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (both Apache 2.0)
 - [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0)
 
 This is an independent hobby project. It is not affiliated with or endorsed by Epson. Epson's

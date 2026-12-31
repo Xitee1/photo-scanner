@@ -18,6 +18,7 @@ dependencies = [
     "onnxruntime",
     "opencv-python-headless",
     "pyyaml",
+    "rapidocr>=3.10.1",
     "scipy",
     "tifffile",
     "uvicorn[standard]",

@@ -99,7 +99,8 @@ function connect() {
 
 function receive({ type, ...data }) {
   if (type === 'message') {
-    showMessage(t(`message_${data.key}`, data.params), data.undo);
+    const { date: day, ...params } = data.params;
+    showMessage(t(`message_${data.key}`, { ...params, date: day && dateText(day) }), data.undo);
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
     const ratio = `${Math.round(glass().width)} / ${Math.round(glass().height)}`;
@@ -709,7 +710,7 @@ function details(photo) {
     <header>${t('details')}<span class="spacer"></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${input('name', t('name'), photo.name)}
-    ${dateField('details', dateText(photo.taken))}
+    ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
     <label class="field"><span>${t('note_text')}</span>
       <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>
@@ -1306,13 +1307,25 @@ const pad = (value) => String(value).padStart(2, '0');
 const precisionOf = (date) => ['year', 'month', 'day'][date.split('-').length - 1];
 const lastDay = (date) => date + '-12-31'.slice(3 * (date.split('-').length - 1));
 
-const dateField = (place, value) => `<div class="field date">
-    <label><span>${t('taken')}</span>
+/** ``isStamped`` marks a date that comes from the back of the photo, ``suggested`` may be one. */
+const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) => `<div class="field date">
+    <label><span>${t('taken')}${isStamped ? `<i title="${t('stamped')}" aria-label="${t('stamped')}">${icon('stamp')}</i>` : ''}</span>
       <input name="taken" value="${escape(value)}" placeholder=" " autocomplete="off" /></label>
     ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}"`)}
     ${iconButton('picker', 'calendar', t('choose_date'), `data-value="${place}"
       aria-expanded="${view.picker?.place === place}"`)}
-    ${view.picker?.place === place ? picker() : ''}</div>`;
+    ${view.picker?.place === place ? picker() : ''}${
+      suggested.length
+        ? `<div class="suggested" role="group" aria-label="${t('suggested')}">${suggested
+            .map(
+              (day) => `<span class="chip"><button data-action="take-date" data-value="${day}"
+                title="${t('suggested')}">${icon('stamp')}${dateText(day)}</button>
+                <button data-action="dismiss-date" data-value="${day}" title="${t('dismiss')}"
+                  aria-label="${t('dismiss')}">${icon('close')}</button></span>`,
+            )
+            .join('')}</div>`
+        : ''
+    }</div>`;
 
 const pickerPrecision = ({ mode, side, precision }) => (mode === 'period' ? precision[side] : mode);
 
@@ -2194,6 +2207,8 @@ const actions = {
     view.selection.clear();
     return api('POST', 'photos/delete', { names });
   },
+  'take-date': (taken) => api('PATCH', photoPath(view.photo), { taken }),
+  'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
   undo(key) {
     $(`#snackbar [data-undo="${key}"]`)?.remove();
     return api('POST', `undo/${key}`);

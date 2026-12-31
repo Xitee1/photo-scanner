@@ -367,6 +367,11 @@ def _get_spot(name: str, x: Share, y: Share, size: Share) -> dict:
     return {"spot": service.spot(name, x, y, size)}
 
 
+@app.delete("/api/photos/{name}/suggested/{day}", status_code=204)
+def _delete_suggested(name: str, day: str) -> None:
+    service.dismiss_date(name, day)
+
+
 @app.delete("/api/photos/{name}/files/{file}", status_code=204)
 def _delete_file(name: str, file: str) -> None:
     service.delete_file(name, file)

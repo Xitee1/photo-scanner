@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import functools
 import logging
 import re
 import threading
@@ -13,11 +14,13 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from itertools import count
 from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
 
 from photo_scanner import dates, export, images, orientation, processing, settings
+from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.discovery import Search
 from photo_scanner.freshen import Look, Plain, visible
@@ -98,6 +101,33 @@ class _Changed(Exception):
     """The scans of a photo have changed while its master was made."""
 
 
+def _alone[**P, R](change: Callable[P, R]) -> Callable[P, R]:
+    """For methods that read a sidecar and write it again. Nothing may change it in between."""
+
+    @functools.wraps(change)
+    def run(self: "Service", *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return change(self, *args, **kwargs)
+
+    return run
+
+
+def _suggested(sidecar: Sidecar) -> list[str]:
+    """Dates from the notes that the photo does not have and that nobody has refused."""
+    read = [day for entry in sidecar.get("note_scans", []) for day in entry.get("dates", [])]
+    taken, dismissed = sidecar.get("taken", ""), sidecar.get("dismissed", [])
+    return [
+        day for day in dict.fromkeys(read) if day not in dismissed and not taken.startswith(day)
+    ]
+
+
+def _set_taken(sidecar: Sidecar, taken: str) -> None:
+    """A date that somebody has chosen, or none."""
+    if taken != sidecar.get("taken", ""):
+        sidecar.pop("stamped", None)
+    sidecar["taken"] = taken
+
+
 def _same(one: Sidecar, other: Sidecar) -> bool:
     """Whether the master of both has to look the same."""
 
@@ -145,15 +175,19 @@ class Service:
         self._deletions: dict[str, list[str]] = {}  # since the master was made
         self._emptied: dict[str, Path] = {}  # masters of photos without scans, in the trash
         self._alignments: dict[tuple, Alignment | None] = {}
+        self._backs = Reader(self._on_back)
+        self._entered: dict[str, tuple[str, str]] = {}  # photos and dates from stamps, by undo keys
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
 
     def start(self) -> None:
         self.library.trash.clean()
         self.previews.start()
+        self._backs.start()
         self.scanner.start()
 
     def close(self) -> None:
+        self._backs.close()
         self.scanner.close()
 
     # --- State for the browser ---------------------------------------------------------
@@ -261,6 +295,8 @@ class Service:
             "name": photo.name,
             "note": sidecar.get("note", ""),
             "taken": sidecar.get("taken", ""),
+            "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
+            "suggested": _suggested(sidecar),
             "tags": sidecar.get("tags", []),
             "busy": photo.name in self._busy,
             "master": master,
@@ -734,12 +770,74 @@ class Service:
         number = max(photo.notes, default=0) + 1
         path = self.library.folder / f"{name}-note-{number}{self.settings.suffix}"
         self._write(path, images.to_bits(result, entry["depth"]), (dpi, dpi))
-        sidecar = self.library.read_sidecar(self.library.photo(name))
         applied = ("position_mm", "matrix")
         entry = {k: v for k, v in entry.items() if k not in applied} | {"dpi": [dpi, dpi]}
-        sidecar.setdefault("note_scans", []).append({"file": path.name, **entry})
-        self.library.write_sidecar(name, sidecar)
+        with self._lock:
+            sidecar = self.library.read_sidecar(self.library.photo(name))
+            sidecar.setdefault("note_scans", []).append({"file": path.name, **entry})
+            self.library.write_sidecar(name, sidecar)
         self._message("saved", file=path.name)
+        info = path.stat()
+        self._backs.add((path.name, info.st_size, info.st_mtime_ns), result, dpi)
+
+    def _on_back(self, note: tuple[str, int, int], reading: Reading) -> None:
+        """The text on a note was read. The photo may have changed since it was scanned."""
+        if not reading.dates:
+            return
+        with self._lock:
+            found = self._find_note(*note)
+            if not found:
+                return
+            photo, file = found
+            sidecar = self.library.read_sidecar(photo)
+            for entry in sidecar.get("note_scans", []):
+                if entry["file"] == file:
+                    entry["dates"] = reading.dates
+            day = reading.dates[0]
+            # Other notes may tell something else.
+            is_only = _suggested(sidecar) == [day] and not sidecar.get("taken")
+            key = None
+            if reading.sure and is_only:
+                sidecar.update(taken=day, stamped=day)
+                key = f"date-{uuid4().hex}"
+                self._entered[key] = photo.name, day
+            self.library.write_sidecar(photo.name, sidecar)
+        if key:
+            self._message("date_entered", key, name=photo.name, date=day)
+        self.emit_photos()
+
+    def _find_note(self, file: str, size: int, changed: int) -> tuple[Photo, str] | None:
+        """A note by its name, or by its size and time if it was renamed."""
+        renamed = None
+        for photo in self.library.photos().values():
+            for path in photo.notes.values():
+                if path.name == file:
+                    return photo, file
+                info = path.stat()
+                if (info.st_size, info.st_mtime_ns) == (size, changed):
+                    renamed = photo, path.name
+        return renamed
+
+    @_alone
+    def dismiss_date(self, name: str, day: str) -> None:
+        """Do not suggest this date again."""
+        sidecar = self.library.read_sidecar(self._photo(name, calculating=True))
+        sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
+        self.library.write_sidecar(name, sidecar)
+        self.emit_photos()
+
+    @_alone
+    def _take_back_date(self, key: str) -> None:
+        """Undo a date from a stamp. It is not suggested again."""
+        name, day = self._entered.pop(key)
+        photo = self._photo(name, calculating=True)
+        sidecar = self.library.read_sidecar(photo)
+        if not sidecar.get("stamped") == sidecar.get("taken") == day:
+            raise RequestError("cannot_undo")
+        _set_taken(sidecar, "")
+        sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
+        self.library.write_sidecar(name, sidecar)
+        self.emit_photos()
 
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
         scan = Scan(image, tuple(entry["dpi"]), *entry.get("position_mm", (0, 0)))
@@ -1060,6 +1158,7 @@ class Service:
         self.profile.save_settings(new)
         self.emit(self.settings_state())
 
+    @_alone
     def update_photo(
         self,
         name: str,
@@ -1073,7 +1172,7 @@ class Service:
         if note is not None:
             sidecar["note"] = note
         if taken is not None:
-            sidecar["taken"] = self.parse_date(taken)
+            _set_taken(sidecar, self.parse_date(taken))
         if tags is not None:
             sidecar["tags"] = clean_tags(tags)
         if new_name and new_name != name:
@@ -1083,6 +1182,9 @@ class Service:
                 for old, new in self.library.rename(photo, new_name):
                     self.previews.moved(old, new)
                 self._forget(name)
+                for key, (photo_name, day) in self._entered.items():
+                    if photo_name == name:
+                        self._entered[key] = new_name, day
             except FileExistsError as error:
                 raise RequestError("name_exists", name=new_name) from error
             self._rename_entries(sidecar, name, new_name)
@@ -1108,13 +1210,14 @@ class Service:
             raise RequestError("invalid_date")
         return date or ""
 
+    @_alone
     def describe(self, names: list[str], taken: str, note: str, tags: list[str]) -> None:
         """Set the date of several photos and add a note and tags, all only if given."""
         taken = self.parse_date(taken)
         sidecars = {name: self.library.read_sidecar(self._photo(name)) for name in names}
         for name, sidecar in sidecars.items():
             if taken:
-                sidecar["taken"] = taken
+                _set_taken(sidecar, taken)
             if note:
                 sidecar["note"] = "\n".join(filter(None, [sidecar.get("note"), note]))
             if tags:
@@ -1123,6 +1226,7 @@ class Service:
         self._message("described")
         self.emit_photos()
 
+    @_alone
     def turn(self, name: str, degrees: int, file: str | None = None) -> None:
         """Turn a photo with all its scans clockwise, or only one of its notes."""
         photo = self._photo(name)
@@ -1149,6 +1253,7 @@ class Service:
         finally:
             self._moving.discard(name)
 
+    @_alone
     def edit(self, name: str, turn: int, angle: float, crop: list[float]) -> None:
         photo = self._photo(name)
         if not photo.scans:
@@ -1185,6 +1290,7 @@ class Service:
         master = self.library.read_sidecar(self._photo(name)).get("master", {})
         return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
 
+    @_alone
     def freshen(self, names: list[str], look: Look) -> None:
         """Give photos the same settings, with everything at 0 none at all.
 
@@ -1313,7 +1419,10 @@ class Service:
             raise RequestError("cannot_undo") from error
 
     def undo(self, key: str) -> None:
-        """Bring back what was deleted."""
+        """Bring back what was deleted, or take back a date that was entered by itself."""
+        if key in self._entered:
+            self._take_back_date(key)
+            return
         details = self._deleted(key)
         if "photos" in details:
             self._restore_photos(key, details["photos"])
@@ -1461,13 +1570,15 @@ class Service:
     def _merge(self, target: str, *others: str) -> None:
         photos = self.library.photos()
         sidecar = self.library.read_sidecar(photos[target])
-        texts, taken = [sidecar.get("note", "")], [sidecar.get("taken")]
+        texts, dated = [sidecar.get("note", "")], [sidecar]
+        dismissed = sidecar.get("dismissed", [])
         tags = sidecar.get("tags", [])
         moves: list[tuple[Path, Path]] = []
         for photo in (photos[name] for name in others):
             other = self.library.read_sidecar(photo)
             texts.append(other.get("note", ""))
-            taken.append(other.get("taken"))
+            dated.append(other)
+            dismissed = [*dismissed, *other.get("dismissed", [])]
             tags = [*tags, *other.get("tags", [])]
             for group, key, infix in (("scans", "scans", ""), ("notes", "note_scans", "note-")):
                 own_files = getattr(photos[target], group)
@@ -1481,7 +1592,9 @@ class Service:
                         entry = {**entries[path.name], "file": new_path.name}
                         sidecar.setdefault(key, []).append(entry)
         sidecar["note"] = "\n".join(text for text in texts if text)
-        sidecar["taken"] = next(filter(None, taken), "")
+        first = next((one for one in dated if one.get("taken")), {})
+        sidecar |= {"taken": first.get("taken", ""), "stamped": first.get("stamped", "")}
+        sidecar["dismissed"] = list(dict.fromkeys(dismissed))
         sidecar["tags"] = clean_tags(tags)
         self.library.write_sidecar(target, sidecar)
         for path, new_path in moves:

@@ -22,6 +22,9 @@ DATA = {
         },
     },
     "scans": [{"file": "foto-0001-1.tif", "dpi": [2400, 1200], "used": True}],
+    "note_scans": [{"file": "foto-0001-note-1.tif", "dates": ["1996-04"]}],
+    "stamped": "1996-04",
+    "dismissed": ["1998-05", "1996-05-04"],
 }
 
 

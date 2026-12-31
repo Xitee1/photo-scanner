@@ -4,6 +4,8 @@ A date is kept as "1965", "1965-07" or "1965-07-14", a period as two of them: "1
 """
 
 import re
+from dataclasses import dataclass
+from datetime import date as Day
 from datetime import datetime
 
 _YEAR = r"(?P<year>1[89]\d\d|20\d\d)"
@@ -24,7 +26,7 @@ _MONTHS = [
     for names in (
         "januar january",
         "februar february",
-        "märz maerz march",
+        "märz maerz marz mrz march",
         "april",
         "mai may",
         "juni june",
@@ -96,3 +98,89 @@ def from_xmp(value: str) -> tuple[str, datetime] | None:
     if match[2]:
         day = day.replace(hour=int(match[2]) % 24, minute=int(match[3]) % 60)
     return date, day
+
+
+# --- Dates in a longer text ------------------------------------------------------------
+
+FIRST_YEAR, FIRST_SHORT_YEAR = 1900, 1950  # earlier ones are something else
+_BEGIN, _END = r"(?<![\w.,/'-])(?<![.,/-] )", r"(?!\d)(?! ?[.,/-] ?\d)"
+_SHORT = r"'?(?P<y>\d{4}|\d\d)"
+_MONTH = r"(?P<name>[^\W\d_]{3,9})"
+_IN_TEXT = [
+    re.compile(_BEGIN + form + _END)
+    for form in (
+        rf"(?P<a>\d\d?) ?(?P<sign>[./-]) ?(?P<b>\d\d?) ?[./-] ?{_SHORT}",
+        r"(?P<y>\d{4}) ?[./-] ?(?P<month>\d\d?) ?[./-] ?(?P<day>\d\d?)",
+        rf"(?P<day>\d\d?)[. ] ?{_MONTH}[. ,]? ?{_SHORT}",
+        rf"{_MONTH}[. ] ?(?P<day>\d\d?),? (?P<y>\d{{4}})",
+        rf"{_MONTH}[. ,]? ?{_SHORT}",
+        r"(?P<y>\d{4})-(?P<month>\d\d)",
+        rf"(?P<month>\d\d) ?(?P<sign>[./-]) ?{_SHORT}",
+        r"(?P<month>\d)(?P<sign>[./-])(?P<y>\d{4})",
+        r"(?P<month>\d)(?P<sign>/)(?P<y>\d\d)",
+    )
+]
+
+
+@dataclass(frozen=True)
+class Found:
+    dates: list[str]  # several if day and month can be mixed up
+    is_clear: bool  # nobody would read it in another way
+    start: int  # place in the text
+    end: int
+
+
+def _full_year(text: str, today: Day) -> int:
+    """Two digits stand for the last year that is not in the future."""
+    if len(text) == 4:
+        return int(text)
+    century = today.year // 100 * 100
+    return century + int(text) - (100 if century + int(text) > today.year else 0)
+
+
+def _checked(today: Day, short: bool, *numbers: int) -> str | None:
+    """A date if there is such a day and it is neither too early nor in the future."""
+    try:
+        first = Day(*[*numbers, 1, 1][:3])
+    except ValueError:
+        return None
+    if first.year < (FIRST_SHORT_YEAR if short else FIRST_YEAR) or first > today:
+        return None
+    return "-".join(f"{number:02}" for number in numbers)
+
+
+def _in_match(match: re.Match, today: Day) -> tuple[list[str | None], bool]:
+    """What a match may mean, and whether it is clear."""
+    parts = match.groupdict()
+    is_short = len(parts["y"]) == 2
+    year = _full_year(parts["y"], today)
+    if "a" in parts:
+        a, b = int(parts["a"]), int(parts["b"])
+        day_first, month_first = ((year, b, a), (year, a, b))
+        orders = [day_first] if parts["sign"] == "." and b <= 12 else [day_first, month_first]
+        found = [_checked(today, is_short, *order) for order in orders]
+        return found, True
+    month = _month(parts["name"]) if parts.get("name") else int(parts["month"])
+    if not month:
+        return [], False
+    if parts.get("day"):
+        return [_checked(today, is_short, year, month, int(parts["day"]))], True
+    # "04.05" and "Mai 12" may also be a day, and so may "04/15".
+    last_day = 12 if parts.get("sign") == "." else 31
+    is_clear = not is_short or int(parts["y"]) > last_day or int(parts["y"]) == 0
+    return [_checked(today, is_short, year, month)], is_clear
+
+
+def find(text: str, today: Day | None = None) -> list[Found]:
+    """All dates in a text. Numbers without the form of a date do not count."""
+    today = today or Day.today()
+    found: list[Found] = []
+    for form in _IN_TEXT:
+        for match in form.finditer(text):
+            start, end = match.span()
+            if any(start < other.end and other.start < end for other in found):
+                continue
+            meanings, is_clear = _in_match(match, today)
+            if known := list(dict.fromkeys(filter(None, meanings))):
+                found.append(Found(known, is_clear and len(known) == 1, start, end))
+    return sorted(found, key=lambda one: one.start)

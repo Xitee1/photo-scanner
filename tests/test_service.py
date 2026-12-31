@@ -3,6 +3,7 @@
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 
 from photo_scanner import images, orientation, settings
+from photo_scanner.backs import Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.live import LiveView
@@ -752,3 +754,214 @@ def test_photo_is_deleted_while_it_is_scanned(app):
     assert all(len(photo["scans"]) == 1 for photo in found.values())
     old = next(name for name, photo in found.items() if photo["note"])
     assert files(app)[f"{old}-1.tif"] == before["foto-0001-1.tif"]
+
+
+def add_note(app: Service, *days: str, sure: bool = True) -> None:
+    """Scan a note on which these dates are read."""
+    scan(app, "note", "foto-0001")
+    note = max(app.library.photo("foto-0001").notes.values())
+    app._on_back((note.name, 0, 0), Reading(list(days), sure))
+
+
+def dated(app: Service) -> tuple[str, bool, list[str]]:
+    photo = state(app)
+    return photo["taken"], photo["stamped"], photo["suggested"]
+
+
+def test_date_from_the_back(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    messages = len(app.events)
+    add_note(app)
+    assert dated(app) == ("", False, [])
+    assert [event["key"] for event in app.events[messages:]] == ["saved"]
+    add_note(app, "1996-04")
+    assert dated(app) == ("1996-04", True, [])
+    assert app.events[-1]["key"] == "date_entered"
+    key = last_undo(app)
+    app.undo(key)
+    assert dated(app) == ("", False, [])
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(key)
+    add_note(app, "1998-05")
+    assert dated(app) == ("1998-05", True, [])
+    add_note(app, "1999-05-04", "1999-04-05", sure=False)
+    assert dated(app) == ("1998-05", True, ["1999-05-04", "1999-04-05"])
+    app.dismiss_date("foto-0001", "1999-05-04")
+    add_note(app, "1999-05-04")
+    assert dated(app) == ("1998-05", True, ["1999-04-05"])
+    app.update_photo("foto-0001", taken="1999")
+    assert dated(app) == ("1999", False, ["1998-05", "1999-04-05"])
+    app.update_photo("foto-0001", taken="1998-05")
+    assert dated(app) == ("1998-05", False, ["1999-04-05"])
+
+
+def test_date_from_the_back_is_not_entered(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", taken="1996-04-12")
+    add_note(app, "1996-04")
+    assert dated(app) == ("1996-04-12", False, [])  # says the same
+    add_note(app, "1998-05")
+    assert dated(app) == ("1996-04-12", False, ["1998-05"])
+    app.update_photo("foto-0001", taken="")
+    assert dated(app) == ("", False, ["1996-04", "1998-05"])
+    add_note(app, "1996-04")  # the notes do not agree
+    assert dated(app) == ("", False, ["1996-04", "1998-05"])
+
+
+def test_photo_is_renamed_while_its_back_is_read(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    note = app.library.folder / "foto-0001-note-1.tif"
+    mark = note.name, note.stat().st_size, note.stat().st_mtime_ns
+    app.update_photo("foto-0001", "Garden")
+    app._on_back(mark, Reading(["1996-04"], True))
+    assert dated(app) == ("1996-04", True, [])
+    app.update_photo("Garden", "House")
+    app.undo(last_undo(app))
+    assert dated(app) == ("", False, [])
+    app.delete_file("House", "House-note-1.tif")
+    app._on_back(mark, Reading(["1998-04"], True))
+    assert dated(app) == ("", False, [])
+
+
+def test_old_trash_is_erased(app):
+    add_photos(app, "a", "b")
+    app.delete_photos(["a"])
+    app.delete_photos(["b"])
+    folder = app.library.trash.folder
+    old, new = sorted(folder.iterdir())
+    long_ago = datetime.now() - timedelta(days=7, hours=1)
+    old.rename(folder / long_ago.strftime("%Y%m%d-%H%M%S-%f"))
+    (folder / "not from the app").mkdir()
+    app.library.trash.clean()
+    assert sorted(path.name for path in folder.iterdir()) == [new.name, "not from the app"]
+
+
+def test_tells_how_a_scan_has_ended(app):
+    ended = []
+    app.emit = lambda event: ended.append(event) if event.get("phase") == "returning" else None
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.scanner.glass[:] = app.scanner.glass[0, 0]  # nothing on it
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 2)
+    app.scanner.on_line = app.stop
+    scan(app, "photo")
+    results = [(event["failed"], event["stopped"]) for event in ended if "failed" in event]
+    assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]
+
+
+def test_colour_matrix_is_kept_with_the_scans(app):
+    matrix = [1.2663, -0.2157, -0.0506, -0.1412, 1.2428, -0.1016, -0.0028, -0.3303, 1.3331]
+    tinted = draw_photo() * np.float32([1.0, 0.7, 0.5])
+    masters = {}
+    for name, known in (("pale", None), ("true", matrix)):
+        connect(app, replace(LINEAR, matrix=known))
+        app.scanner.lay(tinted, 2)
+        scan(app, "photo")
+        photo = app.photos_state()["photos"][-1]
+        assert photo["scans"][0].get("matrix") == known
+        masters[name] = images.to_float(images.read(app.library.folder / photo["master"]["file"]))
+    pale, true = (master.mean(axis=(0, 1)) for master in masters.values())
+    assert true[0] - true[2] > pale[0] - pale[2] + 0.03  # more colour
+    # The master can be made again without the scanner, the note has its colours already.
+    app.scanner.connected, app.profile = False, None
+    app.turn("foto-0002", 90)
+    wait(app)
+    again = images.to_float(images.read(app.library.folder / "foto-0002.tif"))
+    assert again.mean(axis=(0, 1)) == pytest.approx(true, abs=1e-3)
+    connect(app, replace(LINEAR, matrix=matrix))
+    app.scanner.lay(tinted, 2)
+    scan(app, "note", "foto-0002")
+    assert "matrix" not in photos(app)["foto-0002"]["notes"][0]
+    change_photo(app, color="gray")
+    scan(app, "photo")
+    assert "matrix" not in app.photos_state()["photos"][-1]["scans"][0]
+    (app.library.folder / "foto-0002.tif").unlink()  # the JPG is made from the scan then
+    picture = next(app.jpgs(["foto-0002"]))[1]
+    pixels = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)[..., ::-1] / 255
+    centre = pixels[pixels.shape[0] // 3 : -pixels.shape[0] // 3].mean(axis=(0, 1))
+    assert centre[0] - centre[2] > 0.1
+
+
+ORIGINAL = {"brightness": 0, "contrast": 0, "cast": 0}
+
+
+def test_freshening_up_and_back(app):
+    tinted = draw_photo() * np.float32([0.7, 0.6, 0.45]) + 0.2
+    app.scanner.lay(tinted, 2)
+    scan(app, "photo")
+    path = app.library.folder / "foto-0001.tif"
+    scans = images.read(app.library.folder / "foto-0001-1.tif")
+    print_ = images.read(path)
+    look = app.plain("foto-0001").suggested() | {"spot": app.spot("foto-0001", 0.5, 0.5, 1)}
+    preview = cv2.imdecode(
+        np.frombuffer(app.plain("foto-0001").picture(look), np.uint8), cv2.IMREAD_COLOR
+    )[..., ::-1]
+    app.freshen(["foto-0001"], look)
+    wait(app)
+    fresh = images.read(path)
+    assert np.abs(images.to_float(fresh) - images.to_float(print_)).mean() > 0.05
+    assert state(app)["master"]["freshen"] == look
+    small = images.resize(fresh, preview.shape[1], preview.shape[0])
+    assert np.abs(images.to_float(small) - images.to_float(preview)).mean() < 0.01
+    # After a restart the editor still starts from the print, not from the fresh master.
+    kept = app.plain("foto-0001").picture(look)
+    app._plain.clear()
+    assert app.plain("foto-0001").picture(look) == kept
+    # The next scan is recognised and the photo stays fresh.
+    app.scanner.lay(tinted, 181)
+    scan(app, "auto")
+    assert names_and_scans(app) == {"foto-0001": 2}
+    assert state(app)["master"]["freshen"] == look
+    app.split("foto-0001", "foto-0001-2.tif")
+    wait(app)
+    assert [photo["master"]["freshen"] for photo in photos(app).values()] == [look, look]
+    app.freshen(["foto-0001"], ORIGINAL)
+    wait(app)
+    assert "freshen" not in state(app)["master"]
+    assert np.array_equal(images.read(path), print_)
+    assert np.array_equal(images.read(app.library.folder / "foto-0001-1.tif"), scans)
+
+
+def test_same_look_for_several_photos(app):
+    app.scanner.lay(draw_photo(60, 45), 0, 30, 40)
+    app.scanner.add(draw_photo(60, 45, seed=2), 0, 120, 40)
+    scan(app, "photo")
+    change_photo(app, color="gray")
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    names = ["foto-0001", "foto-0002", "foto-0003"]
+    look = {"brightness": 20, "contrast": 80, "cast": 60, "spot": [70.0, 2.0, 9.5]}
+
+    def calculated(call_names: list[str], look: dict, kept: dict | None) -> set[str]:
+        """The photos whose master was made again."""
+        before = {name: photo["master"]["version"] for name, photo in photos(app).items()}
+        app.freshen(call_names, look)
+        wait(app)
+        after = photos(app)
+        assert all(after[name]["master"].get("freshen") == kept for name in call_names)
+        return {name for name in before if after[name]["master"]["version"] != before[name]}
+
+    prints = files(app)
+    app.freshen(names, ORIGINAL)
+    assert files(app) == prints
+    assert calculated(names[:1], look, look) == {"foto-0001"}
+    assert calculated(names, look, look) == {"foto-0002", "foto-0003"}
+    assert calculated(names, look, look) == set()
+    # The colour cast makes no difference for the grey one, but is kept with it.
+    more = look | {"cast": 90}
+    assert calculated(names, more, more) == {"foto-0001", "foto-0002"}
+    app._hold("foto-0002")  # is being calculated, the others still get the settings
+    app.freshen(names, ORIGINAL)
+    app._release("foto-0002")
+    assert "photo_busy" in [event.get("key") for event in app.events]
+    wait(app)
+    assert [name for name in names if "freshen" in photos(app)[name]["master"]] == ["foto-0002"]
+    # With everything at 0 the picked colour does not matter.
+    assert calculated(names, look | ORIGINAL, None) == {"foto-0002"}
+    now = files(app)
+    assert all(now[f"{name}.tif"] == prints[f"{name}.tif"] for name in names)

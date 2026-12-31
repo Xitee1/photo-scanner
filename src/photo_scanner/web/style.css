@@ -408,6 +408,35 @@ input[type='range'] {
 .date:has(input:placeholder-shown) > [data-action='clear-date'] {
   display: none;
 }
+.date label i {
+  display: inline-block;
+  vertical-align: top;
+  margin-left: 4px;
+}
+.date label i .icon {
+  position: static;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--primary);
+}
+.suggested {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.suggested button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.suggested button:first-child {
+  margin: 0 2px 0 -4px;
+}
+.suggested .icon {
+  position: static;
+}
 .picker {
   margin-top: 8px;
   padding: 12px;
