@@ -169,9 +169,10 @@ def spots(new: Look, corners: np.ndarray, old: Look) -> list[float] | None:
     return _spots(part, there * (level[0] / max(level[1], 1e-3)), mask)
 
 
-def is_same(new: Look, corners: np.ndarray, old: Look) -> bool:
-    """Whether a photo was scanned lying this way. The smallest difference is enough for a no."""
+def is_same(new: Look, corners: np.ndarray, old: Look) -> bool | None:
+    """Whether a photo was scanned lying this way. The smallest difference is enough for a no. None
+    if there is nothing to compare, it may still be the same photo then."""
     found = spots(new, corners, old)
     if found:
         log.info("a similar photo is different at %s places, %.1f mm²", len(found), sum(found))
-    return found == []
+    return None if found is None else not found

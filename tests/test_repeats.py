@@ -88,14 +88,15 @@ def moved_hand(photo: np.ndarray) -> np.ndarray:
     return other
 
 
-def test_a_similar_photo_is_a_new_one(app):
+@pytest.mark.parametrize("kind", ["photo", "auto"])
+def test_a_similar_photo_is_a_new_one(app, kind):
     lay_together(app, (ONE, 80, 100, 0))
-    scan(app, "photo")
+    scan(app, kind)
     lay_together(app, (moved_hand(ONE), 80, 100, 0))
-    scan(app, "photo")
+    scan(app, kind)
     assert not troubles(app) and names_and_scans(app) == {"foto-0001": 1, "foto-0002": 1}
     lay_together(app, (ONE, 80, 60, 0), (moved_hand(ONE), 80, 150, 0))
-    scan(app, "photo")
+    scan(app, kind)
     assert asked(app) == [("already_scanned_n", ["foto-0001", "foto-0002"])]
 
 

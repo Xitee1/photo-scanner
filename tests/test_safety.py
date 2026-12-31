@@ -97,9 +97,9 @@ def taken(app, monkeypatch) -> list[bytes]:
     """The pixels of every scan as the scanner has sent them."""
     found, take = [], Service._take
 
-    def remember(self, request, image, *others):
+    def remember(self, request, image, *others, **options):
         found.append(pixels(image))
-        take(self, request, image, *others)
+        take(self, request, image, *others, **options)
 
     monkeypatch.setattr(Service, "_take", remember)
     return found

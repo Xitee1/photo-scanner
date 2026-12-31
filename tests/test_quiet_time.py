@@ -274,7 +274,7 @@ def test_tells_that_a_scanner_sends_nothing(app, monkeypatch):
     app.request(Request("photo"))  # now the app knows how long this scanner takes
     until(lambda: app.scanner_state()["phase"] == "idle" and app.photos_state()["photos"])
     monkeypatch.setattr(times, "SPARE_SECONDS", 0.5)
-    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: {})  # same glass again
+    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: ({}, {}))  # same glass again
     (app.folder / "pauses").touch()
     process = app.scanner._process
     app.request(Request("photo"))
@@ -347,7 +347,7 @@ def test_a_scan_with_missing_lines_is_not_used(app):
 
 
 def test_every_scan_waits_for_the_carriage(app, monkeypatch):
-    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: {})  # same glass again
+    monkeypatch.setattr(app, "_find_scanned", lambda request, seen: ({}, {}))  # same glass again
     for _ in range(2):
         app.request(Request("photo"))
         until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
