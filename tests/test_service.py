@@ -22,7 +22,7 @@ from photo_scanner.scanner import Area, Found, ScannerError, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
-from tests.conftest import DPI, all_files, lay_out, place, until
+from tests.conftest import DPI, all_files, lay_out, place, soon, until
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -1680,6 +1680,47 @@ def test_a_question_does_not_outlive_what_it_is_about(app, monkeypatch, reason):
     app.scan_anyway(question)
     assert app.scanner_state()["phase"] == "idle"
     assert sum(len(photo["scans"]) for photo in app.photos_state("")["photos"]) == 1
+
+
+@pytest.mark.parametrize("phase", ["searching", "returning"])
+def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase):
+    drive, asked, look = threading.Event(), threading.Event(), app.library.usual.look
+
+    def hang() -> str:
+        asked.set()
+        assert drive.wait(60)
+        return look()
+
+    go_on = threading.Event()
+    app.scanner.lay(draw_photo(), 2)
+    if phase == "searching":
+        app.scanner.on_line = lambda: go_on.wait(60)
+    else:
+        app.profile.return_seconds = 3
+    app.request(Request("photo"))
+    until(lambda: app.scanner_state()["phase"] == phase, app.scanner_state)
+    if phase == "returning":
+        app.request(Request("photo"))  # waits for the carriage
+    monkeypatch.setattr(app.library.usual, "look", hang)
+    looking = threading.Thread(target=app.look_at_library)
+    looking.start()
+    try:
+        assert asked.wait(20)
+        soon(app.stop, 5)
+        state = app.scanner_state()
+        assert state["stopping"] if phase == "searching" else not state["queued"]
+        go_on.set()
+        until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state, 20)
+        assert not app.scanner_state()["stopping"] and looking.is_alive()
+    finally:
+        go_on.set()
+        drive.set()
+        looking.join()
+    wait(app)
+    assert len(photos(app)) == (phase == "returning")
+    app.scanner.on_line = lambda: None
+    scan(app, "photo")  # is not stopped as well
+    assert len(photos(app)) == 1 + (phase == "returning")
 
 
 def test_a_scan_goes_on_after_the_carriage_is_back(app):

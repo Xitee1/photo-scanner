@@ -517,6 +517,9 @@ class Service:
         self._question: Question | None = None
         self._candidates: list[str] = []  # photos that an automatic scan may belong to
         self._lock = threading.RLock()
+        # Whoever holds the other one may wait for the drive, but a scan has to be stopped at once.
+        # So this one is for its state, and nobody waits for anything else while it is held.
+        self._scan_lock = threading.RLock()
         # These do not wait for each other. A photo has never more than one job of a kind, and all
         # change its sidecar only for a moment, while they hold the lock.
         self._recognising, self._saving, self._notes = map(queue, ("recognise", "save", "notes"))
@@ -1410,19 +1413,20 @@ class Service:
                 if not is_waiting:
                     request = self._with_folder(self._find_last(request))
             self._end_question()
-            if self._status["phase"] == "returning":
-                self._queued = request
-                self._find_candidates(request)
-                self.emit(self.scanner_state())
-                return
-            if self._status["phase"] != "idle":
-                raise RequestError("scanner_busy")
-            self._current = request
-            self._outlines = []
-            self._troubles = [one for one in self._troubles if one["key"] in WAITING]
-            self.live.clear(self.profile.glass)
-            self._done = 0.0
-            self._set_status("searching", kind=request.kind)
+            with self._scan_lock:
+                if self._status["phase"] == "returning":
+                    self._queued = request
+                    self._find_candidates(request)
+                    self.emit(self.scanner_state())
+                    return
+                if self._status["phase"] != "idle":
+                    raise RequestError("scanner_busy")
+                self._current = request
+                self._outlines = []
+                self._troubles = [one for one in self._troubles if one["key"] in WAITING]
+                self.live.clear(self.profile.glass)
+                self._done = 0.0
+                self._set_status("searching", kind=request.kind)
         self._find_candidates(request)
         threading.Thread(target=self._run, args=(request,), daemon=True, name="scan").start()
 
@@ -1495,7 +1499,7 @@ class Service:
 
     def stop(self) -> None:
         """Stop the running scan, or forget the one that waits for the carriage."""
-        with self._lock:
+        with self._scan_lock:
             if self._status["phase"] == "returning":
                 self._queued = None
             elif self._status["phase"] != "idle":
@@ -1530,13 +1534,13 @@ class Service:
         if not (self._has_ended.is_set() and (stopped or failed)):  # or the next start tells it
             with contextlib.suppress(OSError):
                 self._running.unlink(missing_ok=True)
-        with self._lock:
+        with self._scan_lock:
             self._current = None
             self._stopping = False
             details = {"stopped": stopped, "failed": failed, "asks": bool(self._question)}
             self._set_status("returning", kind=request.kind, **details)
         time.sleep(self.profile.return_seconds)
-        with self._lock:
+        with self._scan_lock:
             queued, self._queued = self._queued, None
             # The next photo can be placed, unless it was already.
             self._set_status("idle", ready=not (queued or stopped or failed))
@@ -3405,7 +3409,8 @@ class Service:
         versions that were shown with the question."""
         with self._lock:
             names = self._from_one_folder(names)
-            running = self._current and self._current.photo
+            current = self._current  # the scan may end at any time
+            running = current and current.photo
             photos = self._photos(names, calculating=[running])
             if running in names and self._is_busy(running):
                 raise RequestError("photo_busy", name=running)
