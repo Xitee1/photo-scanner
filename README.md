@@ -209,8 +209,9 @@ programs add to it are kept.
 
 ```sh
 uv sync
-uv run pytest
 uv run ruff check
+uv run ruff format --check
+uv run pytest
 docker build -t photo-scanner .
 ```
 
