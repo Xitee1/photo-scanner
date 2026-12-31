@@ -43,8 +43,9 @@ class Device:
         if (folder / "hangs").exists():
             time.sleep(600)
         on_start(self.part.shape[1], self.part.shape[0], 3, 8)
+        written = self.part[:-9] if (folder / "short").exists() else self.part
         with open(path, "wb", buffering=0) as file:
-            for lines in np.array_split(self.part, 8):
+            for lines in np.array_split(written, 8):
                 time.sleep(0.03)
                 if should_stop():
                     note("end")
@@ -54,8 +55,6 @@ class Device:
                 if (folder / "fails").exists() and len(self.part) < 800:
                     note("end")
                     raise SaneError("Invalid argument")
-            if (folder / "short").exists():
-                file.truncate(self.part.nbytes - self.part[:9].nbytes)
         note("end")
         return len(self.part)
     def close(self):
