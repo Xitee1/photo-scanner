@@ -1,11 +1,14 @@
-FROM debian:trixie-slim AS driver
+# The versions are fixed, so that the same commit always makes the same app.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS driver
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl gettext libltdl-dev libpng-dev \
     libsane-dev libusb-1.0-0-dev libxml2-dev patch pkg-config
 COPY docker/ /build/docker/
 RUN /build/docker/build-driver.sh
 
-FROM debian:trixie-slim AS model
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS model
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
 # Orientation model (MIT licence): github.com/duartebarbosadev/deep-image-orientation-detection
 RUN curl -fsSL --retry 3 -o /orientation.onnx \
@@ -24,7 +27,7 @@ RUN curl -fsSL --retry 3 -o /rapidocr.zip \
     && mv PP-OCRv6_rec_small.onnx /text-recognition.onnx \
     && mv /rapidocr/rapidocr-3.10.1.dist-info/licenses/LICENSE /text.LICENSE
 
-FROM python:3.13-slim-trixie
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 LABEL org.opencontainers.image.source="https://github.com/Xitee1/photo-scanner" \
     org.opencontainers.image.licenses="GPL-3.0-or-later"
 # Cameras are left out, and backends must not search the network. The app opens network scanners
@@ -39,7 +42,6 @@ RUN apt-get update \
     && sed -i 's/^#discovery = enable/discovery = disable/' /etc/sane.d/airscan.conf \
     && sed -i 's/^net autodiscovery/#&/' /etc/sane.d/*.conf \
     && echo 'networking=no' >> /etc/sane.d/pixma.conf
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY --from=driver /out/ /
 COPY --from=model /*.onnx /*.LICENSE /usr/share/photo-scanner/
 COPY docker/test-scanner/ /usr/share/photo-scanner/test-scanner/
@@ -47,9 +49,11 @@ COPY docker/test-scanner/ /usr/share/photo-scanner/test-scanner/
 WORKDIR /app
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never PATH="/app/.venv/bin:$PATH"
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-install-project
 COPY src/ src/
-RUN uv sync --frozen --no-dev --no-editable
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-editable
 
 EXPOSE 8330
 CMD ["photo-scanner"]

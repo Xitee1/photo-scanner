@@ -19,6 +19,7 @@ jobs:
         with:
           load: true
           tags: photo-scanner
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       # The default builder is the one that knows the image from the step before.
@@ -34,8 +35,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Push the image that was tested
-        uses: docker/build-push-action@v7
-        with:
-          push: true
-          tags: ghcr.io/xitee1/photo-scanner:latest
-          cache-from: type=gha
+        run: |
+          for tag in "commit-${GITHUB_SHA::7}" latest; do
+            docker tag photo-scanner "ghcr.io/xitee1/photo-scanner:$tag"
+            docker push "ghcr.io/xitee1/photo-scanner:$tag"
+          done
