@@ -453,6 +453,7 @@ class Merged:
     id: str
     before: dict  # its texts and marks
     after: dict  # its texts since then
+    was_kept: bool  # its raw scans, since then
     key: str | None  # of the masters and sidecars of the others in the trash
     rest: dict[str, tuple[str | None, str | None]]  # their names, by the photos
     # Of every scan and note by the photos: its group, its old and new name, and its capture
@@ -4745,8 +4746,9 @@ class Service:
         self._ask_rebuild(target)
         self.emit_photos()
         undo, texts = f"merged-{uuid4().hex}", _described(sidecar)
+        is_kept = sidecar.get("keep_scans", False)
         self._merged[undo] = Merged(
-            target, own_id, _merging(before), texts, key, names, moved, finished
+            target, own_id, _merging(before), texts, is_kept, key, names, moved, finished
         )
         self._message("merged", undo, n=len(others) + 1, name=target)
 
@@ -4793,6 +4795,9 @@ class Service:
                     others[other][group].append(old[file] | turn)
                 elif entry:  # a note may have been read meanwhile
                     others[other][group].append({**entry, "file": file})
+        if sidecar.get("keep_scans") and not merged.was_kept:  # it was meant for all of them
+            for data in (merged.before, *others.values()):
+                data["keep_scans"] = True
         sidecar |= merged.before
         sidecar |= {group: list(known.values()) for group, known in entries.items()}
         with self._change(masters=[name, *others]) as change:
@@ -4802,8 +4807,8 @@ class Service:
                 master, own_sidecar = merged.rest[other]
                 if master:
                     change.move(trash.file(merged.key, master), self.library.path(other, master))
-                if own_sidecar:
-                    old = trash.file(merged.key, own_sidecar)
+                if own_sidecar or data.get("keep_scans"):
+                    old = trash.file(merged.key, own_sidecar) if own_sidecar else None
                     self.library.put_sidecar(change, other, data, old, master)
             self._put_sidecar(change, photo, sidecar)
             if merged.key:

@@ -329,6 +329,28 @@ def test_takes_photos_apart_that_were_combined(app, is_early):
         app.undo(merged["undo"])
 
 
+def test_photos_that_are_taken_apart_keep_their_raw_scans(app):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+
+    def undo_combining(keep: bool | None) -> list[bool]:
+        app.events.clear()
+        app.merge(["foto-0001", "foto-0002"])
+        if keep is not None:
+            app.keep_scans(["foto-0001"], keep)
+        [merged] = [event for event in app.events if event["key"] == "merged"]
+        app.undo(merged["undo"])
+        wait(app)
+        return [photo["keep_scans"] for photo in photos(app).values()]
+
+    assert undo_combining(None) == [False, False]
+    assert undo_combining(True) == [True, True]
+    app.keep_scans(["foto-0001"], False)
+    assert undo_combining(None) == [False, True]  # only one of them had it before
+    assert undo_combining(True) == [False, True]
+
+
 def test_does_not_take_a_photo_apart_that_was_described(app):
     for seed in (1, 2):
         app.scanner.lay(draw_photo(seed=seed), 2)
