@@ -28,6 +28,7 @@ class Unsaved:
     options: dict
     folder: str  # the base of the folders with photos
     version: int  # different for every scan
+    library: str = ""  # the id of the base, another drive may be there later
     place: str = ""  # the folder for the photo, from the base
     photo: str | None = None  # None until it is clear which one it is
     after: int | None = None  # version of the scan that it follows, it belongs to the same photo
@@ -79,6 +80,9 @@ class Shelf:
     def last_version(self) -> int:
         names = [path.stem for path in self._folder.glob("[!.]*.npy")]
         return max((int(name) for name in names if name.isdecimal()), default=0)
+
+    def versions(self) -> set[int]:
+        return {int(path.stem) for path in self._folder.glob("[!.]*.json") if path.stem.isdecimal()}
 
     def remove(self, scan: Unsaved) -> None:
         self.left.add(scan.version)

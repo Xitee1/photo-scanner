@@ -14,7 +14,7 @@ from photo_scanner import changes, images, service, settings, trash
 from photo_scanner.changes import Unsettled
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
-from tests.test_service import LINEAR, connect
+from tests.test_service import LINEAR, begin_here, connect
 
 app = drawn.app  # the fixture
 STEPS = ("rename", "replace", "unlink", "rmdir", "mkdir", "write_text", "open")
@@ -178,6 +178,7 @@ def test_nothing_is_lost(app, monkeypatch, tmp_path, name, how):
         monkeypatch.setattr(settings, "PHOTOS_DIR", folder)
         monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / f"config {number}")
         one = start()
+        begin_here(one)
         for photo, first in (("a", 10), ("b", 20)):
             put(one, photo, first)
         one.open_library()

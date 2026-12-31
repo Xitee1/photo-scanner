@@ -634,13 +634,17 @@ function renderSide() {
  * asked, it can go on.
  */
 function scanTrouble(trouble) {
-  const { question } = server.scanner;
-  const gone = trouble.key === 'scan_waits' && view.folder !== null ? trouble.params.folder : null;
+  const { question, wrong } = server.scanner;
+  const { key, params } = trouble;
+  const canMove = ['scan_waits', 'scan_elsewhere'].includes(key) && view.folder !== null;
+  const gone = key === 'scan_waits' ? params.folder : undefined;
   const resolve = (action, label, value) =>
-    button(action, t(label), 'outlined resolve', { attributes: `data-value="${escape(value)}"` });
+    button(action, t(label), 'outlined resolve', {
+      attributes: value === undefined ? '' : `data-value="${escape(value)}"`,
+    });
   return `${troubleBox(escape(messageText(trouble)))}
-    ${gone === null ? '' : resolve('save-here', 'save_here', gone)}
-    ${trouble.key === question?.keys.at(-1) ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
+    ${canMove && !wrong ? resolve('save-here', 'save_here', gone) : ''}
+    ${key === question?.keys.at(-1) ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
 }
 
 /** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
@@ -693,7 +697,7 @@ function wrongFolder() {
   const { wrong, needs_restart: needsRestart } = server.scanner;
   const text = t(`message_folder_${wrong}`) + (needsRestart ? ` ${t('restart_app')}` : '');
   return `${troubleBox(text)}
-    ${wrong === 'away' ? '' : button('use-library', t('use_folder'), 'outlined resolve')}`;
+    ${wrong === 'away' ? '' : button('ask-library', t(wrong === 'new' ? 'start_here' : 'use_folder'), 'outlined resolve')}`;
 }
 
 /** The folder of the running scan or for new ones, if somebody could take it for another one. */
@@ -3322,8 +3326,17 @@ const actions = {
   },
 
   folder: (folder) => goTo(folder),
-  'use-library': () => api('PUT', 'folder/usual'),
   'scan-anyway': (question) => api('POST', 'scans/anyway', { question }),
+  'ask-library'() {
+    const { waiting: n } = server.scanner;
+    if (!n) return actions['use-library']();
+    const text = t(n === 1 ? 'photos_wait_one' : 'photos_wait', { n });
+    view.dialog = { kind: 'confirm', title: `${t('use_folder')}?`, text, action: 'use-library', label: t('use_folder') };
+  },
+  'use-library'() {
+    view.dialog = null;
+    return api('PUT', 'folder/usual');
+  },
   'save-here': (gone) => api('PUT', 'scans/waiting', { gone, folder: view.folder }),
   'scan-here': () => scanTo(view.folder),
   menu: () => (view.menu = !view.menu),

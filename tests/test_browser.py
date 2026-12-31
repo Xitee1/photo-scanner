@@ -940,3 +940,32 @@ def test_says_which_dates_are_dropped(app, page):
     dialog.get_by_role("button", name="Combine").click()
     until(lambda: list(photos(app)) == ["a"], "they are not combined")
     assert photos(app)["a"]["taken"] == "1980"
+
+
+def test_asks_before_another_folder_is_used_while_photos_wait(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    folder, drives = app.library.folder, []
+
+    def pull_out() -> None:
+        if not drives:
+            drives.append(folder.rename(folder.with_name("drive")))
+            folder.mkdir()
+
+    app.scanner.on_line = pull_out
+    app.scanner.lay(draw_photo(seed=7), 2)
+    scan(page, app)
+    side = page.locator("#side")
+    side.get_by_role("button", name="Use this folder").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("1 photo still waits")
+    dialog.get_by_role("button", name="Cancel").click()
+    assert app.wrong == "empty"
+    side.get_by_role("button", name="Use this folder").click()
+    dialog.get_by_role("button", name="Use this folder").click()
+    expect(side.get_by_role("alert").filter(has_text="waits on the computer")).to_be_visible()
+    expect(side.get_by_role("alert")).to_have_count(1)
+    assert not list(folder.glob("*.tif"))
+    side.get_by_role("button", name="Save here").click()
+    expect(side.get_by_role("alert")).to_have_count(0)
+    expect(tile(page, "foto-0001")).to_be_visible()

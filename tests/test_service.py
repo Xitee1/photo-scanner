@@ -113,6 +113,13 @@ def connect(app: Service, capabilities: Capabilities, name: str = "drawn") -> No
     app._on_scanner(Found(name, name, f"{name}:0"), capabilities)
 
 
+def begin_here(app: Service) -> None:
+    """The empty folder is the right one. Nothing goes on in the background after this."""
+    app.library.usual.use()
+    app.wrong = ""
+    assert app.open_library()
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch) -> Iterator[Service]:
     gc.collect()  # the pictures of the test before take much memory
@@ -124,7 +131,7 @@ def app(tmp_path, monkeypatch) -> Iterator[Service]:
     app._masters.start()
     connect(app, LINEAR)
     change_photo(app, dpi_x=600, dpi_y=300)
-    app.open_library()
+    begin_here(app)
     yield app
     app._masters.close()  # its threads would keep everything in the memory
     if isinstance(app.scanner, DrawnScanner):  # those of the previews never end

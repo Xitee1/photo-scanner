@@ -135,7 +135,7 @@ class AnswerBody(BaseModel):
 
 
 class WaitingBody(BaseModel):
-    gone: str
+    gone: str | None = None  # they wait for this folder, or for another drive
     folder: str
 
 
@@ -440,7 +440,7 @@ def _put_note(body: NoteBody) -> None:
 
 @app.put("/api/scans/waiting", status_code=202)
 def _put_waiting(body: WaitingBody) -> None:
-    """Scans whose folder is gone go to another one."""
+    """Scans whose folder or drive is gone go to another one."""
     service.save_here(body.gone, body.folder)
 
 

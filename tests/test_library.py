@@ -11,7 +11,9 @@ from photo_scanner.settings import Settings
 
 @pytest.fixture
 def library(tmp_path) -> Library:
-    return Library(tmp_path / "photos", ".tif")
+    library = Library(tmp_path / "photos", ".tif")
+    library.usual.use()
+    return library
 
 
 def touch(library: Library, *names: str) -> None:

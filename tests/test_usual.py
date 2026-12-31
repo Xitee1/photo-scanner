@@ -9,7 +9,7 @@ from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.usual import sees_new_mounts
 from tests import test_service as drawn
 from tests.conftest import until
-from tests.test_service import LINEAR, connect, draw_photo, photos, scan, wait
+from tests.test_service import LINEAR, connect, draw_photo, photos, scan, troubles, wait
 
 app = drawn.app  # the fixture
 
@@ -137,12 +137,89 @@ def test_folder_was_moved_with_everything_in_it(app, tmp_path, monkeypatch):
     assert not again.wrong and again.destination == "Oma"
 
 
-def test_first_start(app):
-    """Nobody is asked anything, and an empty folder stays empty until there is a scan."""
-    assert not app.wrong and not list(app.library.folder.iterdir())
-    again = start(app)
-    assert not again.wrong and not list(app.library.folder.iterdir())
-    again.close()
+@pytest.fixture
+def first(tmp_path, monkeypatch) -> Service:
+    """The app is started for the first time."""
+    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "first" / "photos")
+    monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "first" / "config")
+    app = Service(lambda event: None)
+    connect(app, LINEAR)
+    return app
+
+
+def test_first_start_with_an_empty_folder(first):
+    """A drive may be missing there as well, so somebody is asked once."""
+    assert first.scanner_state()["wrong"] == "new"
+    with pytest.raises(RequestError, match="folder_new"):
+        first.request(Request("photo"))
+    assert not list(first.library.folder.iterdir())
+    first.use_library()
+    assert not first.wrong and first.library.usual.known
+    assert not Service(lambda event: None).wrong
+
+
+def test_first_start_with_photos_of_somebody_else(first):
+    (first.library.folder / "a.tif").touch()
+    assert not Service(lambda event: None).wrong
+
+
+def test_choice_of_the_folder_must_be_written_down(first, monkeypatch):
+    """Otherwise the app would not notice the next time that the drive is missing."""
+
+    def full(*args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(settings, "save", full)
+    with pytest.raises(OSError):
+        first.use_library()
+
+
+def waiting(app: Service) -> Path:
+    """The drive goes away during a scan. Returns where it is."""
+    in_album(app)
+    app.scanner.lay(draw_photo(seed=7), 0)
+    drives = []
+    app.scanner.on_line = lambda: drives or drives.append(unmount(app))
+    scan(app, "photo")
+    app.scanner.on_line = lambda: None
+    return drives[0]
+
+
+@pytest.mark.parametrize("is_restarted", [False, True])
+def test_waiting_scan_belongs_to_its_drive(app, tmp_path, is_restarted):
+    drive = waiting(app)
+    assert app.scanner_state()["waiting"] == 1  # it is told before another folder is used
+    if is_restarted:
+        app = start(app)
+        for _ in range(2):  # it is still told when the app has looked again
+            assert troubles(app) == ["not_saved"] and app.scanner_state()["waiting"] == 1
+            with pytest.raises(OSError):
+                app.try_again()
+    app.use_library()
+    until(lambda: "scan_elsewhere" in troubles(app))
+    wait(app)
+    assert not list(app.library.folder.glob("*.tif")) and len(app._late()) == 1
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    state = app.photos_state("")
+    assert [photo["name"] for photo in state["photos"]] == ["foto-0001"] and not state["pending"]
+    here = app.library.folder.rename(tmp_path / "laptop")
+    drive.rename(app.library.folder)
+    app.look_at_library()
+    assert app.wrong == "former" and not app.scanner_state()["needs_restart"]
+    app.use_library()
+    until(lambda: not app._late() and len(app.library.photos("Oma")) == 2)
+    wait(app)
+    assert not troubles(app) and len(list(here.glob("*-1.tif"))) == 1
+
+
+def test_waiting_scan_is_saved_here_if_somebody_wants_that(app):
+    waiting(app)
+    app.use_library()
+    until(lambda: "scan_elsewhere" in troubles(app))
+    app.save_here(None, "")
+    wait(app)
+    assert list(photos(app)) == ["foto-0001"] and not app._late() and not troubles(app)
 
 
 @pytest.mark.parametrize("is_empty", [False, True])

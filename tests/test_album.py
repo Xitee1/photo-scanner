@@ -13,7 +13,9 @@ from tests.test_library import touch
 
 @pytest.fixture
 def library(tmp_path) -> Library:
-    return Library(tmp_path / "photos", ".tif")
+    library = Library(tmp_path / "photos", ".tif")
+    library.usual.use()
+    return library
 
 
 @pytest.fixture

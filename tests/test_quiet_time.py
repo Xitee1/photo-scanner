@@ -115,6 +115,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(usb, "devices", lambda: dict(ports))
     app = Service(lambda event: None)
     app.ports, app.folder = ports, tmp_path
+    app.use_library()
     app.start()
     end = time.monotonic() + 20
     while not app.scanner.connected:

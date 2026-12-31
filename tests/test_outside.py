@@ -125,6 +125,7 @@ def use_app(port: int) -> None:
         except OSError:
             assert time.monotonic() < end
             time.sleep(0.1)
+    api(port, "PUT", "api/folder/usual")  # the empty one is right
     state = {}
 
     def wait(is_done) -> None:

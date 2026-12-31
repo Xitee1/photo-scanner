@@ -168,6 +168,7 @@ class Folders(BaseModel):
     with_trash: list[str] = []  # may hold deleted files, beside the base
     renaming: list[str] = []  # the old and the new name, as long as not everything knows it
     usual: str = ""  # the id of the base, see usual.py
+    former: list[str] = []  # those of the ones before, their drives may come back
 
 
 def own(path: Path) -> None:

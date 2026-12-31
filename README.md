@@ -113,7 +113,7 @@ docker compose up -d
 Then open <http://localhost:8330>.
 
 The folder can be a network drive. If it is not mounted, the app takes no scans, so none of them end
-up on the computer. With `:rslave` it goes on by itself as soon as the drive is there. Without it, the
+up on the computer. At the first start the app only asks if an empty folder is the right one. With `:rslave` it goes on by itself as soon as the drive is there. Without it, the
 app has to be restarted then.
 
 Other web pages cannot use the app or read from it. It answers under every IP address, under names

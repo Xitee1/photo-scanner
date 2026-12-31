@@ -27,12 +27,14 @@ class Usual:
         self._base = base  # of the folders with photos
         self._hidden = hidden  # the name of the folder for the file
         self.known = ""  # the id of the usual folder, empty as long as there was none
+        self.former: list[str] = []  # the ids of those before
         self.had_photos = False  # there were some before the app knew about ids
         self.remember: Callable[[str], None] = lambda known: None
         self._lock = threading.Lock()  # many files may be written at once
 
     def look(self) -> str:
-        """An empty text if it is the usual one, otherwise "empty" or "other".
+        """An empty text if it is the usual one, otherwise what it is: "empty", "former" if it was
+        the usual one before, "other", or "new" if the app knows none yet and this one is empty.
 
         Raises OSError if this cannot be found out.
         """
@@ -41,9 +43,11 @@ class Usual:
         own = self._read()
         if own and own == (self.known or own):
             return ""
-        if self.known or (is_empty and self.had_photos):
-            return "empty" if is_empty else "other"
-        return ""
+        if own and own in self.former:
+            return "former"
+        if self.known or self.had_photos:
+            return "empty" if is_empty else "other" if self.known else ""
+        return "new" if is_empty else ""
 
     def check(self) -> None:
         """Comes before everything that is written. The first time makes it the usual one."""
@@ -61,6 +65,8 @@ class Usual:
             path = self._base / self._hidden / _ID
             make_folder(path.parent)
             write_safely(path, own)
+        former = [*self.former, *([self.known] if self.known else [])]
+        self.former = [one for one in dict.fromkeys(former) if one != own]
         self.known = own
         self.remember(own)
 
