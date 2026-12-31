@@ -116,6 +116,9 @@ class ScanEntry(TypedDict, total=False):
     camera_setup: str  # when the white sheet was photographed
     no_size: bool  # nobody knows how large the photo is, so the mm are only a guess
     unclear: bool  # the photo is not where it should be after the white sheet
+    more: bool  # there may be another photo beside it, until somebody says that there is none
+    part: int  # which of the photos in the file it is, and how many there are
+    parts: int
     finished: bool  # a note, it is shown with an even light
 
 

@@ -1295,6 +1295,14 @@ const imports = createImports({
   },
   waiting: () => server.scanner.imports?.waiting ?? [],
   failed: () => server.scanner.imports?.failed ?? [],
+  made: () => server.scanner.imports?.made ?? {},
+  /** There may be more photos in a picture than one, and some of them may be left out. */
+  done({ n, photos, left }) {
+    let text = photos === 1 ? 'imported_photo' : photos === n ? 'imported_photos' : 'imported_from';
+    if (!photos) text = n === 1 ? 'imported_one' : 'imported'; // scans and notes, or after a restart
+    const rest = left ? ` ${t(left === 1 ? 'left_in_picture_one' : 'left_in_picture', { n: left })}` : '';
+    showMessage(t(text, { n, photos }) + rest);
+  },
   whenConnected,
   isConnected: () => connection.isOpen,
   target: importTarget,
@@ -1622,7 +1630,10 @@ function shapeOf({ size_mm, file, version, upright = 0 } = {}) {
 const uprightStyle = ({ upright } = {}) => (upright ? `class="upright turn-${upright}"` : '');
 
 /** Why somebody should look at a photo, and a button if this can be answered here. */
-const CONFIRMED = { turn: 'turn_is_right', crop: 'crop_is_fine', cut_off: 'edges_are_fine' };
+const CONFIRMED = {
+  ...{ turn: 'turn_is_right', crop: 'crop_is_fine', cut_off: 'edges_are_fine' },
+  more: 'no_more_photos',
+};
 function checkStrip(photo) {
   const [reason] = isBusy(photo) ? [] : photo.check;
   if (!reason) return '';
@@ -2228,7 +2239,7 @@ function freeTitle(folders) {
 /** Photos whose raw scans can only be deleted after a look at them. */
 const NOT_READY = [
   ...['busy', 'no_master', 'unused', 'unclear', 'changed', 'unproven'],
-  ...['cut_off', 'check_crop', 'check_turn'],
+  ...['cut_off', 'check_crop', 'check_turn', 'more'],
 ];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
 /** Nothing as long as only the other photos are shown. */
@@ -4645,6 +4656,7 @@ const actions = {
   },
   'confirm-turn': (name) => api('PUT', `${photoPath(name)}/confirmed/turn`),
   'confirm-crop': (name) => api('PUT', `${photoPath(name)}/confirmed/crop`),
+  'confirm-more': (name) => api('PUT', `${photoPath(name)}/confirmed/more`),
   'confirm-cut_off': (name) => api('PUT', `${photoPath(name)}/confirmed/cut_off`),
   'toggle-missing'(what) {
     if (!view.missing.delete(what)) view.missing.add(what);

@@ -122,6 +122,8 @@ class Imports:
         self._running: set[str] = set()
         self._litter: list[Path] = []  # is done, but could not be removed yet
         self._failed: deque[str] = deque(maxlen=FAILED_KEPT)
+        # How many photos were made of the last files, and how many more there are in them
+        self._made: dict[str, tuple[int, int]] = {}
         self._jobs = queue("import")
         self._last = datetime.min  # when a file was taken, no two have the same second
         self._lock = threading.Lock()
@@ -130,7 +132,8 @@ class Imports:
     # --- What the browser shows --------------------------------------------------------
 
     def state(self) -> dict:
-        return {"waiting": list(self._waiting), "failed": list(self._failed)}
+        waiting, failed = list(self._waiting), list(self._failed)
+        return {"waiting": waiting, "failed": failed, "made": dict(self._made)}
 
     @property
     def places(self) -> list[str]:
@@ -152,12 +155,13 @@ class Imports:
     def begin(self, name: str) -> Arriving:
         return Arriving(self._folder, name)
 
-    def known(self, digest: str, place: str) -> str | None:
-        """The photo in a folder that has the same file already."""
+    def known(self, digest: str, place: str, photo: str | None = None) -> str | None:
+        """The photo in a folder that has the same file already. Without ``photo`` all photos in the
+        file have to be there, otherwise one that was deleted could not come back."""
         for upload in list(self._waiting.values()):
-            if upload.digest == digest and upload.place == place:
+            if (upload.digest, upload.place, upload.photo) == (digest, place, photo):
                 return upload.name
-        return self._service.photo_with(digest, place)
+        return self._service.photo_with(digest, place, photo)
 
     def take(
         self, arriving: Arriving, digest: str, kind: str, place: str, photo: str | None
@@ -310,14 +314,18 @@ class Imports:
             is_raw = upload.suffix in raw.SUFFIXES
             setup = self.cameras.find(shot, (image.shape[1], image.shape[0]), is_raw)
             views = camera.views(image, shot, setup)
+            chosen = list(enumerate(views))
             if upload.kind != "photo" and len(views) > 1:
-                views = [self._choose(upload, image, views)]
+                best = self._choose(upload, image, views)
+                chosen = [(number, view) for number, view in chosen if view is best]
             taken = self._time()
-            for number, view in enumerate(views):
+            for number, view in chosen:
                 entry = {
                     "scanned": taken,
                     "capture": f"{upload.id}-{number}",
                     "original": upload.digest,
+                    "part": number,
+                    "parts": len(views),
                     "color": "gray" if image.shape[2] == 1 else "color",
                     "depth": image.itemsize * 8,
                     **camera.details(view),
@@ -330,6 +338,9 @@ class Imports:
                     continue
                 shown = camera.straightened(image, entry["view"], entry["pixels"])
                 service.take_import(upload, shown, entry, path)
+            self._made[upload.id] = len(chosen), len(views) - len(chosen)
+            while len(self._made) > FAILED_KEPT:
+                del self._made[next(iter(self._made))]
 
     def _choose(self, upload: Upload, image: np.ndarray, views: list[camera.View]) -> camera.View:
         """The one that belongs to the open photo, or else the largest, like on the glass."""

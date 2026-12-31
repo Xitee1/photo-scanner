@@ -125,7 +125,7 @@ MASTER_FILE = ("master_file", "master_digest")  # tell which file the app has wr
 LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
-OF_CAMERA = ("original", "camera_setup")
+OF_CAMERA = ("original", "camera_setup", "part", "parts")
 ASSIGNED_KEPT = 50  # scans whose photos are remembered for those that follow them
 PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
 # Bytes of small versions of photos to recognise them when they are scanned again, and of the
@@ -357,6 +357,7 @@ def _to_check(sidecar: Sidecar) -> list[str]:
     reasons = {
         "cut_off": any(entry.get("cut_off") and entry.get("used", True) for entry in scans),
         "crop": sidecar.get("master", {}).get("check_crop", False),
+        "more": any(entry.get("more") for entry in scans),
         "turn": sidecar.get("master", {}).get("check_turn", False),
         "scan": any(entry.get("used") is False for entry in scans),
         "date": bool(_suggested(sidecar)),
@@ -2170,8 +2171,11 @@ class Service:
             self._check_target(Request(kind, photo))
         return photo
 
-    def photo_with(self, digest: str, folder: str) -> str | None:
-        """The photo in a folder that was made from the same file."""
+    def photo_with(self, digest: str, folder: str, wanted: str | None = None) -> str | None:
+        """The first photo in a folder that was made from the same file, if all photos in it are
+        there. For the one that is ``wanted`` it is enough that it has the file itself."""
+        found: dict[int, str] = {}
+        parts = 1
         with self._lock:
             view = self._view(folder)
             for photo in view.photos.values():
@@ -2179,8 +2183,11 @@ class Service:
                 files = {path.name for path in (*photo.scans.values(), *photo.notes.values())}
                 for entry in [*data.get("scans", []), *data.get("note_scans", [])]:
                     if entry.get("original") == digest and entry["file"] in files:
-                        return photo.name
-        return None
+                        if photo.name == wanted:
+                            return wanted
+                        found.setdefault(entry.get("part", 0), photo.name)
+                        parts = max(parts, entry.get("parts", 1))
+        return found[min(found)] if len(found) >= parts else None
 
     def has_capture(self, folder: str, capture: str) -> bool:
         """Whether a photo from an upload is here already, the app may have ended right after it."""
@@ -3976,12 +3983,15 @@ class Service:
         self.emit_photos()
 
     @_alone
-    def confirm(self, name: str, reason: Literal["turn", "crop", "cut_off"]) -> None:
+    def confirm(self, name: str, reason: Literal["turn", "crop", "cut_off", "more"]) -> None:
         """What was to be checked is right, the master stays as it is."""
         photo = self._photo(name)
         sidecar = self.library.read_sidecar(photo)
         if reason == "cut_off":
             _accept_edges(sidecar)
+        elif reason == "more":
+            for entry in sidecar.get("scans", []):
+                entry.pop("more", None)
         else:
             sidecar.setdefault("master", {})[f"check_{reason}"] = False
         self._write([(photo, sidecar)])
@@ -4799,6 +4809,8 @@ class Service:
             return "cut_off"
         if master.get("check_crop"):
             return "check_crop"
+        if "more" in _to_check(sidecar):  # it is only in the file of the camera
+            return "more"
         return "check_turn" if master.get("check_turn") else None
 
     def delete_raws(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:

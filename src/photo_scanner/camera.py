@@ -80,6 +80,7 @@ class View:
     has_size: bool = False  # the resolution is only a guess otherwise
     is_unsure: bool = False
     is_cut_off: bool = False
+    has_more: bool = False  # beside the photo there may be another one, and it is shown as well
 
     @property
     def area(self) -> float:
@@ -132,21 +133,24 @@ def _sides(corners: np.ndarray) -> tuple[float, float]:
 def views(picture: np.ndarray, shot: Shot, setup: Setup | None) -> list[View]:
     """The photos in the picture of a camera, from left to right. There is always at least one."""
     height, width = picture.shape[:2]
-    found = papers.find(picture)
+    seen = papers.look(picture)
+    found = seen.papers
     if not found:
         corners = papers.likely(picture)
         whole = Paper(papers.ordered(corners), 0.0)
         return [_around(whole, 1 / _usual_density([whole]), setup)]
     middle, density = np.array([width, height]) / 2, _usual_density(found)
-    result = []
+    largest, result = max(found, key=lambda paper: paper.area), []
     for paper in found:
+        others = seen.others if paper is largest else []  # somebody can separate them there
         paper = replace(paper, corners=papers.held(paper.corners, shot.orientation))
         if not paper.is_sure:
-            result.append(_around(paper, 1 / density, setup))
+            result.append(_around(paper, 1 / density, setup, others))
             continue
-        view = _on_table(paper, setup) if setup else None
+        view = _on_table(paper, setup, others) if setup else None
         is_misfit = bool(setup) and not view
-        result.append(view or _by_corners(paper, middle, shot.focal_pixels, density, is_misfit))
+        focal = shot.focal_pixels
+        result.append(view or _by_corners(paper, middle, focal, density, is_misfit, others))
     return result
 
 
@@ -159,30 +163,55 @@ def _margin(width: float, height: float) -> float:
     return max(LEAST_MARGIN, MARGIN * max(width, height))
 
 
-def _view(to_mm: np.ndarray, width: float, height: float, room: float, **details: object) -> View:
-    """What is shown of a photo that lies at 0, 0 after ``to_mm``, with ``room`` around it."""
-    edges = _rectangle(width, height, room)
-    corners = _moved(edges, np.linalg.inv(to_mm))
-    dpi = math.ceil(_density(to_mm, _moved(_rectangle(width, height), np.linalg.inv(to_mm))) * 25.4)
-    pixels = tuple(round((side + 2 * room) * INCHES * dpi) for side in (width, height))
-    return View(corners, pixels, dpi, **details)
+def _view(
+    to_mm: np.ndarray,
+    width: float,
+    height: float,
+    others: list[np.ndarray],
+    paper: np.ndarray | None = None,
+    setup: Setup | None = None,
+    **details: object,
+) -> View:
+    """What is shown of a photo that lies at 0, 0 after ``to_mm``, with some room around it and
+    with the ``others``, which are corners in the file. ``paper`` are those of the photo in mm."""
+    to_file, room = np.linalg.inv(to_mm), _margin(width, height)
+    points = np.concatenate([_rectangle(width, height), *(_moved(one, to_mm) for one in others)])
+    first, last = points.min(axis=0) - room, points.max(axis=0) + room
+    dpi = math.ceil(_density(to_mm, _moved(_rectangle(width, height), to_file)) * MM_PER_INCH)
+    light = None
+    if setup:  # the way from here to the file and from there to the table
+        light = _sampled(
+            setup.light, setup.origin, setup.to_table @ to_file, *first, *(last - first)
+        )
+    return View(
+        _moved(_rectangle(*(last - first)) + first, to_file),
+        tuple(round(side * INCHES * dpi) for side in last - first),
+        dpi,
+        paper=None if paper is None else paper - first,
+        light=light,
+        has_more=bool(others),
+        **details,
+    )
 
 
 def _by_corners(
-    paper: Paper, middle: np.ndarray, focal: float, density: float, is_misfit: bool
+    paper: Paper,
+    middle: np.ndarray,
+    focal: float,
+    density: float,
+    is_misfit: bool,
+    others: list[np.ndarray],
 ) -> View:
     """The corners of a photo show how the camera was tilted, but not how large the photo is."""
     shape = papers.shape_of(paper.corners, middle, focal or papers.FINE)
     longer = max(papers.longest_sides(paper.corners)) / density
     width, height = (longer, longer / shape) if shape > 1 else (longer * shape, longer)
-    to_mm = _matrix(paper.corners, _rectangle(width, height))
-    room = _margin(width, height)
-    place = tuple(paper.corners.min(axis=0) / density)
-    paper_mm = _rectangle(width, height) + room
-    return _view(to_mm, width, height, room, position=place, paper=paper_mm, is_unsure=is_misfit)
+    own = _rectangle(width, height)
+    details = {"position": tuple(paper.corners.min(axis=0) / density), "is_unsure": is_misfit}
+    return _view(_matrix(paper.corners, own), width, height, others, own, **details)
 
 
-def _on_table(paper: Paper, setup: Setup) -> View | None:
+def _on_table(paper: Paper, setup: Setup, others: list[np.ndarray]) -> View | None:
     """With the white sheet. None if the camera does not hang there any more."""
     there = _moved(paper.corners, setup.to_table)
     if papers.tilt_of(there) > MISFIT:
@@ -200,26 +229,24 @@ def _on_table(paper: Paper, setup: Setup) -> View | None:
             [0, 0, 1],
         ]
     )
-    room = _margin(width, height)
-    own = _moved(there, straight) + room
-    light = _light_for(setup, np.linalg.inv(straight), width, height, room)
-    details = {"position": tuple(there.min(axis=0)), "paper": own, "light": light}
-    return _view(straight @ setup.to_table, width, height, room, has_size=True, **details)
+    to_mm, own = straight @ setup.to_table, _moved(there, straight)
+    details = {"position": tuple(there.min(axis=0)), "has_size": True}
+    return _view(to_mm, width, height, others, own, setup, **details)
 
 
-def _around(paper: Paper, mm: float, setup: Setup | None) -> View:
+def _around(
+    paper: Paper, mm: float, setup: Setup | None, others: list[np.ndarray] | None = None
+) -> View:
     """It is not clear where the photo ends, so more is shown and nothing is straightened, unless
     the white sheet tells how. ``mm`` is the size of a pixel then."""
     to_mm = setup.to_table if setup else np.diag([mm, mm, 1.0])
     there = _moved(paper.corners, to_mm)
     first, last = there.min(axis=0), there.max(axis=0)
     width, height = last - first
-    room = _margin(width, height)
     shift = np.array([[1, 0, -first[0]], [0, 1, -first[1]], [0, 0, 1.0]])
-    light = _light_for(setup, np.linalg.inv(shift), width, height, room) if setup else None
-    details = {"position": tuple(first), "light": light, "has_size": bool(setup)}
-    details |= {"is_unsure": True, "is_cut_off": paper.is_cut_off}
-    return _view(shift @ to_mm, width, height, room, **details)
+    details = {"position": tuple(first), "has_size": bool(setup), "is_unsure": True}
+    details |= {"is_cut_off": paper.is_cut_off}
+    return _view(shift @ to_mm, width, height, others or [], setup=setup, **details)
 
 
 # --- Reading the file ----------------------------------------------------------------------
@@ -255,6 +282,8 @@ def details(view: View) -> dict:
         found["unclear"] = True
     if view.is_cut_off:
         found["cut_off"] = True
+    if view.has_more:
+        found["more"] = True
     return found
 
 
@@ -510,13 +539,6 @@ def _sampled(
         light.values, across, down, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
     )
     return LightField(values.reshape(rows, columns, -1), LIGHT_STEP)
-
-
-def _light_for(
-    setup: Setup, to_table: np.ndarray, width: float, height: float, room: float
-) -> LightField:
-    sides = width + 2 * room, height + 2 * room
-    return _sampled(setup.light, setup.origin, to_table, -room, -room, *sides)
 
 
 def packed(light: LightField) -> str:

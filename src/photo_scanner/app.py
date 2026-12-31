@@ -560,7 +560,7 @@ async def _post_import(
     imports = service.imports
     target = await asyncio.to_thread(service.check_import, kind, folder, photo)
     async with _arrived(request, name) as (arriving, digest):
-        if not anyway and (known := await asyncio.to_thread(imports.known, digest, folder)):
+        if not anyway and (known := await asyncio.to_thread(imports.known, digest, folder, target)):
             return {"known": known}
         return {"id": await asyncio.to_thread(imports.take, arriving, digest, kind, folder, target)}
 
@@ -754,7 +754,7 @@ def _post_move_note(name: str, body: MoveNoteBody) -> dict:
 
 
 @app.put("/api/photos/{name:path}/confirmed/{reason}", status_code=204)
-def _put_confirmed(name: str, reason: Literal["turn", "crop", "cut_off"]) -> None:
+def _put_confirmed(name: str, reason: Literal["turn", "crop", "cut_off", "more"]) -> None:
     service.confirm(name, reason)
 
 

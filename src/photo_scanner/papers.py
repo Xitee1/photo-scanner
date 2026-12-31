@@ -15,7 +15,10 @@ ROUGH, FINE = 600, 1400  # pixels on the longer side, to look for photos and for
 SEEDS = 48  # places at the edge of the picture from where the background is followed
 FIXED = (5, 8, 12, 17, 24, 32)  # how much its colour may differ from there, in units of Lab
 FLOATING = (0.7, 1.1, 1.7, 2.6)  # the same from one pixel to the next, it may change slowly
-SMALLEST = 0.012  # share of the picture that a photo covers at least
+SMALLEST = 0.003  # share of the picture that a photo covers at least, like one for a passport
+SHORTEST = 0.035  # side of a photo, compared to the longer side of the picture
+FILLED = 0.75  # share of the box around something that may be a photo without clear edges
+LONGEST = 3  # its sides compared to each other
 REACH = 0.008  # how far an edge may be from the outline, compared to the longer side
 FAINT, FAINT_REACH = 0.5, 0.14  # the same if it is hardly seen, and how wide a border may be
 STEP = 2.5  # difference in colour at the edge of a paper, in units of Lab
@@ -133,7 +136,7 @@ def _is_plausible(corners: np.ndarray, shape: tuple[int, ...]) -> bool:
         return False
     sides = np.roll(corners, -1, axis=0) - corners
     lengths = np.linalg.norm(sides, axis=1)
-    if lengths.min() < 0.06 * max(height, width):
+    if lengths.min() < SHORTEST * max(height, width):
         return False
     along = sides / lengths[:, None]
     after = np.roll(along, -1, axis=0)
@@ -456,14 +459,61 @@ def _chosen(lab: np.ndarray, papers: list[Paper]) -> list[Paper]:
     return look(single)
 
 
+def _left_over(
+    outlines: list[np.ndarray], papers: list[np.ndarray], shape: tuple[int, ...]
+) -> list[np.ndarray]:
+    """What lies beside the photos and may be another one, although its edges are not clear.
+
+    ``papers`` are the corners of the photos. Returns the corners of the boxes around the others.
+    """
+    taken = np.zeros(shape[:2], np.uint8)
+    for corners in papers:
+        taken |= _mask(corners, shape)
+    near = max(3, round(0.012 * max(shape[:2])))
+    taken = cv2.dilate(taken, np.ones((2 * near + 1,) * 2, np.uint8))
+    boxes = []
+    for outline in outlines:
+        (_, sides, _), area = cv2.minAreaRect(outline), cv2.contourArea(outline)
+        is_compact = area > FILLED * sides[0] * sides[1] and max(sides) < LONGEST * min(sides)
+        if not is_compact or min(sides) < SHORTEST * max(shape[:2]):
+            continue
+        own = cv2.drawContours(np.zeros(shape[:2], np.uint8), [outline], -1, 1, cv2.FILLED)
+        if (own & taken).sum() < 0.1 * own.sum():
+            boxes.append(cv2.boxPoints(cv2.minAreaRect(outline)).astype(np.float64))
+    # What is seen only with one tolerance is nothing but the grain of the table.
+    size = 0.03 * max(shape[:2])
+    return [
+        box
+        for n, box in enumerate(boxes)
+        if sum(np.abs(ordered(box) - ordered(other)).max() < size for other in boxes) > 1
+        and not any(
+            np.linalg.norm(box.mean(axis=0) - other.mean(axis=0)) < size for other in boxes[:n]
+        )
+    ]
+
+
+@dataclass(frozen=True, eq=False)
+class Seen:
+    """What lies on the table."""
+
+    papers: list[Paper]  # from left to right
+    others: list[np.ndarray]  # corners of what may be more of them, without clear edges
+
+
 def find(picture: np.ndarray) -> list[Paper]:
     """All photos in a picture, from left to right. Without any if there is no clear edge."""
+    return look(picture).papers
+
+
+def look(picture: np.ndarray) -> Seen:
+    """The same, and what may be another photo."""
     rough, scale = _lab(picture, ROUGH)
     fine, fine_scale = _lab(picture, FINE)
     fine = cv2.GaussianBlur(fine, (0, 0), 0.8)
     reach = round(REACH * max(fine.shape))
     found: list[Paper] = []
-    for outline in _objects(rough):
+    outlines = _objects(rough)
+    for outline in outlines:
         corners = _four_sided(outline, rough.shape)
         if corners is None:
             continue
@@ -484,7 +534,7 @@ def find(picture: np.ndarray) -> list[Paper]:
     whole = np.array([(0, 0), (limit[0], 0), limit, (0, limit[1])], float)
     is_small = sum(paper.area for paper in chosen) < LEAST_ALONE * limit.prod()
     if is_small and _plain_share(fine, whole, chosen, GRAIN) < 0.95:
-        return []  # a photo may fill the whole picture, and this is only a window or a sign in it
+        return Seen([], [])  # a photo may fill the picture, and this is only a window or a sign
     papers = []
     for paper in chosen:
         if paper.is_sure:
@@ -493,7 +543,10 @@ def find(picture: np.ndarray) -> list[Paper]:
         is_cut = bool(corners.min() < 2 or (corners > limit - 2).any())
         exact = (corners + 0.5) / fine_scale - 0.5
         papers.append(replace(paper, corners=exact, is_cut_off=is_cut))
-    return sorted(papers, key=lambda paper: tuple(paper.corners.mean(axis=0)))
+    papers.sort(key=lambda paper: tuple(paper.corners.mean(axis=0)))
+    taken = [(paper.corners + 0.5) * scale - 0.5 for paper in papers]
+    others = _left_over(outlines, taken, rough.shape) if papers else []
+    return Seen(papers, [(corners + 0.5) / scale - 0.5 for corners in others])
 
 
 def likely(picture: np.ndarray) -> np.ndarray:

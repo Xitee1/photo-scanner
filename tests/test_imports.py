@@ -11,7 +11,7 @@ import tifffile
 from photo_scanner import camera, images, raw
 from photo_scanner.errors import RequestError
 from tests import test_service as drawn
-from tests.camera import FOCAL, MODEL, SIZE, Camera, raw_file, scene, sheet
+from tests.camera import FOCAL, MODEL, PX, SIZE, Camera, lay, raw_file, scene, sheet, table
 from tests.conftest import draw_photo, soon
 from tests.test_service import wait
 
@@ -211,6 +211,43 @@ def test_an_imported_photo_is_like_any_other(app):
     (entry,) = app.library.read_sidecar(saved)["scans"]
     entry["size_mm"] = [150, 100]
     assert not app._small_scan(saved.scans[1], entry)  # it was never on the glass
+
+
+def test_no_photo_on_a_page_is_missing(app, monkeypatch):
+    """One for a passport beside a large one."""
+    monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)  # the masters do not matter here
+    view = Camera(400)
+    places = (PRINT, 160, 150, 2), (draw_photo(35, 45, 2, seed=4), 280, 130, -5)
+    page = file_of(scene("cream", *places, camera=view, **LAMP), view)
+    digest = hashlib.sha256(page).hexdigest()
+    upload(app, page)
+    ready(app)
+    both = app.photos_state()["photos"]
+    assert [(one["name"], one["check"]) for one in both] == [("foto-0001", []), ("foto-0002", [])]
+    assert app.imports.known(digest, "") == "foto-0001"
+    app.delete_photos(["foto-0002"])
+    assert app.imports.known(digest, "") is None  # one of them would not come back otherwise
+    id_ = upload(app, page, "again.jpg", "scan", "", "foto-0001")
+    ready(app)
+    assert app.imports.state()["made"][id_] == (1, 1)  # the other one is told
+
+
+def test_what_may_be_another_photo_is_told(app):
+    """An oval one has no straight edges, so nobody can be sure."""
+    view = Camera(400)
+    ground = lay(table("black", 420, 300), (PRINT, 160, 150, 2))
+    cv2.ellipse(ground, (290 * PX, 150 * PX), (22 * PX, 28 * PX), 0, 0, 360, (0.8, 0.78, 0.7), -1)
+    upload(app, file_of(view.take(ground, **LAMP), view))
+    ready(app)
+    (photo,) = app.photos_state()["photos"]
+    assert photo["check"] == ["more"] and photo["raws"] == "more"
+    width, height = photo["master"]["size_mm"]
+    assert max(width, height) / min(width, height) == pytest.approx(142 / 92, rel=0.02)
+    scan = photo["scans"][0]
+    assert scan["size_mm"][0] > 1.4 * width  # the other one is seen in the scan
+    app.separate(photo["name"], scan["file"], [0.72, 0, 0.72, 1], scan["version"])
+    wait(app)
+    assert len(app.photos_state()["photos"]) == 2
 
 
 def test_what_is_not_clear_is_kept_and_marked(app):

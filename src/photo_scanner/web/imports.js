@@ -11,11 +11,12 @@ const isPicture = ({ name }) => SUFFIXES.some((suffix) => name.toLowerCase().end
 /**
  * ``app`` has what this needs from the page: ``send`` a file, the ids that are ``waiting`` in the
  * app and those that ``failed``, ``whenConnected``, the ``target`` for a place on the page,
- * ``tell`` a message, and ``render``.
+ * ``tell`` a message, ``made`` with the number of photos, ``done`` for the end, and ``render``.
  */
 export function createImports(app) {
   const queue = []; // files that are not sent yet, with their targets
   const sent = new Set(); // ids of those that the app has
+  const made = new Map(); // how many photos were made of them, and how many were left out
   const state = { total: 0, begun: 0, isSending: false };
   /** Files that the folder has already. They are only sent again if somebody wants this. */
   let known = [];
@@ -23,15 +24,22 @@ export function createImports(app) {
   const reset = () => {
     Object.assign(state, { total: 0, begun: 0 });
     sent.clear();
+    made.clear();
   };
 
   /** Everything is over once the app has made photos of all files. */
   function follow() {
+    // The app only knows the last ones.
+    for (const [id, counts] of Object.entries(app.made())) if (sent.has(id)) made.set(id, counts);
     if (!state.total || state.isSending || queue.length) return;
     if ([...sent].some((id) => app.waiting().includes(id))) return;
     const n = [...sent].filter((id) => !app.failed().includes(id)).length;
+    const { arePhotos } = state;
+    const [photos, left] = [0, 1].map((which) =>
+      [...made.values()].reduce((sum, counts) => sum + counts[which], 0),
+    );
     reset();
-    if (n) app.tell(n === 1 ? 'imported_one' : 'imported', { n });
+    if (n) app.done({ n, photos: arePhotos && photos, left });
     app.render();
   }
 
@@ -41,7 +49,8 @@ export function createImports(app) {
     if (others.length) app.tell('message_no_picture', { name: others.join(', ') }, true);
     if (!pictures.length) return;
     if (!anyway) known = [];
-    if (!state.total) state.begun = performance.now();
+    if (!state.total) Object.assign(state, { begun: performance.now(), arePhotos: true });
+    if (target.kind !== 'photo') state.arePhotos = false;
     state.total += pictures.length;
     queue.push(...pictures.map((file) => ({ file, target, anyway })));
     app.render();

@@ -168,7 +168,9 @@ but you can still enter the address of the scanner.
    | an open photo | further scans of it |
    | "Scan note", or if "Note" is chosen | notes for the photo |
 
-   Several photos in one picture become several photos.
+   Several photos in one picture become several photos, also small ones like for a passport. If
+   there may be another one whose edges are not clear, the app marks the photo to check. Its scan shows
+   both then, so they can be separated. Of a picture for an open photo, the app takes the one that fits.
 3. For the real size and even light, photograph a blank white A4 sheet first and import it with the
    camera symbol at the top left. It has to be seen as a whole and stand out from the table. This holds
    for pictures of the same camera, focal length and file type, as long as the camera and the lamp

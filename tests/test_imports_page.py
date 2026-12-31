@@ -64,7 +64,7 @@ def test_pictures_come_in_with_and_without_the_mouse(app, page):
 
     first, second = picture(1), picture(2, "black")
     choose(page, "Import", ("IMG_1.JPG", first), ("IMG_2.JPG", second))
-    expect(messages).to_contain_text("2 pictures imported")
+    expect(messages).to_contain_text("2 photos imported")
     wait(app)
     choose(page, "Import", ("IMG_1.JPG", first))
     question = side.get_by_role("alert").filter(has_text="foto-0001 is already imported")
