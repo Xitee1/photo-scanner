@@ -137,15 +137,17 @@ def test_nothing_asks_the_scanner(app, ends):
         until(lambda: sum(what == "start" for _, what in driver_calls(app)) == 2)
         app.stop()
     until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
-    time.sleep(1)
+    last = max(moment for moment, what in driver_calls(app) if what == "end")
+
+    def later() -> set[str]:
+        return {what for moment, what in driver_calls(app) if moment >= last + HOME}
+
+    until(lambda: {"pressed", "search"} <= later(), later)
     times = driver_calls(app)
     begin = next(moment for moment, what in times if what == "prepare")
-    last = max(moment for moment, what in times if what == "end")
     asked = [moment for moment, what in times if what in ("pressed", "search")]
     assert [moment for moment in asked if moment < begin]
     assert not [moment for moment in asked if begin <= moment < last + HOME]
-    later = [what for moment, what in times if moment >= last + HOME]
-    assert "pressed" in later and "search" in later
     passes = sum(what == "start" for _, what in times)
     assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
 
