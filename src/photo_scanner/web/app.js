@@ -420,7 +420,7 @@ function renderTop() {
     $('#top'),
     `<h1>${t('title')}</h1>
     <span class="spacer"></span>${view.photo || view.edit || view.trash ? '' : searchBar() + zoom}
-    ${iconButton('theme', 'theme', t('theme'))}
+    ${iconButton('theme', otherTheme(), t(`theme_${otherTheme()}`))}
     ${iconButton('settings', 'settings', t('settings'))}
     ${view.selection.size && !view.photo && !view.edit && !view.review ? selection : ''}`,
   );
@@ -3168,9 +3168,8 @@ function download(names) {
 
 const actions = {
   theme() {
-    const dark = document.documentElement.dataset.theme !== 'dark';
-    setTheme(dark ? 'dark' : 'light');
-    localStorage.setItem('theme', dark ? 'dark' : 'light');
+    setTheme(otherTheme());
+    localStorage.setItem('theme', document.documentElement.dataset.theme);
   },
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
@@ -3621,6 +3620,8 @@ function askDeletePhoto(name, isOnlyScan = false) {
     names: [name],
   };
 }
+
+const otherTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
