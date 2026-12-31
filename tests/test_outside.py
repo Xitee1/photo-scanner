@@ -151,7 +151,8 @@ def use_app(port: int) -> None:
         api(port, "POST", "api/scans", {"kind": "note", "photo": "foto-0001"})
         wait(lambda: state["photos"]["photos"][0]["notes"] and is_idle())
         look = {"brightness": 10, "contrast": 10, "cast": 10}
-        api(port, "PUT", "api/photos/freshen", {"names": ["foto-0001"], "look": look})
+        ids = {photo["name"]: photo["scans_id"] for photo in state["photos"]["photos"]}
+        api(port, "PUT", "api/photos/freshen", {"photos": ids, "look": look})
         wait(lambda: "freshen" in state["photos"]["photos"][0]["master"] and is_idle())
         assert api(port, "GET", "api/download?name=foto-0001").startswith(b"\xff\xd8")
         view = Camera(330, size=(900, 600))

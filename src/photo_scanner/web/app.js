@@ -4888,11 +4888,13 @@ const actions = {
   },
   'line-turn': turnLine,
   async 'line-save'() {
-    const { file, version, points } = view.edit;
-    const shares = points.flat().map((share) => Number(share.toFixed(5)));
-    const saving = saveEdit([view.photo], 'separate', ([name], fail) =>
-      api('POST', `${photoPath(name)}/separate`, { file, version, line: shares }, fail),
-    );
+    const { edit } = view;
+    const { version, points } = edit;
+    const line = points.flat().map((share) => Number(share.toFixed(5)));
+    const saving = saveEdit([view.photo], 'separate', ({ names: [name], ids }, fail) => {
+      const change = { file: edit.file, version, line, scans_id: ids[name] };
+      return api('POST', `${photoPath(name)}/separate`, change, fail);
+    });
     const { entry, answer, reason } = await saving;
     if (answer === undefined) notSaved(entry, entry.names, reason);
     return answer;
@@ -5049,8 +5051,8 @@ const actions = {
     const { isAutomatic, strength, names: all } = view.edit;
     const look = chosenLook(view.edit);
     if (isAutomatic && all.length > 1) look.automatic = strength;
-    const saving = saveEdit(all, 'freshen', (names, fail) =>
-      api('PUT', 'photos/freshen', { names, look }, fail),
+    const saving = saveEdit(all, 'freshen', ({ ids }, fail) =>
+      api('PUT', 'photos/freshen', { photos: ids, look }, fail),
     );
     if (!view.photo) view.selection.clear();
     const { entry, answer, reason } = await saving;
@@ -5081,16 +5083,18 @@ const actions = {
     return api('POST', 'photos/crop', { photos });
   },
   async 'edit-save'() {
-    const { image, turn, angle, fine, crop } = view.edit;
+    const { edit } = view;
+    const { image, turn, angle, fine, crop } = edit;
     const change = {
       turn,
       angle: Number((angle + fine).toFixed(3)),
       crop_mm: crop.map((value) => Number(value.toFixed(2))),
       version: image.version,
     };
-    const saving = saveEdit([view.photo], 'crop', ([name], fail) =>
-      api('PUT', `${photoPath(name)}/edit`, { ...change, file: image.file }, fail),
-    );
+    const saving = saveEdit([view.photo], 'crop', ({ names: [name], ids }, fail) => {
+      const scan = { file: edit.image.file, scans_id: ids[name] };
+      return api('PUT', `${photoPath(name)}/edit`, { ...change, ...scan }, fail);
+    });
     const { entry, answer, reason } = await saving;
     if (answer === undefined) notSaved(entry, entry.names, reason);
     return answer;
@@ -5124,11 +5128,15 @@ const whenLoaded = []; // goes on when the photos of a folder are there
 
 /**
  * Close the editor and save what was set, after everything that was saved before. ``send`` gets the
- * names of the photos, as they may have others meanwhile, and what takes the reason of a refusal.
+ * ``names`` of the photos, as they may have others meanwhile, with the ``ids`` that tell which ones
+ * are meant, and what takes the reason of a refusal.
  */
 async function saveEdit(names, title, send) {
   const { edit, photo, folder } = view;
-  const entry = { edit, photo, folder, names, selection: new Set(view.selection) };
+  const idOf = (name) => server.photos.find((other) => other.name === name)?.scans_id ?? '';
+  const ids = Object.fromEntries(names.map((name) => [name, idOf(name)]));
+  const entry = { edit, photo, folder, names, ids, selection: new Set(view.selection) };
+  if (edit.image) edit.image = { ...edit.image }; // gets the new names by itself
   view.edit = null;
   for (const name of names) {
     saves.set(name, entry);
@@ -5139,7 +5147,7 @@ async function saveEdit(names, title, send) {
   const answer = sending.then(async () => {
     notSent.splice(notSent.indexOf(entry), 1);
     render();
-    return named(t(title), () => send(entry.names, (text) => (reason = text)));
+    return named(t(title), () => send(entry, (text) => (reason = text)));
   });
   sending = answer.catch(() => {});
   return { entry, answer: await answer, reason };
@@ -5151,13 +5159,19 @@ function forgetSaved(edit) {
 
 function followSaved(entry, from, to) {
   const follow = (name) => (name === from ? to : name);
-  Object.assign(entry, { names: entry.names.map(follow), photo: follow(entry.photo) });
-  if (entry.edit.names) entry.edit.names = entry.edit.names.map(follow);
+  const { edit, names, ids, photo } = entry;
+  const followed = Object.entries(ids).map(([name, id]) => [follow(name), id]);
+  Object.assign(entry, { names: names.map(follow), photo: follow(photo), ids: Object.fromEntries(followed) });
+  if (edit.names) edit.names = edit.names.map(follow);
+  const drawnOn = edit.image ?? edit;
+  if (names.includes(from) && drawnOn.file)
+    drawnOn.file = titleOf(to) + drawnOn.file.slice(titleOf(from).length);
 }
 
 /** A crop or a line was drawn on this scan and fits no other one. */
-function fits({ edit, names }) {
-  const photos = server.photos.filter(({ name }) => names.includes(name));
+function fits({ edit, names, ids }) {
+  const isMeant = ({ name, scans_id: id }) => names.includes(name) && ids[name] === id;
+  const photos = server.photos.filter(isMeant);
   if (edit.kind === 'freshen') return photos.some(({ raws }) => raws !== 'gone');
   const { file, version } = edit.image ?? edit;
   return photos.some(({ scans }) =>
@@ -5189,7 +5203,9 @@ function openAgain(entry) {
 
 /** Open the editor again, or offer it if somebody is busy with something else. */
 function notSaved(entry, names, reason = t('not_saved')) {
+  const { image } = entry.edit;
   const edit = { ...entry.edit, isLoading: false, wanted: null, waits: null };
+  if (image) edit.image = { ...image };
   const left = { ...entry, edit, names: entry.names.filter((name) => names.includes(name)) };
   for (const name of left.names) if (saves.get(name) === entry) saves.delete(name);
   if (openAgain(left)) return void showMessage(reason, { isError: true });

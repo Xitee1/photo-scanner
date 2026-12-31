@@ -514,18 +514,33 @@ def _version(photo: Photo, sidecar: Sidecar, size: Callable[[Path], int]) -> str
 
     A new master of the same scans and other texts do not matter. ``size`` returns that of a file.
     """
+    pictures = [_marks(paths, sidecar, size) for paths in (photo.scans, photo.notes)]
+    if photo.master and not photo.scans:
+        pictures.append([sidecar.get("master_digest"), size(photo.master)])
+    return _digest(pictures)
+
+
+def _marks(paths: dict[int, Path], sidecar: Sidecar, size: Callable[[Path], int]) -> list:
+    """What tells scans or notes from all others, also with other names."""
     entries = {
         entry["file"]: entry for key in ("scans", "note_scans") for entry in sidecar.get(key, [])
     }
 
-    def picture(path: Path) -> str | int:
+    def mark(path: Path) -> str | int:
         entry = entries.get(path.name, {})
         return _capture(entry) if "capture" in entry or "scanned" in entry else size(path)
 
-    pictures = [[*map(picture, paths.values())] for paths in (photo.scans, photo.notes)]
-    if photo.master and not photo.scans:
-        pictures.append([sidecar.get("master_digest"), size(photo.master)])
-    return hashlib.sha256(json.dumps(pictures).encode()).hexdigest()[:16]
+    return [*map(mark, paths.values())]
+
+
+def _digest(data: object) -> str:
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]
+
+
+def _scans_id(photo: Photo, sidecar: Sidecar, size: Callable[[Path], int]) -> str:
+    """Tells a photo from another one that has got its name since. It stays the same with a new
+    name, other texts and more notes. Empty without scans."""
+    return _digest(_marks(photo.scans, sidecar, size)) if photo.scans else ""
 
 
 def _has_version(path: Path, version: str) -> bool:
@@ -565,6 +580,11 @@ def _is_own(master: Path, sidecar: Sidecar) -> bool:
     """Whether this is exactly the master that the app has written. ``sidecar`` belongs to it."""
     file = sidecar.get("master_file", [])
     return len(file) == 2 and is_unchanged(master, *file)
+
+
+def _file_now(file: str, name: str, new_name: str) -> str:
+    """How a file of a photo is called after the photo got another name."""
+    return title_of(new_name) + file.removeprefix(title_of(name))
 
 
 def _info_or_none(path: Path) -> tuple[int, int] | None:
@@ -1412,6 +1432,7 @@ class Service:
         return {
             "name": photo.name,
             "version": _version(photo, sidecar, lambda path: file_state(path)["bytes"]),
+            "scans_id": _scans_id(photo, sidecar, lambda path: file_state(path)["bytes"]),
             "note": sidecar.get("note", ""),
             "taken": sidecar.get("taken", ""),
             "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
@@ -3697,6 +3718,26 @@ class Service:
                 if version != shown.get(photo.name):
                     raise RequestError("changed_meanwhile", name=photo.name)
 
+    def _name_now(self, name: str, scans_id: str | None) -> str:
+        """Of the photo for which somebody has set something. That may have waited while the photo
+        got another name, was deleted or combined, and a new one may be called like it since."""
+        if scans_id is None:
+            return name
+
+        def is_meant(photo: Photo) -> bool:
+            with contextlib.suppress(RequestError, FileNotFoundError):
+                return scans_id == _scans_id(photo, self._read(photo), lambda p: p.lstat().st_size)
+            return False
+
+        first = self.library.find(name)
+        if first and is_meant(first):
+            return name
+        others = self.library.photos(folder_of(name)).values() if scans_id else []
+        found = [photo.name for photo in others if is_meant(photo)]
+        if len(found) != 1:
+            raise RequestError("changed_meanwhile" if first else "unknown_photo", name=name)
+        return found[0]
+
     def _version_now(self, photo: Photo) -> str:
         try:
             sidecar = self._read(photo)
@@ -4166,14 +4207,19 @@ class Service:
         angle: float,
         crop: list[float],
         shown: tuple[str, str] | None = None,
+        scans_id: str | None = None,
     ) -> None:
-        """``shown`` are the name and the version of the scan on which the crop was drawn."""
+        """``shown`` are the name and the version of the scan on which the crop was drawn, and
+        ``scans_id`` tells of which photo."""
+        old, name = name, self._name_now(name, scans_id)
         photo = self._photo_to_edit(name)
         self._check_raws(photo)
         if not photo.scans:
             raise RequestError("no_scans", name=name)
         first = photo.scans[min(photo.scans)]
-        if shown and (first.name != shown[0] or not _has_version(first, shown[1])):
+        if shown and (
+            first.name != _file_now(shown[0], old, name) or not _has_version(first, shown[1])
+        ):
             raise RequestError("changed_meanwhile", name=name)
         sidecar = self.library.read_sidecar(photo)
         master = sidecar.setdefault("master", {})
@@ -4366,9 +4412,9 @@ class Service:
         master = self.library.read_sidecar(self._photo_to_edit(name)).get("master", {})
         return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
 
-    def freshen(self, names: list[str], look: Look) -> list[dict]:
+    def freshen(self, names: Iterable[str], look: Look, ids: dict[str, str] | None = None) -> list:
         """Give photos the same settings, with everything at 0 none at all. The brightness may be
-        their own one.
+        their own one. ``ids`` tell which photos were meant, see ``_scans_id``.
 
         Only those that look different then are made again. Returns those that did not get them,
         and why.
@@ -4378,7 +4424,8 @@ class Service:
         for name in dict.fromkeys(names):
             with self._lock:  # only for one at a time, this takes a while for many
                 try:
-                    is_same &= not self._freshen(name, after, "automatic" in look)
+                    now = self._name_now(name, ids[name] if ids else None)
+                    is_same &= not self._freshen(now, after, "automatic" in look)
                 except RequestError as error:  # the others still get them
                     failed.append({"name": name, "key": error.key, "params": error.params})
         if is_same and not failed:
@@ -5553,14 +5600,21 @@ class Service:
     # --- Several photos in one scan ----------------------------------------------------
 
     def separate(
-        self, name: str, file: str, line: list[float] | None = None, version: str | None = None
+        self,
+        name: str,
+        file: str,
+        line: list[float] | None = None,
+        version: str | None = None,
+        scans_id: str | None = None,
     ) -> None:
         """Look for several photos in a saved scan, as if it had just been scanned.
 
         Or cut it along a ``line`` that somebody has drawn on this ``version`` of the file. These
-        are two points on it, from 0 to 1 across and down.
+        are two points on it, from 0 to 1 across and down. ``scans_id`` tells which photo was meant.
         """
         with self._lock:
+            old, name = name, self._name_now(name, scans_id)
+            file = _file_now(file, old, name)
             self._check_raws(self._photo(name))
             scans = self._photo(name).scans.values()
             path = next((path for path in scans if path.name == file), None)

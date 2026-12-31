@@ -26,7 +26,7 @@ def questions(app, web) -> list[tuple]:
         put(app, name)
     app.new_folder("", "Oma")
     seen = shown(app, "a", "b")
-    file = photos(app)["a"]["scans"][0]
+    file, scans_id = photos(app)["a"]["scans"][0], photos(app)["a"]["scans_id"]
     edit = {"turn": 0, "angle": 0, "crop_mm": [1, 1, 9, 9], "file": "a-1.tif"}
     app.move(["a"], "Oma")
     put(app, "a", value=5)
@@ -35,7 +35,7 @@ def questions(app, web) -> list[tuple]:
         (web.post, "photos/delete", {"photos": {"a": seen["a"]}}),
         (web.post, "photos/move", {"photos": seen, "folder": "Oma"}),
         (web.post, "photos/merge", {"photos": seen}),
-        (web.put, "photos/a/edit", edit | {"version": file["version"]}),
+        (web.put, "photos/a/edit", edit | {"version": file["version"], "scans_id": scans_id}),
     ]
 
 
@@ -52,6 +52,61 @@ def test_another_photo_has_the_name_now(app, web, questions):
     assert web.delete(f"/api/photos/a/files/a-1.tif?version={version}").status_code == 204
     assert web.post("/api/photos/delete", json={"photos": shown(app, "a")}).status_code == 204
     assert not photos(app)
+
+
+@pytest.mark.parametrize("what", ["renamed", "deleted", "combined"])
+@pytest.mark.parametrize("change", ["freshen", "edit", "separate"])
+def test_what_has_waited_is_only_done_to_its_photo(app, web, rebuilt, monkeypatch, what, change):
+    """The page sends it later, and meanwhile another photo may have got the name."""
+    put(app, "a")
+    put(app, "b", value=3)
+    done = []
+    monkeypatch.setattr(app._masters, "add", lambda name, need: done.append(name))
+    photo = photos(app)["a"]
+    file = {"file": "a-1.tif", "version": photo["scans"][0]["version"]}
+    meant = file | {"scans_id": photo["scans_id"]}
+    look = {"brightness": 0, "contrast": 20, "cast": 0}
+    if what == "renamed":
+        app.update_photo("a", "c", "Oma")
+    elif what == "deleted":
+        app.delete_photos(["a"])
+    else:
+        app.merge(["b", "a"])
+    if what != "combined" or "a" not in photos(app):
+        put(app, "a", value=5)
+    before = all_files(app.library.folder)
+    if change == "freshen":
+        body = {"photos": {"a": photo["scans_id"]}, "look": look}
+        answer = web.put("/api/photos/freshen", json=body)
+        failed = [one["key"] for one in answer.json()["failed"]]
+    else:
+        if change == "edit":
+            body = meant | {"turn": 0, "angle": 0, "crop_mm": [1, 1, 9, 9]}
+            answer = web.put("/api/photos/a/edit", json=body)
+        else:
+            body = meant | {"line": [0, 0.5, 1, 0.5]}
+            answer = web.post("/api/photos/a/separate", json=body)
+        failed = [answer.json()["key"]] if answer.status_code == 409 else []
+    if what != "renamed":
+        assert failed == ["changed_meanwhile"]
+        assert all_files(app.library.folder) == before and not done
+        return
+    assert not failed and answer.status_code < 300
+    if change == "separate":
+        assert done == ["c"]
+        return
+    masters = {name: one["master"] for name, one in photos(app).items()}
+    key, value = ("freshen", look) if change == "freshen" else ("crop_mm", [1, 1, 9, 9])
+    assert masters["c"][key] == value and masters["a"].get(key) != value
+
+
+def test_a_photo_that_is_gone_is_named(app, web, rebuilt):
+    put(app, "a")
+    body = {"photos": {"a": photos(app)["a"]["scans_id"]}}
+    app.delete_photos(["a"])
+    look = {"brightness": 0, "contrast": 20, "cast": 0}
+    (failed,) = web.put("/api/photos/freshen", json=body | {"look": look}).json()["failed"]
+    assert (failed["name"], failed["key"]) == ("a", "unknown_photo")
 
 
 def test_raw_scans_of_another_photo_are_kept(app, rebuilt):

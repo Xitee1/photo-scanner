@@ -1167,6 +1167,53 @@ def test_a_crop_is_found_again(app, page, monkeypatch):
     wait(app)
 
 
+def test_what_waits_follows_its_photo(app, page):
+    """The settings of two photos wait for those of a third one. One of the two gets another name,
+    and the other one is deleted and a new photo is called like it."""
+    for seed in (1, 2, 3):
+        app.scanner.lay(draw_photo(seed=seed), 1)
+        scan(page, app)
+    held = []
+    page.route("**/photos/freshen", lambda route: route.continue_() if held else held.append(route))
+
+    def save(name: str, contrast: int) -> None:
+        tile(page, name).click()
+        page.get_by_role("button", name="Freshen up").click()
+        page.locator("[data-freshen=contrast]").fill(str(contrast))
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator(".edit")).to_have_count(0)
+        page.keyboard.press("Escape")
+
+    save("foto-0001", 10)
+    until(lambda: held or page.wait_for_timeout(50), "nothing was sent")
+    tile(page, "foto-0002").click()
+    page.get_by_role("button", name="Crop and rotate").click()
+    page.get_by_role("slider").first.fill("20")
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.keyboard.press("i")
+    page.locator(".details").get_by_role("textbox", name="Name", exact=True).fill("Garden")
+    page.keyboard.press("Tab")
+    until(lambda: "Garden" in photos(app), "it has no other name")
+    page.get_by_role("button", name="Back to overview").click()
+    save("foto-0003", 30)
+    tile(page, "foto-0003").click()
+    page.keyboard.press("Delete")
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    until(lambda: "foto-0003" not in photos(app), "nothing was deleted")
+    app.scanner.lay(draw_photo(seed=4), 1)
+    app.request(Request("photo"))
+    wait(app)
+    new = next(name for name in photos(app) if name.startswith("foto-") and name != "foto-0001")
+    if new != "foto-0003":
+        app.update_photo(new, "foto-0003")
+    held[0].continue_()
+    until(lambda: photos(app)["Garden"]["master"].get("edited"), "the crop is lost")
+    expect(page.locator("#snackbar")).to_contain_text("foto-0003 was changed in the meantime")
+    wait(app)
+    assert photos(app)["foto-0001"]["master"]["freshen"]["contrast"] == 10
+    assert "freshen" not in photos(app)["foto-0003"]["master"]
+
+
 def test_raw_scans_that_are_not_shown_are_not_deleted(app, page):
     for seed in (1, 2):
         app.scanner.lay(draw_photo(seed=seed), 1)

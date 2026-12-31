@@ -177,6 +177,7 @@ class SeparateBody(SplitBody):
     # Two points on this version of the file, if somebody has drawn a line between the photos
     line: list[Annotated[float, Field(ge=0, le=1)]] | None = Field(None, min_length=4, max_length=4)
     version: str | None = Field(None, pattern=r"^\d+$")
+    scans_id: str | None = None  # of the photo on which it was drawn
 
 
 class MoveBody(ShownBody):
@@ -203,6 +204,7 @@ class EditBody(BaseModel):
     crop_mm: list[float] = Field(min_length=4, max_length=4)
     file: str  # the scan on which it was drawn
     version: str = Field(pattern=r"^\d+$")
+    scans_id: str
 
 
 class LookBody(BaseModel):
@@ -213,7 +215,8 @@ class LookBody(BaseModel):
     automatic: int | None = Field(None, ge=0, le=100)
 
 
-class FreshenBody(NamesBody):
+class FreshenBody(BaseModel):
+    photos: dict[str, str] = Field(min_length=1)  # their scans_id by their names
     look: LookBody
 
 
@@ -818,12 +821,13 @@ def _put_confirmed(name: str, reason: Literal["turn", "crop", "cut_off", "more"]
 
 @app.post("/api/photos/{name:path}/separate", status_code=202)
 def _post_separate(name: str, body: SeparateBody) -> None:
-    service.separate(name, body.file, body.line, body.version)
+    service.separate(name, body.file, body.line, body.version, body.scans_id)
 
 
 @app.put("/api/photos/{name:path}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
-    service.edit(name, body.turn, body.angle, body.crop_mm, (body.file, body.version))
+    shown = body.file, body.version
+    service.edit(name, body.turn, body.angle, body.crop_mm, shown, body.scans_id)
 
 
 @app.get("/api/photos/{name:path}/crop")
@@ -854,7 +858,8 @@ def _get_freshened(name: str, look: Annotated[LookBody, Query()]) -> Response:
 @app.put("/api/photos/freshen")
 def _put_freshen(body: FreshenBody) -> dict:
     """The photos that could not get the settings stay as they are, and each tells why."""
-    return {"failed": service.freshen(body.names, body.look.model_dump(exclude_none=True))}
+    look = body.look.model_dump(exclude_none=True)
+    return {"failed": service.freshen(body.photos, look, body.photos)}
 
 
 @app.get("/api/photos/{name:path}/spot")
