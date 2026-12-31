@@ -146,7 +146,9 @@ def patch(*color: float, matrix: np.ndarray | None = MATRIX) -> Scan:
 
 def colour(scans: list[Scan]) -> np.ndarray:
     """The linear colour in the middle of the master."""
-    alignment = processing.Alignment(np.float32([[1, 0, 0], [0, 1, 0]]), np.zeros((9, 9, 2), "f4"))
+    alignment = processing.Alignment(
+        np.float32([[1, 0, 0], [0, 1, 0]]), np.zeros((9, 9, 2), "f4"), (150, 150)
+    )
     alignments = [None, *[alignment] * (len(scans) - 1)]
     master, _ = processing.build_master(scans, alignments, WHOLE)
     return images.decode(master[50:-50, 50:-50]).mean(axis=(0, 1))

@@ -42,7 +42,7 @@ from photo_scanner.settings import Folders, ScannerSettings, ScanSettings, Setti
 from photo_scanner.sidecar import MasterEntry, ScanEntry, Sidecar, clean_tags
 from photo_scanner.trash import Deletion, moved
 from photo_scanner.unsaved import Shelf, Unsaved
-from photo_scanner.workers import Heavy, queue
+from photo_scanner.workers import Heavy, Kept, all_memory, queue
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +52,9 @@ MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
 PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
-REFERENCES_KEPT = 4  # small versions of photos to recognise them when they are scanned again
+# Bytes of small versions of photos to recognise them when they are scanned again, and of the
+# shifts between two scans of a photo.
+REFERENCES_KEPT, ALIGNMENTS_KEPT = 200_000_000, 100_000_000
 REFERENCE_DPI = processing.ALIGN_DPI
 # Memory for a master: a scan while it is read and turned, a layer of each scan and the rest. For
 # two scans of 10 x 15 cm with 2400 x 1200 dpi and 16 bit this is 1.6 GB, 1.3 GB were measured.
@@ -263,11 +265,12 @@ class Service:
         # change its sidecar only for a moment, while they hold the lock.
         self._recognising, self._saving, self._notes = map(queue, ("recognise", "save", "notes"))
         self._tidying = queue("tidy")
-        self._masters = Heavy(self._make, lambda: self._message("low_memory"))
+        self._masters = Heavy(self._make, lambda: self._message("low_memory"), self._make_room)
+        self._too_large: set[str] = set()  # photos that need more memory than there is
         self._unsaved: dict[Path, Unsaved] = {}
         self._unassigned: dict[int, Unsaved] = {}  # it is not clear yet which photo they are
         self._shelf = Shelf(settings.CONFIG_DIR / "unsaved")
-        self._references: dict[str, Scan] = {}
+        self._references: dict[str, Scan] = Kept(REFERENCES_KEPT, lambda scan: scan.image.nbytes)
         self._moving: set[str] = set()  # photos whose files are being changed by a job
         self._separations: dict[str, str] = {}  # scans with several photos, by their photos
         # Deleting does not wait for the masters. Every change of the scans counts, and a master is
@@ -279,8 +282,10 @@ class Service:
         self._before: dict[str, Sidecar | None] = {}
         self._deletions: dict[str, list[str]] = {}  # since the master was made
         self._emptied: dict[str, Path] = {}  # masters of photos without scans, in the trash
-        self._alignments: dict[tuple, Alignment | None] = {}
-        self._backs = Reader(self._on_back)
+        self._alignments: dict[tuple, Alignment | None] = Kept(
+            ALIGNMENTS_KEPT, lambda alignment: alignment.shift.nbytes if alignment else 0
+        )
+        self._backs = Reader(self._on_back, self._masters.room)
         self._entered: dict[str, tuple[str, str]] = {}  # photos and dates from stamps, by undo keys
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
@@ -982,22 +987,26 @@ class Service:
 
     def _reference(self, name: str) -> Scan | None:
         """A photo to compare others with, from the memory if possible."""
-        if name in self._references:
-            return self._references[name]
+        if known := self._references.get(name):
+            return known
         path = self.library.photo(name).master or self._emptied.get(name)
         if path and path.exists():
             return Scan(images.read(path), images.read_dpi(path) or (300, 300))
         for scan in self.library.saved_scans(name).values():  # its master is not ready yet
             sidecar = self.library.read_sidecar(self.library.photo(name))
             entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
-            self._remember(name, images.read(scan), entries.get(scan.name) or {"dpi": [300, 300]})
-            return self._references[name]
+            entry = entries.get(scan.name) or {"dpi": [300, 300]}
+            return self._remember(name, images.read(scan), entry)
         return None
 
-    def _remember(self, name: str, image: np.ndarray, entry: ScanEntry) -> None:
-        self._references[name] = self._small(image, entry)
-        while len(self._references) > REFERENCES_KEPT:
-            del self._references[next(iter(self._references))]
+    def _remember(self, name: str, image: np.ndarray, entry: ScanEntry) -> Scan:
+        self._references[name] = small = self._small(image, entry)
+        return small
+
+    def _make_room(self) -> None:
+        """Forget what is only kept to save time."""
+        for known in (self._references, self._alignments, self._plain):
+            known.clear()
 
     def _small(self, image: np.ndarray, entry: ScanEntry) -> Scan:
         """A small version of the picture without the paper around it."""
@@ -1322,15 +1331,15 @@ class Service:
     def _align(self, first: tuple[Path, Scan], other: tuple[Path, Scan]) -> Alignment | None:
         """Alignment of two scans, None if they show different photos."""
         key = tuple((path, path.stat().st_mtime_ns) for path, _ in (first, other))
-        if key not in self._alignments:
-            if len(self._alignments) > 200:
-                self._alignments.clear()
-            try:
-                self._alignments[key] = processing.align(first[1], other[1])
-            except processing.NoMatchError as error:
-                log.info("%s does not match %s: %s", other[0].name, first[0].name, error)
-                self._alignments[key] = None
-        return self._alignments[key]
+        with contextlib.suppress(KeyError):
+            return self._alignments[key]
+        alignment = None
+        try:
+            alignment = processing.align(first[1], other[1])
+        except processing.NoMatchError as error:
+            log.info("%s does not match %s: %s", other[0].name, first[0].name, error)
+        self._alignments[key] = alignment
+        return alignment
 
     def _combine(
         self,
@@ -1416,9 +1425,16 @@ class Service:
                 self._made[name] = self._changes[name]
                 del self._before[name]
             elif name not in self._waiting and (scans := self.library.saved_scans(name)):
-                self._waiting.add(name)
+                need, most = self._memory_for(scans.values()), all_memory()
+                if need < most:
+                    self._waiting.add(name)
+                    self._too_large.discard(name)
+                    self._masters.add(name, need)
+                else:
+                    self._too_large.add(name)  # until the app gets more
+                    gigabytes = {"need": math.ceil(need / 1e9), "most": math.floor(most / 1e9)}
+                    self._message("too_large", name=name, **gigabytes)
                 self._note_unfinished()
-                self._masters.add(name, self._memory_for(scans.values()))
         self._emit_all()
 
     @staticmethod
@@ -1448,7 +1464,8 @@ class Service:
         """Remember across a restart which masters are missing or out of date."""
         path = settings.CONFIG_DIR / "unfinished.json"
         settings.make_folder(path.parent)
-        settings.write_text(path, json.dumps([str(self.library.folder), sorted(self._waiting)]))
+        names = sorted(self._waiting | self._too_large)
+        settings.write_text(path, json.dumps([str(self.library.folder), names]))
 
     def _unfinished(self) -> list[str]:
         try:
@@ -2575,18 +2592,17 @@ class Service:
             likeness = [self._likeness(known, part.small) for part in parts]
             best = int(np.argmax(likeness))
             own_part = parts[best] if likeness[best] >= processing.SAME_PHOTO else None
-        recent = {
-            other: reference
-            for other in self._recent_photos(folder_of(name))
-            if other != name and (reference := self._reference(other))
-        }
-        for part in parts:
+        likenesses: list[dict[str, float]] = [{} for _ in parts]
+        for other in self._recent_photos(folder_of(name)):
+            # One after the other, these may be whole masters.
+            if other != name and (reference := self._reference(other)):
+                for part, found in zip(parts, likenesses, strict=True):
+                    if part is not own_part:
+                        found[other] = self._likeness(reference, part.small)
+        for part, found in zip(parts, likenesses, strict=True):
             if part is own_part:
                 part.photo = name
                 continue
-            found = {
-                other: self._likeness(reference, part.small) for other, reference in recent.items()
-            }
             best = max(found, key=found.get, default=None)
             part.photo = best if best and found[best] >= processing.SAME_PHOTO else None
 

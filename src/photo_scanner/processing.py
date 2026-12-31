@@ -15,6 +15,7 @@ from photo_scanner.images import MM_PER_INCH
 
 ANALYSIS_DPI = 300
 ALIGN_DPI = 600
+SHIFT_DPI = 150  # it changes slowly, so more would only need more memory
 COMPARE_DPI = 150
 BLOCK_MM = 4  # parts of a photo that are compared
 MIN_CONTRAST = 0.015  # below, a block is too plain to be compared
@@ -439,7 +440,8 @@ class Alignment:
     """Maps positions on the first scan to positions on another scan, all in mm."""
 
     matrix: np.ndarray  # 2 x 3
-    shift: np.ndarray  # remaining shift for every pixel of the first scan at ALIGN_DPI
+    shift: np.ndarray  # remaining shift for every pixel of the first scan at ``dpi``
+    dpi: tuple[float, float]
 
     @property
     def angle(self) -> float:
@@ -447,11 +449,11 @@ class Alignment:
         return math.degrees(math.atan2(self.matrix[1, 0], self.matrix[0, 0]))
 
     def __call__(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        scale = ALIGN_DPI / MM_PER_INCH
+        across, down = (dpi / MM_PER_INCH for dpi in self.dpi)
         shift = cv2.remap(
             self.shift,
-            (x * scale - 0.5).astype(np.float32),
-            (y * scale - 0.5).astype(np.float32),
+            (x * across - 0.5).astype(np.float32),
+            (y * down - 0.5).astype(np.float32),
             cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_REPLICATE,
         )
@@ -515,8 +517,12 @@ def align(first: Scan, other: Scan) -> Alignment:
     as_bytes = [np.clip(_blur(i, 1.2) * 255, 0, 255).astype(np.uint8) for i in (a, warped)]
     del a, b, warped
     flow = _blur(np.clip(_flow(*as_bytes), -0.5 * px, 0.5 * px), 1.5 * px)
+    height, width = flow.shape[:2]
+    size = round(width * SHIFT_DPI / ALIGN_DPI), round(height * SHIFT_DPI / ALIGN_DPI)
+    flow = cv2.resize(flow, size, interpolation=cv2.INTER_AREA)
     shift = (flow / np.float32(px)) @ matrix[:, :2].T.astype(np.float32)
-    return Alignment(matrix, shift.astype(np.float32))
+    dpi = size[0] / width * ALIGN_DPI, size[1] / height * ALIGN_DPI
+    return Alignment(matrix, shift.astype(np.float32), dpi)
 
 
 def similarity(first: Scan, other: Scan, alignment: Alignment) -> float:

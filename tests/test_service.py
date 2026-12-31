@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images, orientation, settings
+from photo_scanner import images, orientation, service, settings
 from photo_scanner.backs import Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
@@ -134,17 +134,19 @@ def change_photo(app: Service, **quality: object) -> None:
     app.update_scanner_settings(before.model_copy(update={"photo": photo}))
 
 
-def wait(app: Service) -> None:
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
-    for jobs in (
-        app._recognising,
-        app._saving,
-        app._notes,
-    ):  # in the order of their jobs
-        jobs.submit(lambda: None).result()
-    while app.is_working:
-        time.sleep(0.01)
+def wait(app: Service, seconds: float = 90) -> None:
+    end = time.monotonic() + seconds
+
+    def until(is_done: Callable[[], bool]) -> None:
+        while not is_done():
+            busy = [*app._waiting, *app._moving, *app._unsaved, *app._unassigned]
+            assert time.monotonic() < end, f"still {app.scanner_state()['phase']}, busy: {busy}"
+            time.sleep(0.01)
+
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    for jobs in (app._recognising, app._saving, app._notes):  # in the order of their jobs
+        jobs.submit(lambda: None).result(max(0, end - time.monotonic()))
+    until(lambda: not app.is_working)
 
 
 def scan(app: Service, *args: str) -> None:
@@ -1388,3 +1390,16 @@ def test_separates_a_scan_that_was_copied_into_the_folder(app):
     app.separate("found", path.name)
     wait(app)
     assert [len(photo["scans"]) for photo in app.photos_state()["photos"]] == [1, 1]
+
+
+def test_a_photo_that_needs_more_memory_than_there_is(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "all_memory", lambda: 100_000_000)
+        scan(app, "photo")
+    assert [event["key"] for event in app.events] == ["too_large"]
+    assert state(app)["master"] is None and not state(app)["busy"]
+    assert app._unfinished() == ["foto-0001"]  # it is tried again after the next start
+    app._ask_rebuild("foto-0001")
+    wait(app)
+    assert state(app)["master"] and app._unfinished() == []

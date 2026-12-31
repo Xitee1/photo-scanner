@@ -12,8 +12,8 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date
 from difflib import SequenceMatcher
@@ -24,13 +24,12 @@ import numpy as np
 from photo_scanner import dates, images
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.text import Line, TextReader
-from photo_scanner.workers import free_memory
 
 log = logging.getLogger(__name__)
 
 SIZE, DPI = 2000, 300  # of the picture for the recognition, at most
 SECONDS = 180  # that it may take
-MEMORY = 900_000_000  # that has to be free, it needs about 700 MB
+MEMORY = 900_000_000  # it needs about 700 MB
 CONFIDENT = 0.9
 _THREADS = 2
 # How far the dots of a dot matrix printer are enlarged in pixels, so that they touch each other.
@@ -215,8 +214,13 @@ def main() -> None:
 class Reader:
     """Reads one back after the other in the background."""
 
-    def __init__(self, on_read: Callable[[object, Reading], None]) -> None:
+    def __init__(
+        self,
+        on_read: Callable[[object, Reading], None],
+        room: Callable[[int], AbstractContextManager[None]] = lambda need: nullcontext(),
+    ) -> None:
         self._on_read = on_read  # gets the mark that came with the picture
+        self._room = room  # waits for this many bytes
         self._pictures: queue.Queue[tuple[object, bytes, float]] = queue.Queue()
         self._process: subprocess.Popen[bytes] | None = None
         self._is_closed = False
@@ -244,10 +248,12 @@ class Reader:
     def _run(self) -> None:
         while True:
             mark, picture, dpi = self._pictures.get()
-            while free_memory() < MEMORY and not self._is_closed:
-                time.sleep(1)
             try:
-                self._on_read(mark, self._read(picture, dpi))
+                with self._room(MEMORY):
+                    if self._is_closed:
+                        return
+                    reading = self._read(picture, dpi)
+                self._on_read(mark, reading)
             except Exception:
                 if not self._is_closed:
                     log.exception("cannot read the back of a photo")

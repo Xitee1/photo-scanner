@@ -262,6 +262,7 @@
   "message_photo_busy": "{name} is being scanned or calculated.",
   "message_not_saved": "The folder cannot be written right now. The scan is safe and will be saved at the next start.",
   "message_low_memory": "There is too little free memory right now. The master will be calculated as soon as there is enough.",
+  "message_too_large": "The master of {name} needs about {need} GB of memory, but the app only gets {most} GB.",
   "message_only_scan": "This is the only scan of {name}.",
   "message_cannot_delete": "{name} could not be deleted.",
   "message_no_white_sheet": "The sheet does not cover the whole glass. Place it again.",

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -141,6 +142,7 @@ class Events:
 
 
 events = Events()
+_full = threading.Lock()
 service = Service(events.emit)
 
 
@@ -555,7 +557,8 @@ def _get_pending(scan: int) -> Response:
 
 @app.get("/api/files/{file:path}/full.jpg")
 def _get_full(file: str) -> Response:
-    data = images.full_size(images.read(_path(file)))
+    with _full:  # whoever goes from photo to photo quickly would have many of them in the memory
+        data = images.full_size(images.read(_path(file)))
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
