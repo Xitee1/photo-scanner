@@ -842,7 +842,8 @@ class Service:
         self._backs.close()
         scanner = threading.Thread(target=self.scanner.close)
         scanner.start()
-        for jobs in (self._recognising, self._saving, self._notes, self._tidying):
+        queues = self._comparing, self._recognising, self._saving, self._notes, self._tidying
+        for jobs in queues:
             jobs.shutdown(wait=False, cancel_futures=True)
         self.imports.close()
         self._masters.close()
@@ -2060,6 +2061,8 @@ class Service:
         for photo in filter(None, map(view.photos.get, left)):
             entries = (self._data_of(photo, view.album) or {}).get("scans", [])
             for entry in entries:
+                if self._has_ended.is_set():
+                    return {}
                 path = next((p for p in photo.scans.values() if p.name == entry["file"]), None)
                 if not path or not (scan := self._small_scan(path, entry)):
                     continue

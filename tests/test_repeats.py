@@ -1,5 +1,9 @@
 """Photos that lie on the glass as they were scanned before."""
 
+import threading
+import time
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -152,6 +156,26 @@ def test_notes_and_replacements_are_not_compared(app):
     for _ in range(2):
         scan(app, "note", "foto-0001")
     assert not troubles(app) and len(state(app)["notes"]) == 2
+
+
+def test_comparing_ends_with_the_app(app, monkeypatch):
+    for photo in (ONE, TWO, THREE):
+        lay_together(app, (photo, 80, 100, 0))
+        scan(app, "photo")
+    begun, looked = threading.Event(), []
+
+    def look(path: Path, entry: dict) -> None:
+        looked.append(path)
+        begun.set()
+        time.sleep(0.5)
+
+    monkeypatch.setattr(app, "_small_scan", look)
+    monkeypatch.setattr(app.scanner, "close", lambda: None, raising=False)
+    app.request(Request("photo"))
+    assert begun.wait(20)
+    app.close()
+    app._comparing.shutdown()  # waits for it, like the end of the app
+    assert len(looked) == 1
 
 
 def test_goes_on_if_comparing_takes_too_long(app, monkeypatch):
