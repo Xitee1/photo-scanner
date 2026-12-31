@@ -1,5 +1,6 @@
 """Settings of the app and of every scanner, kept in YAML files."""
 
+import contextlib
 import functools
 import logging
 import os
@@ -189,9 +190,14 @@ def make_folder(path: Path) -> None:
 
 def write_text(path: Path, text: str) -> None:
     temporary = path.with_name(f".{path.name}.part")
-    temporary.write_text(text, encoding="utf-8")
-    own(temporary)
-    temporary.replace(path)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        own(temporary)
+        temporary.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def load[Model: BaseModel](path: Path, model: type[Model]) -> Model:
