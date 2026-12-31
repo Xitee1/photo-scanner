@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,7 @@ def take(app: Service, request: Request, value: int) -> None:
     picture = np.full((9, 10, 3), value, np.uint8)
     entry = {"scanned": "2027", "position_mm": [5, 5], "dpi": [300, 300], "depth": 8}
     options = app._options(request.kind)
-    app._take(request, picture, entry, options, [])
+    app._take(replace(request, folder=""), picture, entry, options, [])
     for jobs in (app._recognising, app._saving):
         jobs.submit(lambda: None).result()
 

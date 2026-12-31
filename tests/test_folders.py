@@ -123,27 +123,34 @@ def test_deleted_destination(app):
     assert app.destination == "Oma" and app.scanner_state()["phase"] == "idle"
 
 
-def test_not_while_the_scanner_reads(app):
-    make(app, "Oma")
+def test_scans_keep_their_folder(app):
+    """While one runs and another one waits, somebody looks at other folders."""
+    make(app, "A", "B")
+    app.scan_to("A")
     app.scanner.lay(draw_photo(), 2)
-    refused = []
+    seen = set()
 
     def move() -> None:
-        with pytest.raises(RequestError, match="scanner_busy"):
-            app.scan_to("Oma")
-        refused.append(app.scanner_state()["phase"])
+        app.scan_to("B")
+        app.scan_to("")
+        seen.add((app.scanner_state()["folder"], app.destination))
 
     app.scanner.on_line = move
     scan(app, "photo")
-    assert set(refused) == {"searching", "scanning"}
-    assert list(photos(app)) == ["foto-0001"]
+    assert seen == {("A", "")}
+    app.scanner.on_line = lambda: None
+    app.scan_to("B")
     app._set_status("returning")
     app.request(Request("photo"))  # waits for the carriage
-    with pytest.raises(RequestError, match="scanner_busy"):
-        app.scan_to("Oma")
-    app._queued = None
-    app.scan_to("Oma")
+    app.scan_to("A")
+    assert app.scanner_state()["folder"] == "B"
+    queued, app._queued = app._queued, None
     app._set_status("idle")
+    app.request(queued, is_waiting=True)
+    wait(app)
+    names = [list(app.library.photos(folder)) for folder in ("", "A", "B")]
+    assert names == [[], ["A/foto-0001"], ["B/foto-0001"]]
+    assert app.scanner_state()["folder"] is None
 
 
 def test_other_browser_window(app):

@@ -52,8 +52,6 @@ const currentPhoto = () => server.photos.find((photo) => photo.name === view.pho
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
 const isRunning = () => ['searching', 'scanning'].includes(server.scanner.phase);
-/** Then new scans cannot go to another folder. */
-const isReading = () => isRunning() || server.scanner.queued;
 /** Size in mm, that of A4 as long as no scanner has been connected. */
 const glass = () => server.settings?.capabilities ?? { width: 210, height: 297 };
 /** The right edge of the glass in whole mm. */
@@ -535,10 +533,10 @@ function tellNoted() {
   api('PUT', 'scans/note', { photo });
 }
 
-/** The folder for new scans, if somebody could take it for another one. */
+/** The folder of the running scan or for new ones, if somebody could take it for another one. */
 function destination() {
-  const { destination: folder } = server.scanner;
-  if (!folder && (isDestination() || view.folder === null)) return '';
+  const folder = server.scanner.folder ?? server.scanner.destination;
+  if (!folder && (folder === view.folder || view.folder === null)) return '';
   const path = folderPath(folder).map(folderName).join(' › ');
   return `<div class="destination" title="${escape(t('destination', { folder: path }))}">
     ${icon('folder')}<span dir="auto">${escape(folderName(folder))}</span></div>`;
@@ -928,7 +926,7 @@ function pathRow(folder, action, tools = '') {
 function openPath() {
   const add = button('ask-folder', `<span>${t('new_folder')}</span>`, 'text', {
     iconName: 'newFolder',
-    attributes: `title="${t('new_folder')}" ${isReading() ? 'disabled' : ''}`,
+    attributes: `title="${t('new_folder')}"`,
   });
   const trash = server.trash ? iconButton('trash', 'delete', t('trash')) : '';
   const { tidying } = server;
@@ -1005,7 +1003,7 @@ function show(folder) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
 }
 
-/** Go to a folder. New scans go there from now on, so this is not possible while one is read. */
+/** Go to a folder. New scans go there from now on, one that is running keeps its folder. */
 async function goTo(folder) {
   if (folder !== server.scanner.destination && !(await scanTo(folder))) return;
   if (folder === view.folder) return;
@@ -1026,7 +1024,7 @@ async function leaveGoneFolder(nearest) {
   show(nearest);
   updateAddress(true);
   render();
-  if (isLost && !isReading()) await scanTo(nearest);
+  if (isLost) await scanTo(nearest);
 }
 
 /** For a new folder, or for another name of the open one. */
@@ -2821,7 +2819,7 @@ addEventListener('popstate', () => {
   if (folder === view.folder) followAddress();
   else {
     show(folder);
-    if (!isDestination() && !isReading()) scanTo(folder);
+    if (!isDestination()) scanTo(folder);
   }
   render();
 });

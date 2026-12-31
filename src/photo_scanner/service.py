@@ -74,7 +74,7 @@ class Request:
     kind: str  # auto, photo, scan, note or setup
     photo: str | None = None  # that gets the scan or note
     replace: bool = False
-    folder: str | None = None  # where the browser believes that new scans go to
+    folder: str | None = None  # where the browser believes that new scans go to, then where they go
     after: int | None = None  # a scan that has no photo yet, this one belongs to the same
 
 
@@ -381,14 +381,11 @@ class Service:
 
     @_alone
     def scan_to(self, folder: str) -> None:
-        """New scans go to this folder from now on. What is still being worked on stays."""
+        """New scans go to this folder from now on. Those that run or wait keep theirs."""
         if not self.library.is_folder(folder):
             raise RequestError("folder_gone", folder=folder)
-        if folder == self.destination:
-            return
-        if self._status["phase"] not in ("idle", "returning") or self._queued:
-            raise RequestError("scanner_busy")
-        self._choose_destination(folder)
+        if folder != self.destination:
+            self._choose_destination(folder)
 
     def _choose_destination(self, folder: str) -> None:
         self.destination = self._folders.current = folder
@@ -500,7 +497,7 @@ class Service:
             return any(name and renamed(name, folder, "") != name for name in names)
 
         is_scanning = self._status["phase"] not in ("idle", "returning") or self._queued
-        if is_scanning and is_inside(self.destination):
+        if is_scanning and is_inside(self._folder_of_scan):
             raise RequestError("scanner_busy")
         scans = [*self._unsaved.values(), *self._unassigned.values()]
         busy = [*self._waiting, *self._moving, *self._tidied, *self._erasing]
@@ -612,6 +609,7 @@ class Service:
         return {
             "type": "scanner",
             "destination": self.destination,
+            "folder": self._folder_of_scan,
             "expected": sorted(self._expected()),
             "connected": self.scanner.is_ready,
             "driver": self.scanner.has_driver,
@@ -638,6 +636,12 @@ class Service:
             "done": self._done,
             "outlines": self._outlines,
         }
+
+    @property
+    def _folder_of_scan(self) -> str | None:
+        """Where the scan goes that runs or waits."""
+        request = self._current or self._queued
+        return request and request.folder
 
     @property
     def _shown_profile(self) -> Profile | None:
@@ -881,16 +885,18 @@ class Service:
             raise RequestError("no_photo_yet")
         return replace(request, photo=last)
 
-    def request(self, request: Request) -> None:
-        """Start a scan, or remember it while the carriage moves back."""
+    def request(self, request: Request, *, is_waiting: bool = False) -> None:
+        """Start a scan, or remember it while the carriage moves back.
+
+        ``is_waiting`` tells that it is one of those.
+        """
         if not self.scanner.is_ready:
             raise RequestError("not_connected")
         with self._lock:
             if any(not scan.is_kept for scan in self._late()):
                 raise RequestError("not_safe")  # another one would be in danger as well
-            if request.kind != "setup":
-                request = self._find_last(request)
-                self._check_folder(request)
+            if request.kind != "setup" and not is_waiting:
+                request = self._with_folder(self._find_last(request))
             if self._status["phase"] == "returning":
                 self._queued = request
                 self._find_candidates(request)
@@ -906,17 +912,17 @@ class Service:
         self._find_candidates(request)
         threading.Thread(target=self._run, args=(request,), daemon=True, name="scan").start()
 
-    def _check_folder(self, request: Request) -> None:
+    def _with_folder(self, request: Request) -> Request:
         """A photo must not land in another folder than the one that is shown."""
+        folder = self.destination
         folders = {request.folder, folder_of(request.photo) if request.photo else None} - {None}
-        if not folders <= {self.destination}:
-            raise RequestError("other_folder", folder=self.destination)
-        if not self.library.is_folder(self.destination):
-            gone = self.destination
-            self._choose_destination(self.library.nearest(gone))
-            raise RequestError("folder_gone", folder=gone)
+        if not folders <= {folder}:
+            raise RequestError("other_folder", folder=folder)
+        if not self.library.is_folder(folder):
+            self._choose_destination(self.library.nearest(folder))
+            raise RequestError("folder_gone", folder=folder)
         if request.photo:
-            photo = self.library.photos(self.destination).get(request.photo)
+            photo = self.library.photos(folder).get(request.photo)
             if not photo:
                 raise RequestError("unknown_photo", name=request.photo)
             if photo.name in self._tidied:
@@ -926,13 +932,14 @@ class Service:
                 self._check_raws(photo)
                 if photo.master and not photo.scans:  # the only original of this picture
                     raise RequestError("no_scans", name=photo.name)
+        return replace(request, folder=folder)
 
     def _find_candidates(self, request: Request) -> None:
         """In the background, because it reads many files."""
-        folder = self.destination
 
         def find() -> None:
-            self._candidates = self._recent_photos(folder) if request.kind == "auto" else []
+            is_needed = request.kind == "auto"
+            self._candidates = self._recent_photos(request.folder) if is_needed else []
             self.emit(self.scanner_state())
 
         threading.Thread(target=find, daemon=True, name="candidates").start()
@@ -987,7 +994,7 @@ class Service:
             self._set_status("idle", ready=not (queued or stopped or failed))
         if queued:
             try:
-                self.request(queued)
+                self.request(queued, is_waiting=True)
                 return
             except RequestError as error:
                 self._message(error.key, **error.params)
@@ -1084,8 +1091,7 @@ class Service:
         self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
-            folder = self.destination
-            self._recognising.submit(lambda: recent.extend(self._recent_photos(folder)))
+            self._recognising.submit(lambda: recent.extend(self._recent_photos(request.folder)))
         for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
             progress = self._progress(areas, index)
             samples = self._scan(area, dpi, options.color, options.depth, progress)
@@ -1327,7 +1333,7 @@ class Service:
             options.model_dump(),
             str(self.library.folder),
             version,
-            self.destination,
+            request.folder,
             request.photo,
             request.after,
             request.replace,

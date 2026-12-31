@@ -5,7 +5,7 @@ import os
 import pytest
 
 from photo_scanner import settings
-from photo_scanner.service import RequestError, Service
+from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.test_raws import put
 from tests.test_service import LINEAR, connect, last_undo
@@ -106,11 +106,13 @@ def test_renaming_is_refused(app, monkeypatch):
     with pytest.raises(RequestError, match="still_working"):
         app.rename_folder("Oma", "x")
     app._moving.clear()
-    app._status = {"phase": "scanning"}
+    app._status, app._current = {"phase": "scanning"}, Request("photo", folder="Oma/1965")
+    app.scan_to("")  # the scan that runs keeps its folder
     with pytest.raises(RequestError, match="scanner_busy"):
         app.rename_folder("Oma", "x")
     app.rename_folder("Opa", "Onkel")  # the scanner does not need this one
-    app._status = {"phase": "idle"}
+    app._status, app._current = {"phase": "idle"}, None
+    app.scan_to("Oma/1965")
 
     def fail(old: object, new: object) -> None:
         raise OSError(16, "Device or resource busy")
