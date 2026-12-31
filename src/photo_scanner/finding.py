@@ -234,23 +234,32 @@ def with_even_lid(scan: np.ndarray, dpi: float) -> np.ndarray:
     return scan * (lid.mean() * weights / total)[..., None].astype(np.float32)
 
 
+def _lid_columns(image: np.ndarray, lid: np.ndarray, px: float) -> np.ndarray:
+    """Measure streaks on the lid, using the full height only where the margins are too short."""
+    columns = np.broadcast_to(lid, (image.shape[1], image.shape[2])).copy()
+    margin = np.zeros(len(image), bool)
+    margin[: round(MARGIN_MM * px)] = margin[-round(MARGIN_MM * px) :] = True
+    missing = np.arange(image.shape[1])
+    for band in (image[margin], image):
+        if len(missing) < image.shape[1]:
+            band = band[:, missing]
+        # The limit is above the strongest streaks and below the cream tone of old paper.
+        is_lid = np.abs(band - lid).max(axis=2) < 0.035
+        enough = is_lid.sum(axis=0) > 1.5 * px
+        if enough.any():
+            masked = np.where(is_lid[:, enough, None], band[:, enough], np.nan)
+            columns[missing[enough]] = np.nanmedian(masked, axis=0)
+        if enough.all():
+            break
+        missing = missing[~enough]
+    return columns
+
+
 def _compare(image: np.ndarray, dpi: float) -> _Lid:
     """``image`` holds display values from 0 to 1."""
     px = dpi / MM_PER_INCH
     lid = lid_colour(image, dpi)
-    # Streaks run along the columns, so every column gets its own lid colour.
-    # The limit is above the strongest streaks and below the cream tone of old paper.
-    is_lid = np.abs(image - lid).max(axis=2) < 0.035
-    columns = np.broadcast_to(lid, (image.shape[1], image.shape[2])).copy()
-    # White parts of a photo may look the same, so what lies above and below it comes first.
-    margin = np.zeros((len(image), 1), bool)
-    margin[: round(MARGIN_MM * px)] = margin[-round(MARGIN_MM * px) :] = True
-    is_safe = (is_lid & margin).sum(axis=0) > 1.5 * px
-    is_lid &= margin | ~is_safe
-    enough = is_lid.sum(axis=0) > 1.5 * px
-    if enough.any():
-        masked = np.where(is_lid[..., None], image, np.nan)[:, enough]
-        columns[enough] = np.nanmedian(masked, axis=0)
+    columns = _lid_columns(image, lid, px)
     difference = image - columns
     marked = np.abs(difference).max(axis=2) > MARKED
     tint = np.zeros(marked.shape, np.float32)

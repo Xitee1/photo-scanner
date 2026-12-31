@@ -30,7 +30,7 @@ LINE_WIDTH_MM = 8  # structures narrower than this count as streaks
 CLEAR = 3  # how much stronger than the noise a streak has to be
 SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
 UNEVEN_MM = 3  # that one border of a print may be wider than the others
-WIDEST_MM = 27  # border of a print
+WIDEST_MM = 36  # border of a print
 WRITING_MM = 3  # thicker marks on a border are no writing
 UNLIKE_PAPER = 0.035  # difference from the paper from which something is on it
 PAPER_DRIFT = 0.012  # how much the brightness of plain paper may change in a mm
@@ -376,7 +376,7 @@ def _picture_edge(profile: np.ndarray, paper: _Line, px: float) -> np.ndarray:
     return result
 
 
-def _edge_votes(profile: np.ndarray, paper: _Line, px: float, white_rim: bool) -> np.ndarray:
+def _edge_votes(profile: np.ndarray, paper: _Line, px: float, rims: list[float]) -> np.ndarray:
     """Score short pieces of a picture edge, suppressing texture and gradual shading."""
     length, depth, channels = profile.shape
     # Keep one sample per mm along the edge. Average before sampling, also across the grain.
@@ -411,15 +411,40 @@ def _edge_votes(profile: np.ndarray, paper: _Line, px: float, white_rim: bool) -
     different = np.cumsum(seen & ~paper_like, axis=1) > 1.2 * px
     usable = before & ~np.roll(different, 2 * near, axis=1)
     usable &= (distance > 0.95 * px) & (distance < WIDEST_MM * px)
-    # A thin white border can be indistinguishable from the lid. In this case
-    # sample the narrow strip directly in front of a strong picture edge.
-    if white_rim:
-        bright = strip.mean(axis=2) > 0.75
+
+    # Ignore lettering when checking for a lasting change from light paper.
+    # Measure the actual step on the original strip, so its position stays sharp.
+    brightness = strip.mean(axis=2)
+    blank = cv2.morphologyEx(
+        brightness, cv2.MORPH_CLOSE, np.ones((3, _odd(WRITING_MM * px)), np.uint8)
+    )
+    outside = np.roll(blank, 2 * near, axis=1)
+    inside = np.roll(blank, -4 * near, axis=1)
+    level = np.median(blank[:, round(1.5 * px) : round(3 * px)])
+    # On a white print part or all of the border may look like the lid.
+    near_outline = np.arange(depth) / px
+    if min(rims) > 0.93:
+        bright = brightness > 0.75
         white = np.roll(bright, near, axis=1) & np.roll(bright, 2 * near, axis=1)
-        near_outline = np.arange(depth) / px
-        usable |= white & (contrast > 0.05) & (near_outline > 1.25) & (near_outline < 3.5)
+        usable |= white & (contrast > 0.05) & (near_outline > 1.25) & (near_outline < 6)
+    elif max(rims) > 0.93 and 0.4 < tone.mean() < 0.90:
+        close = (near_outline > 0.6) & (near_outline < 6)
+        usable |= close & (outside > 0.90) & (inside < 0.84) & (contrast > 0.03)
+
     response = np.maximum(contrast - 0.0007, 0)
-    return np.where(usable, response / (response + UNLIKE_PAPER), 0)
+    weight = response / (response + UNLIKE_PAPER)
+    if level > 0.60:
+        # A few dark marks on a wide border should not hide the picture behind them.
+        dark = np.cumsum((blank < level - 0.13) & (distance > px), axis=1)
+        clear = (outside > level - 0.12) & (outside - inside > 0.08)
+        usable |= clear & (distance > 3.5 * px) & (distance < WIDEST_MM * px) & (dark < 2 * px)
+        # A printed line returns to paper on both sides. A shiny rim can also
+        # make a sharp line with bright paper on both sides of it.
+        mark = (contrast > DARK_LINE) & (np.abs(inside - outside) < UNLIKE_PAPER) & (inside > 0.6)
+        weight[mark & (distance > WRITING_MM * px)] *= 0.2
+        shine = (outside > 0.8) & (inside > 0.8) & (contrast > DARK_LINE)
+        weight[shine & (distance > 0.95 * px) & (distance < 3 * px)] *= 0.35
+    return np.where(usable, weight, 0)
 
 
 def _rectangle(
@@ -432,11 +457,9 @@ def _rectangle(
     """Project the four strips at a shared angle. Short visible pieces can agree on a line."""
     slopes = np.tan(np.radians(np.arange(-3, 3.01, 0.1)))
     votes = {}
-    white_rim = all(
-        np.median(profile[:, round(1.3 * px)]) > 0.94 for profile, _, _ in deep.values()
-    )
+    rims = [np.median(profile[:, round(1.3 * px)]) for profile, _, _ in deep.values()]
     for side, (profile, edge, _) in deep.items():
-        scores = _edge_votes(profile, edge, px, white_rim)
+        scores = _edge_votes(profile, edge, px, rims)
         length, depth = scores.shape
         projected = []
         for slope in signs[side] * slopes:
@@ -509,18 +532,16 @@ def _rectangle(
     # A wide side deserves stronger evidence than a narrow one. A white sky
     # with a straight horizon may otherwise look like extra paper.
     usual = sorted(borders.values())[1]
-    if sum(b > usual + UNEVEN_MM * px for b in borders.values()) > 1:
-        return {}, True
-    for side, border in borders.items():
-        if border <= usual + UNEVEN_MM * px:
-            continue
-        levels = [_level(*deep[s][:2], b, px) for s, b in borders.items() if b > px]
-        if levels and max(levels) - min(levels) > 0.12:
+    wide = [s for s, b in borders.items() if b > usual + UNEVEN_MM * px]
+    if wide and strengths[0] < 0.6:
+        levels = [_level(*deep[s][:2], b, px) for s, b in borders.items() if b > 1.5 * px]
+        if levels and max(levels) - min(levels) > 0.10:
             return {}, True
+    for side in wide:
         profile, paper, _ = deep[side]
         depth = np.arange(len(peaks[side])) - paper.at((len(profile) - 1) / 2)
         earlier = peaks[side][np.abs(depth - usual) < px]
-        if result[side].support < 0.5 or (earlier.size and np.ptp(earlier) > 0.14):
+        if result[side].support < 0.34 or (earlier.size and np.ptp(earlier) > 0.18):
             return {}, True
     return result, uncertain or plain >= 3
 
@@ -817,7 +838,7 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     if is_framed:
         tilt_from = picture
         if cut_border:
-            sides, inset = picture, 0.18 if frame else 0.25
+            sides, inset = picture, 0.14 if frame else 0.25
     else:
         tilt_from = paper
         if cut_border:
