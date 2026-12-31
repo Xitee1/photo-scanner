@@ -175,6 +175,7 @@ def test_nothing_is_lost(app, monkeypatch, tmp_path, name, error):
             assert now[200] == 1
         assert not any(shelf.glob("*.json")) and not again.library.changes.is_stuck
         assert not list((folder / ".photo-scanner").glob("[bd]*.json"))
+        one.scanner.glass = again.scanner.glass = None  # a large picture for every step
         results.append(is_done)
         if used < number:
             break
