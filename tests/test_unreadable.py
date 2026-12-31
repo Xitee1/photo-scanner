@@ -102,20 +102,21 @@ def test_the_page_opens_and_says_what_it_cannot_change(app, web):
 
 def test_a_folder_that_cannot_be_read_for_a_moment(app, monkeypatch):
     put(app, "foto-0001")
-    photos, is_gone = app.library.photos, True
+    read, is_gone = app.library._list, True
 
-    def read(folder: str = "") -> dict:
+    def fail(folder: str) -> tuple:
         if is_gone:
             raise OSError("Input/output error")
-        return photos(folder)
+        return read(folder)
 
-    monkeypatch.setattr(app.library, "photos", read)
+    monkeypatch.setattr(app.library, "_list", fail)
+    app.viewed = {""}
     app.events.clear()
     for _ in range(3):  # told once
-        app.emit_photos()
+        app.show_photos()
     app._on_button("2")
     assert [event["key"] for event in app.events] == ["folder_not_read"] * 2
     assert list(app.failing) == [""]
     is_gone = False
-    app.emit_photos()
+    app.show_photos()
     assert not app.failing and shown(app) == {"foto-0001": False}

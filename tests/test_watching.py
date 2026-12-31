@@ -50,7 +50,7 @@ def test_a_change_before_the_folder_is_watched(app, web, module, monkeypatch):
 def test_the_folder_is_still_watched_after_a_failure(app, web, module, monkeypatch, caplog):
     monkeypatch.setattr(module, "PAUSE", 0.1)
     caplog.set_level("INFO", "photo_scanner")
-    emit, failures = app.emit_photos, []
+    show, failures = app.show_photos, []
     with web.websocket_connect("/api/events") as socket:
         assert names(socket, "", []) == []
         time.sleep(2)  # until it is watched
@@ -59,9 +59,9 @@ def test_the_folder_is_still_watched_after_a_failure(app, web, module, monkeypat
             failures.append(1)
             if len(failures) < 3:
                 raise OSError("The NAS is gone")
-            emit()
+            show()
 
-        monkeypatch.setattr(app, "emit_photos", fail)
+        monkeypatch.setattr(app, "show_photos", fail)
         put(app, "foto-0001")
         assert names(socket, "", ["foto-0001"]) == ["foto-0001"]
         put(app, "foto-0002")

@@ -14,10 +14,15 @@ One photo consists of these files:
 
 import contextlib
 import json
+import math
 import os
 import re
-from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass, field
+import stat
+import threading
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from itertools import count
 from pathlib import Path
 
@@ -31,7 +36,17 @@ from photo_scanner.trash import Trash
 UNFINISHED = "unfinished.json"
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 _NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
+# A NAS needs some time for every answer, but gives many of them at once.
+_POOL = ThreadPoolExecutor(16, thread_name_prefix="folder")
+ALBUMS_KEPT = 5
+KEPT_SECONDS = 5  # that an album is used again. Not every folder tells what others change in it.
+_YOUNG = 3_000_000_000  # ns, a file may change twice without another time
 _PART = re.compile(r"^(?P<name>.+?)-(?P<note>note-)?(?P<number>[1-9]\d{0,2})$")
+
+
+def at_once[T, R](work: Callable[[T], R], items: Iterable[T]) -> Iterator[R]:
+    """The results in their order. ``work`` must neither lock the service nor call this again."""
+    return _POOL.map(work, items)
 
 
 def folder_of(name: str) -> str:
@@ -54,6 +69,13 @@ def renamed(name: str, folder: str, new_folder: str) -> str:
     return new_folder + name[len(folder) :] if name.startswith(f"{folder}/") else name
 
 
+def _stem(name: str) -> str | None:
+    """What the names of a picture and its sidecar begin with, None for other files."""
+    image = name[:-4] if name[-4:].lower() == ".xmp" else name
+    stem, dot, suffix = image.rpartition(".")
+    return stem if stem and dot + suffix.lower() in IMAGE_SUFFIXES else None
+
+
 def _is_shown(name: str) -> bool:
     try:
         name.encode()  # names from old computers may be no text
@@ -62,12 +84,26 @@ def _is_shown(name: str) -> bool:
     return not name.startswith(".") and name not in _NOT_SHOWN
 
 
-def _is_empty(path: Path) -> bool:
+def _is_empty(data: Sidecar | None) -> bool:
     """Whether a sidecar without files belongs to a photo that waits for a new scan."""
+    return bool(data and data.get("master", {}).get("empty"))
+
+
+def _read(path: Path) -> Sidecar | None:
+    """None if it cannot be read."""
     try:
-        return bool(sidecar.read(path).get("master", {}).get("empty"))
-    except RequestError:
-        return False
+        return sidecar.read(path)
+    except (RequestError, FileNotFoundError):
+        return None
+
+
+def _info(path: Path) -> tuple[int, int] | None:
+    """Bytes and time of change, None if it is not there any more."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_size, info.st_mtime_ns
 
 
 @dataclass
@@ -84,6 +120,22 @@ class Photo:
         return [path for path in paths if path]
 
 
+@dataclass
+class Album:
+    """What lies in a folder. Only to show it and to choose from it.
+
+    It may be some seconds old, so the files are looked at again before anything is changed.
+    """
+
+    is_there: bool
+    is_empty: bool  # there is nothing at all in it, also nothing that is hidden
+    folders: list[str]  # the names of those that lie directly in it
+    trash: int  # deletions that can be undone
+    files: dict[str, tuple[int, int]]  # bytes and time of change of pictures and sidecars
+    sidecars: dict[str, Sidecar | None]  # by the names of their files, None if one is unreadable
+    seen: float  # when it was read as a whole
+
+
 class Library:
     def __init__(self, folder: Path, suffix: str) -> None:
         self.folder = folder  # the base
@@ -95,13 +147,22 @@ class Library:
                 own(folder)
         self.trash = Trash(folder)
         self.changes = Changes(folder)
+        self.version = 0  # another one after every change by the app
+        self._albums: dict[str, Album] = {}
+        self._changed: dict[str, set[str]] = {}  # files by their folders, since these were read
+        self._looking, self._marking = threading.Lock(), threading.Lock()
 
     def is_folder(self, folder: str) -> bool:
         """Whether there is a folder that may be shown. Links could lead anywhere."""
         path = self.folder
         for part in folder.split("/") if folder else ():
             path /= part
-            if not part or not _is_shown(part) or path.is_symlink() or not path.is_dir():
+            if not part or not _is_shown(part):
+                return False
+            try:
+                if not stat.S_ISDIR(path.lstat().st_mode):
+                    return False
+            except OSError:
                 return False
         return True
 
@@ -121,20 +182,32 @@ class Library:
 
     def folders(self, folder: str = "") -> list[str]:
         """The names of the folders that lie directly in a folder."""
+        return self._list(folder)[1]
+
+    def _list(self, folder: str) -> tuple[list[str], list[str], bool]:
+        """The titles of pictures and sidecars, the names of the folders, and if it is empty.
+
+        The folder tells what is a file or a link, so nothing else has to be asked.
+        """
+        files, folders, is_empty = [], [], True
         if not self.is_folder(folder):
-            return []
+            return files, folders, is_empty
         with os.scandir(self.folder / folder) as entries:
-            found = [
-                entry.name
-                for entry in entries
-                if _is_shown(entry.name) and entry.is_dir(follow_symlinks=False)
-            ]
-        return [inside(folder, title) for title in sorted(found)]
+            for entry in entries:
+                is_empty = False
+                if not _is_shown(entry.name):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(inside(folder, entry.name))
+                elif _stem(entry.name) and entry.is_file(follow_symlinks=False):
+                    files.append(entry.name)
+        return sorted(files), sorted(folders), is_empty
 
     def make_folder(self, folder: str, title: str) -> str:
         """Returns the name of the new folder. Raises ValueError, FileExistsError or OSError."""
         name = self._free_folder(folder, title)
         make_folder(self.folder / name)
+        self.changed(self.folder / name)
         return name
 
     def _free_folder(self, parent: str, title: str, without: str = "") -> str:
@@ -154,11 +227,6 @@ class Library:
         """The name that a folder would get, with the same errors as ``make_folder``."""
         return self._free_folder(folder_of(folder), title, title_of(folder))
 
-    def is_empty(self, folder: str) -> bool:
-        """Whether there is nothing at all in a folder, also nothing that is hidden."""
-        with os.scandir(self.folder / folder) as entries:
-            return next(entries, None) is None
-
     def pictures(self, folder: str) -> Iterator[Path]:
         """All pictures in a folder and in those below, also deleted ones."""
         for path, _, files in os.walk(self.folder / folder):
@@ -174,29 +242,104 @@ class Library:
         """A file that may be shown, by its name from the base. Links could lead anywhere."""
         folder, title = folder_of(name), title_of(name)
         path = self.folder / folder / title
-        is_known = path.suffix.lower() in (*IMAGE_SUFFIXES, ".xmp") and _is_shown(title)
+        is_known = _stem(title) and _is_shown(title)
         if not is_known or inside(folder, title) != name or not self.is_folder(folder):
             return None
-        return path if path.is_file() and not path.is_symlink() else None
+        try:
+            return path if stat.S_ISREG(path.lstat().st_mode) else None
+        except OSError:
+            return None
 
     def name(self, path: Path) -> str:
         """Of a file or folder, from the base."""
         return path.relative_to(self.folder).as_posix()
 
     def photos(self, folder: str = "") -> dict[str, Photo]:
-        """All photos in a folder, sorted by name."""
+        """All photos in a folder as they are right now, sorted by name."""
+        return self._group(folder, self._list(folder)[0], _read)
+
+    def photos_of(self, folder: str, album: Album) -> dict[str, Photo]:
+        """The photos of an album, and those that are not written yet."""
+        return self._group(folder, album.files, lambda path: album.sidecars.get(path.name))
+
+    def look(self, folder: str, *, fresh: bool = False) -> Album:
+        """What lies in a folder. Only what has changed is read again.
+
+        ``fresh`` also finds what other programs have changed just now.
+        """
+        with self._looking:
+            with self._marking:
+                changed, albums = self._changed.pop(folder, None), self._albums
+            old = albums.pop(folder, None)  # it is kept again if nothing fails
+            is_recent = old and not fresh and time.monotonic() - old.seen < KEPT_SECONDS
+            if not is_recent or changed is not None:
+                known = old.files if is_recent else {}
+                changed = changed or set()
+                old = self._look(folder, old, {n: i for n, i in known.items() if n not in changed})
+            while len(albums) >= ALBUMS_KEPT:
+                del albums[next(iter(albums))]
+            if old.is_there:  # it may be made any time
+                albums[folder] = old
+            return old
+
+    def _look(self, folder: str, old: Album | None, known: dict[str, tuple[int, int]]) -> Album:
+        seen, now = time.monotonic(), time.time_ns()
+        path = self.folder / folder
+        is_there = self.is_folder(folder)
+        titles, folders, is_empty = self._list(folder)
+        asked = [title for title in titles if title not in known]
+        infos = known | dict(zip(asked, at_once(_info, map(path.joinpath, asked)), strict=True))
+        files = {title: info for title in titles if (info := infos[title])}
+        sidecars, unread = {}, []
+        for title in files:
+            if not title.lower().endswith(".xmp"):
+                continue
+            is_same = old and title in old.sidecars and old.files[title] == files[title]
+            if is_same and (title in known or now - files[title][1] > _YOUNG):
+                sidecars[title] = old.sidecars[title]
+            else:
+                unread.append(title)
+        read = at_once(_read, map(path.joinpath, unread))
+        sidecars |= dict(zip(unread, read, strict=True))
+        trash = len(self.trash.keys(folder)) if is_there else 0
+        seen = old.seen if known else seen
+        return Album(is_there, is_empty, folders, trash, files, sidecars, seen)
+
+    def changed(self, *paths: Path) -> None:
+        """The app has changed these files or folders, or any if it does not say which."""
+        self.look_again(*paths)
+        with self._marking:
+            self.version += 1
+
+    def look_again(self, *paths: Path) -> None:
+        """Do not trust what is known about these files or folders any more, or about any."""
+        places = []
+        if self.folder in paths:
+            paths = ()
+        for path in paths:
+            *folders, title = path.relative_to(self.folder).parts
+            hidden = next((n for n, name in enumerate(folders) if name.startswith(".")), None)
+            if hidden is not None:  # in the trash
+                folders, title = folders[:hidden], ""
+            places.append(("/".join(folders), title))
+        with self._marking:
+            if not paths:  # sidecars that are still the same are not read again
+                old = {name: replace(album, seen=-math.inf) for name, album in self._albums.items()}
+                self._albums = old
+            for folder, title in places:
+                self._changed.setdefault(folder, set()).add(title)
+
+    def _group(
+        self, folder: str, titles: Iterable[str], read: Callable[[Path], Sidecar | None]
+    ) -> dict[str, Photo]:
         images: dict[str, Path] = {}
         sidecars: dict[str, Path] = {}
-        paths = sorted((self.folder / folder).iterdir()) if self.is_folder(folder) else []
-        for path in paths:
-            if not _is_shown(path.name) or path.is_symlink() or not path.is_file():
-                continue
-            if path.suffix.lower() in IMAGE_SUFFIXES:
-                images[path.stem] = path
-            elif path.suffix.lower() == ".xmp" and Path(path.stem).suffix.lower() in IMAGE_SUFFIXES:
-                sidecars[Path(path.stem).stem] = path
+        place = self.folder / folder
+        for title in titles:
+            group = sidecars if title[-4:].lower() == ".xmp" else images
+            group[_stem(title)] = place / title
 
-        unsaved = [path for path in sorted(self.unsaved) if path.parent == self.folder / folder]
+        unsaved = [path for path in sorted(self.unsaved) if path.parent == place]
         images |= {path.stem: path for path in unsaved}
         known = {*images, *sidecars, *(title_of(self.unsaved[path]) for path in unsaved)}
         photos: dict[str, Photo] = {}
@@ -210,7 +353,7 @@ class Library:
             else:
                 photos.setdefault(stem, Photo(stem)).master = path
         for stem, path in sidecars.items():
-            if stem not in photos and _is_empty(path):
+            if stem not in photos and _is_empty(read(path)):
                 photos[stem] = Photo(stem)
             if stem in photos:
                 photos[stem].sidecar = path
@@ -222,7 +365,9 @@ class Library:
         return {photo.name: photo for _, photo in sorted(photos.items())}
 
     def saved_scans(self, name: str) -> dict[int, Path]:
-        scans = self.photo(name).scans
+        return self.saved(self.photo(name).scans)
+
+    def saved(self, scans: dict[int, Path]) -> dict[int, Path]:
         return {number: path for number, path in scans.items() if path not in self.unsaved}
 
     def unfinished(self) -> set[str]:
@@ -245,7 +390,15 @@ class Library:
                 path.parent.rmdir()
 
     def photo(self, name: str) -> Photo:
-        return self.photos(folder_of(name)).get(name, Photo(name))
+        return self.find(name) or Photo(name)
+
+    def find(self, name: str) -> Photo | None:
+        """A photo as it is right now, None if it is not there."""
+        folder, title = folder_of(name), title_of(name)
+        part = _PART.match(title)  # it may be a scan of another photo
+        start = part["name"] if part else title
+        titles = [other for other in self._list(folder)[0] if other.startswith(start)]
+        return self._group(folder, titles, _read).get(name)
 
     def next_name(self, prefix: str, digits: int, folder: str = "") -> str:
         pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)(?:[-.].*)?$")
@@ -294,14 +447,20 @@ class Library:
     def read_sidecar(self, photo: Photo) -> Sidecar:
         return sidecar.read(photo.sidecar) if photo.sidecar else {}
 
-    def write_sidecar(self, name: str, data: Sidecar) -> None:
-        """The sidecar is named after the master, even if the master does not exist yet."""
-        photo = self.photo(name)
+    def write_sidecar(self, name: str, data: Sidecar, photo: Photo | None = None) -> None:
+        """The sidecar is named after the master, even if the master does not exist yet.
+
+        ``photo`` is what was found just now.
+        """
+        photo = photo or self.photo(name)
         image = photo.master or self.folder / f"{name}{self.suffix}"
         path = image.with_name(f"{image.name}.xmp")
-        sidecar.write(path, data, photo.sidecar)
-        if photo.sidecar and photo.sidecar != path:
-            photo.sidecar.unlink()
+        try:
+            sidecar.write(path, data, photo.sidecar)
+            if photo.sidecar and photo.sidecar != path:
+                photo.sidecar.unlink()
+        finally:
+            self.changed(path)
 
     def put_sidecar(
         self, change: Change, name: str, data: Sidecar, old: Path | None, image: str | None = None

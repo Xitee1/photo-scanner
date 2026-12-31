@@ -3,7 +3,6 @@
 import gc
 import os
 import threading
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -328,8 +327,7 @@ def test_undo_while_the_master_of_the_new_photo_is_made(app, monkeypatch):
     app.undo(left["undo"])
     app.scanner.lay(draw_photo(seed=3), 0)
     app.request(Request("photo"))  # it gets the name that is free again
-    while "foto-0002" not in photos(app):
-        time.sleep(0.01)
+    until(lambda: "foto-0002" in photos(app))
     go_on.set()
     wait(app)
     assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 1}
@@ -860,9 +858,15 @@ def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
     assert not list((settings.CONFIG_DIR / "unsaved").iterdir())
 
 
+def shown(app: Service) -> dict:
+    """What an open window shows of the first photo after everything until now."""
+    app._showing.submit(lambda: None).result(20)
+    return app.sent[-1]["photos"][0]
+
+
 def shown_scans(app: Service) -> list[str]:
     """What the browser has got last, nobody watches the folder here."""
-    return [entry["file"] for entry in app.sent[-1]["photos"][0]["scans"]]
+    return [entry["file"] for entry in shown(app)["scans"]]
 
 
 @pytest.fixture
@@ -870,6 +874,7 @@ def sending(app) -> Service:
     app.sent = []
     before = app.emit
     app.emit = lambda event: (before(event), event["type"] == "photos" and app.sent.append(event))
+    app.viewed = {""}
     return app
 
 
@@ -910,8 +915,7 @@ def test_undo_before_the_master_is_begun(sending, monkeypatch):
             app.undo(last_undo(app))
         wait(app)
     assert not slow.names
-    while app.sent[-1]["photos"][0]["busy"]:  # until the last event has come
-        time.sleep(0.01)
+    until(lambda: not shown(app)["busy"])  # until the last event has come
     now = files(app)
     assert {name: now[name] for name in now if name.endswith(".tif")} == {
         name: before[name] for name in before if name.endswith(".tif")

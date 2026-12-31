@@ -194,9 +194,10 @@ async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
     has_begun = False
     async with contextlib.aclosing(awatch(*paths, stop_event=has_ended, **options)) as watch:
         async for changes in watch:
-            is_changed = any(not Path(path).name.startswith(".") for _, path in changes)
-            if is_changed or not has_begun:  # something may have changed before it was watched
-                await asyncio.to_thread(service.emit_photos)
+            changed = [Path(path) for _, path in changes if not Path(path).name.startswith(".")]
+            if changed or not has_begun:  # something may have changed before it was watched
+                service.library.look_again(*changed)
+                await asyncio.to_thread(service.show_photos)
                 for error in service.failing.values():
                     raise error
             has_begun = True
@@ -261,7 +262,7 @@ async def _events(socket: WebSocket, folder: str | None = None) -> None:
         events.queues[queue] = folder
         service.viewed = set(events.queues.values())
         service.failing.pop(folder, None)  # tell every window
-        await asyncio.to_thread(service.emit_photos)
+        await asyncio.to_thread(service.show_photos, folder)
 
     async def messages() -> AsyncIterator[dict]:
         yield {**service.settings_state(), "label": FOLDER_LABEL}
