@@ -165,6 +165,15 @@ def test_tiles_stay_while_others_change(app, page, album):
     assert first.locator("img").evaluate("image => image.isTheSame")
 
 
+def test_tiles_show_the_date(app, page, album):
+    height = page.locator(".item").first.bounding_box()["height"]
+    app.update_photo("foto-0001", taken="1960–1965")
+    app.update_photo("foto-0002", taken="04.1996")
+    expect(page.locator(".item").nth(0)).to_contain_text("1960–1965")
+    expect(page.locator(".item").nth(1)).to_contain_text("April 1996")
+    assert page.locator(".item").first.bounding_box()["height"] == height
+
+
 def test_rows_are_filled_to_the_edge(page, album):
     rows = album.evaluate("""area => Object.values(Object.groupBy(
         [...area.querySelectorAll('.thumb')].map((e) => e.getBoundingClientRect()), ({ top }) => top

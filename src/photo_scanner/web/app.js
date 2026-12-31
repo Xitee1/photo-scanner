@@ -717,8 +717,9 @@ function gridItem(photo) {
   return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(shown) };
 }
 
-const caption = (title, { note = '' } = {}) =>
-  `<div class="name caption"><span title="${escape(note)}">${title}</span></div>`;
+const caption = (title, { note = '', taken = '' } = {}) =>
+  `<div class="name caption"><span title="${escape(note)}">${title}</span></div>
+    <div class="caption">${dateText(taken)}</div>`;
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" />`;

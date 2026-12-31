@@ -1186,6 +1186,9 @@ input[type='range'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.item > .caption + .caption {
+  padding-top: 0;
+}
 /* Why somebody should look at a photo. Beside the button, a click opens it. */
 .to-check {
   position: absolute;
