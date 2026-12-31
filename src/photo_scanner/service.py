@@ -221,6 +221,33 @@ def _turned_line(line: list[float], degrees: int) -> list[tuple[float, float]]:
     return ends
 
 
+def _as_read(
+    cuts: list[tuple[np.ndarray, ScanEntry]], turn: int
+) -> list[tuple[np.ndarray, ScanEntry]]:
+    """The photos in a scan from top to bottom, and from left to right at the same height.
+
+    ``turn`` is that of the scan, because it counts how somebody sees it.
+    """
+    if not all("position_mm" in entry for _, entry in cuts):
+        return cuts
+    places = {}
+    for number, (image, entry) in enumerate(cuts):
+        (left, top), (dpi_x, dpi_y) = entry["position_mm"], entry["dpi"]
+        right = left + image.shape[1] / dpi_x * MM_PER_INCH
+        bottom = top + image.shape[0] / dpi_y * MM_PER_INCH
+        for _ in range(turn // 90 % 4):
+            left, top, right, bottom = -bottom, left, -top, right
+        places[number] = left, top, right, bottom
+    ordered = []
+    while places:
+        _, top, _, bottom = min(places.values(), key=lambda place: place[1])
+        row = [n for n, (_, begin, _, end) in places.items() if begin < (top + bottom) / 2]
+        ordered += sorted(row, key=places.get)
+        for number in row:
+            del places[number]
+    return [cuts[number] for number in ordered]
+
+
 def _small_version(image: np.ndarray, dpi: tuple[int, int]) -> np.ndarray:
     """A small version to look for photos and lid, with values from 0 to 1."""
     size = (
@@ -5467,7 +5494,8 @@ class Service:
         self, name: str, file: str, files: list[Path], line: list[float] | None
     ) -> None:
         parts: list[Part] = []
-        before = self.library.read_sidecar(self.library.photo(name))
+        photo = self.library.photo(name)
+        before = self.library.read_sidecar(photo)
         path = self.library.path(name, file)
         read = size_and_time(path)
         entry = self._entries(copy.deepcopy(before), [path])[0]
@@ -5482,6 +5510,8 @@ class Service:
             line = self._likely_line(scan, entry)
             self._message("only_one_photo", name=name, file=file, version=str(read[1]), line=line)
             return
+        if len(photo.scans) == 1:  # nothing tells which of them the photo has shown until now
+            cuts = _as_read(cuts, entry.get("turn", 0))
         master = before.get("master", {})
         options = {key: master[key] for key in MASTER_OPTIONS if key in master}
         for image, own_entry in cuts:
@@ -5602,7 +5632,7 @@ class Service:
 
     def _assign(self, name: str, parts: list[Part], known: Scan | None) -> None:
         """Find the photo of every part, None for a new one."""
-        own_part = parts[0]  # the largest, if there is nothing to compare it with
+        own_part = parts[0]  # if there is nothing to compare it with
         if known:
             likeness = [self._likeness(known, part.small) for part in parts]
             best = int(np.argmax(likeness))

@@ -2203,6 +2203,29 @@ def test_separates_the_only_scan(app):
     assert other["taken"] == "1965" and len(other["scans"]) == 1
 
 
+def test_the_upper_photo_keeps_the_name(app):
+    upper, larger = draw_photo(seed=7), draw_photo(70, 50)
+    save_together(app, "foto-0001", (upper, 80, 58, 0), (larger, 80, 58 + 48 + 2, 0), turn=0)
+    app.separate("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    masters = pictures(app)
+    assert looks_like(upper, masters["foto-0001"]) and looks_like(larger, masters["foto-0002"])
+
+
+@pytest.mark.parametrize(
+    ("turn", "expected"), [(0, "abc"), (90, "cab"), (180, "cba"), (270, "bac")]
+)
+def test_order_of_separated_photos(turn, expected):
+    """As the scan is shown. On the glass a and b lie beside each other, and c below them."""
+    places = {"c": (0, 60), "b": (70, 0), "a": (0, 3)}  # mm, each is 60 x 50 mm large
+    image = np.zeros((50, 60, 3), np.uint8)
+    cuts = [
+        (image, {"position_mm": list(place), "dpi": [25.4, 25.4], "scanned": name})
+        for name, place in places.items()
+    ]
+    assert "".join(entry["scanned"] for _, entry in service._as_read(cuts, turn)) == expected
+
+
 def test_does_not_separate_a_single_photo(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
