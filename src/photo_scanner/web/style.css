@@ -901,6 +901,9 @@ input[type='range'] {
 .start .caption {
   overflow-wrap: anywhere;
 }
+.use-library {
+  margin-bottom: 8px;
+}
 .destination {
   display: flex;
   align-items: center;

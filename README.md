@@ -95,7 +95,7 @@ services:
       TZ: Europe/Berlin
       PHOTOS_LABEL: ~/Pictures/Photo-Scans # shown in the app
     volumes:
-      - ~/Pictures/Photo-Scans:/photos
+      - ~/Pictures/Photo-Scans:/photos:rslave # sees a network drive that is mounted later
       - ./config:/config
       - /dev/bus/usb:/dev/bus/usb
     device_cgroup_rules:
@@ -110,6 +110,10 @@ docker compose up -d
 ```
 
 Then open <http://localhost:8330>.
+
+The folder can be a network drive. If it is not mounted, the app takes no scans, so none of them end
+up on the computer. With `:rslave` it goes on by itself as soon as the drive is there. Without it, the
+app has to be restarted then.
 
 Other web pages cannot use the app or read from it. It answers under every IP address, under names
 of a home network like `laptop` or `scanner.lan`, and under any name behind a proxy with HTTPS. Only

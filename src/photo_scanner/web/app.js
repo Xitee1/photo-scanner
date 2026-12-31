@@ -543,7 +543,7 @@ function renderSide() {
   const isConnecting = !canScan && connection.isOpen && target?.answers;
   const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
-  const possible = !reason && (view.kind === 'photo' || isNoted);
+  const possible = !reason && !scanner.wrong && (view.kind === 'photo' || isNoted);
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
@@ -576,7 +576,7 @@ function renderSide() {
       ${(scanner.troubles ?? []).map((trouble) => troubleBox(escape(messageText(trouble)))).join('')}
       ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}
-      ${destination()}
+      ${scanner.wrong ? wrongFolder() : destination()}
       ${running || scanner.queued ? stop : start}
       <div class="caption">${estimate()}</div>
     </div>`,
@@ -623,6 +623,14 @@ function tellNoted() {
   if (photo === view.noted || (!photo && view.noted === undefined)) return;
   view.noted = photo;
   api('PUT', 'scans/note', { photo });
+}
+
+/** The folder with the photos is another one than the last time. */
+function wrongFolder() {
+  const { wrong, needs_restart: needsRestart } = server.scanner;
+  const text = t(`message_folder_${wrong}`) + (needsRestart ? ` ${t('restart_app')}` : '');
+  return `<div class="trouble" role="alert">${icon('warning')}<span>${text}</span></div>
+    ${button('use-library', t('use_folder'), 'outlined use-library')}`;
 }
 
 /** The folder of the running scan or for new ones, if somebody could take it for another one. */
@@ -1041,11 +1049,13 @@ function overview() {
   const isEmpty = !server.folders.length && !server.photos.length;
   // The first scan is on the way.
   const isWaiting = isEmpty && server.scanner.folder === view.folder;
+  const { wrong } = server.scanner;
+  const emptyText = wrong ? `message_folder_${wrong}` : 'empty';
   const html = `<div class="overview ${view.selection.size ? 'selecting' : ''}">${openPath()}
     <div class="contents" data-scroll="grid">
       ${folders.length ? `<div class="folders">${folders.map((folder) => folderTile(folder)).join('')}</div>` : ''}
       <div data-grid></div>
-      ${items.length || folders.length || isWaiting ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
+      ${items.length || folders.length || isWaiting ? '' : `<div class="empty">${t(isEmpty ? emptyText : 'not_found')}</div>`}
     </div></div>`;
   return { html, items };
 }
@@ -3245,6 +3255,7 @@ const actions = {
   },
 
   folder: (folder) => goTo(folder),
+  'use-library': () => api('PUT', 'folder/usual'),
   'scan-here': () => scanTo(view.folder),
   menu: () => (view.menu = !view.menu),
   'ask-rename-folder'() {

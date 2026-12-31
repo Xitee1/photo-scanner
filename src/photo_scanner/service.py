@@ -50,6 +50,7 @@ from photo_scanner.sidecar import Automatic, MasterEntry, ScanEntry, Sidecar, cl
 from photo_scanner.sidecar import read as read_sidecar
 from photo_scanner.trash import Deletion
 from photo_scanner.unsaved import Shelf, Unsaved
+from photo_scanner.usual import WrongFolder, sees_new_mounts
 from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 
 log = logging.getLogger(__name__)
@@ -321,6 +322,10 @@ class Service:
         self.settings = settings.load(settings.CONFIG_DIR / "settings.yaml", Settings)
         self.library = Library(self.settings.path, self.settings.suffix)
         self._folders = settings.load(settings.CONFIG_DIR / "folders.yaml", Folders)
+        usual = self.library.usual
+        usual.known, usual.remember = self._folders.usual, self._remember_usual
+        usual.had_photos = any((settings.CONFIG_DIR / "previews").glob("*.jpg"))
+        self.wrong = self._look_at_library()  # why the folder with the photos is not the usual one
         self.destination = self.library.nearest(self._folders.current)  # new scans go there
         self.viewed: set[str] = set()  # folders that are open in a browser
         self.live = LiveView()
@@ -393,7 +398,10 @@ class Service:
         self._new_keys: list[tuple[str, str]] = []
 
     def start(self) -> None:
-        self._finish_renaming()
+        if self.wrong:
+            log.warning("the folder with the photos is not the usual one: %s", self.wrong)
+        else:
+            self._begin_with_library()
         start_lasting("trash", self._keep_clean)
         self.previews.start()
         self._backs.start()
@@ -401,6 +409,55 @@ class Service:
         self._resume()
         start_lasting("retry", self._keep_trying)
         self.scanner.start()
+
+    def _begin_with_library(self) -> None:
+        """The usual folder is there."""
+        if not self.library.usual.known and not self.library.is_empty(""):
+            try:
+                self.library.usual.use()
+            except OSError as error:  # then the first scan does it
+                log.warning("cannot mark the folder with the photos: %s", error)
+        self._finish_renaming()
+
+    def _remember_usual(self, known: str) -> None:
+        self._folders.usual = known
+        self._save_folders()
+
+    def _look_at_library(self) -> str:
+        try:
+            return self.library.usual.look()
+        except OSError as error:  # it cannot be read at all, that is told by others
+            log.info("cannot look at the folder with the photos: %s", error)
+            return ""
+
+    def look_at_library(self) -> None:
+        """Notice if a drive is gone, or there again."""
+        with self._lock:
+            before, self.wrong = self.wrong, self._look_at_library()
+            if self.wrong == before:
+                return
+            log.warning("the folder with the photos is %s", self.wrong or "the usual one again")
+            self.library.changed()
+            if not self.wrong:
+                self._library_is_back()
+        self._emit_all()
+
+    def _library_is_back(self) -> None:
+        self._unfinished |= self.library.unfinished()
+        self.destination = self.library.nearest(self._folders.current)
+        self._begin_with_library()
+        self._recognising.submit(self._resume_masters)
+        threading.Thread(target=self._keep_going, daemon=True, name="back").start()
+
+    def _keep_going(self) -> None:
+        with contextlib.suppress(OSError):  # it is tried again
+            self.try_again()
+
+    def use_library(self) -> None:
+        """Somebody has said that this is the usual folder from now on."""
+        with self._lock:
+            self.library.usual.use()
+        self.look_at_library()
 
     def close(self) -> None:
         """What has no file yet is saved at the next start, and the masters are made then."""
@@ -440,8 +497,10 @@ class Service:
             self._choose_destination(folder)
 
     def _choose_destination(self, folder: str) -> None:
-        self.destination = self._folders.current = folder
-        self._save_folders()
+        self.destination = folder
+        if not self.wrong:  # the usual one still has the folder that was chosen there
+            self._folders.current = folder
+            self._save_folders()
         self.emit(self.scanner_state())
 
     def _save_folders(self) -> None:
@@ -558,6 +617,8 @@ class Service:
 
     def _check_quiet(self, folder: str) -> None:
         """Nothing may be on the way to a folder that changes."""
+        if self.wrong:
+            raise RequestError(f"folder_{self.wrong}")
         if not folder or not self.library.is_folder(folder):
             raise RequestError("folder_gone", folder=folder)
 
@@ -654,6 +715,8 @@ class Service:
 
     def _clean_trash(self) -> None:
         trash = self.library.trash
+        if self.wrong:
+            return
         with self._lock:
             self._finish_changes()
         for folder in ["", *self._folders.with_trash]:
@@ -681,6 +744,8 @@ class Service:
             "type": "scanner",
             "destination": self.destination,
             "folder": self._folder_of_scan,
+            "wrong": self.wrong,
+            "needs_restart": bool(self.wrong) and not sees_new_mounts(self.library.folder),
             "expected": sorted(self._expected()),
             "connected": self.scanner.is_ready,
             "driver": self.scanner.has_driver,
@@ -738,7 +803,8 @@ class Service:
             return {
                 "type": "photos",
                 "folder": folder,
-                "nearest": nearest,  # another one if this one is gone
+                # Another one if this one is gone, but not if only the drive is missing
+                "nearest": folder if self.wrong else nearest,
                 "folders": album.folders,
                 "photos": [self._photo_state(photo, album) for photo in view.photos.values()],
                 "pending": [  # belong to no photo yet
@@ -774,6 +840,7 @@ class Service:
 
         Nothing has to wait while the folder is read, it may be slow.
         """
+        self.look_at_library()  # otherwise a folder on a missing drive would seem to be deleted
         with self._is_showing:  # an older state must not come after a newer one
             if folder is None:
                 self.failing = {name: e for name, e in self.failing.items() if name in self.viewed}
@@ -1033,8 +1100,12 @@ class Service:
         with self._lock:
             if any(not scan.is_kept for scan in self._late()):
                 raise RequestError("not_safe")  # another one would be in danger as well
-            if request.kind != "setup" and not is_waiting:
-                request = self._with_folder(self._find_last(request))
+            if request.kind != "setup":
+                self.look_at_library()
+                if self.wrong:
+                    raise RequestError(f"folder_{self.wrong}")
+                if not is_waiting:
+                    request = self._with_folder(self._find_last(request))
             if self._status["phase"] == "returning":
                 self._queued = request
                 self._find_candidates(request)
@@ -1365,6 +1436,7 @@ class Service:
         previews if there are some already.
         """
         temporary = path.with_name(f".{path.stem}.{job}.part{path.suffix}")
+        self.library.usual.check()
         try:
             images.write(temporary, image, dpi, self._format(path))
             own(temporary)
@@ -1545,6 +1617,7 @@ class Service:
         self._save_soon(scan)
 
     def _find_place(self, scan: Unsaved, target: str | None) -> None:
+        self.library.usual.check()
         if not self.library.is_folder(scan.place):
             raise FileNotFoundError(2, "The folder is not there", scan.place)
         photo = self.library.find(target) if target else None
@@ -1578,21 +1651,28 @@ class Service:
         log.warning("cannot save a scan yet: %s", error or "it waits for another one")
         is_safe = scan.is_kept or self._keep(scan)
         scan.is_late = True
+        if isinstance(error, WrongFolder):
+            self.look_at_library()
         if scan.is_told and is_safe:
             return
         scan.is_told = is_safe  # it is told again as long as there is any danger
         if not is_safe:
             self._warn("not_safe")
-        elif not self.library.is_folder(scan.place) and self.library.is_reachable():
+        elif self._is_gone(scan.place):
             self._warn("scan_waits", folder=scan.place)
         elif isinstance(error, RequestError):
             self._tell(error)
         else:
             self._warn("not_saved")
 
+    def _is_gone(self, folder: str) -> bool:
+        """Only this one, everything else is there."""
+        is_there = self.library.is_folder(folder)
+        return not is_there and not self.wrong and self.library.is_reachable()
+
     def _keep_trying(self) -> None:
         while not self._has_ended.wait(RETRY_SECONDS):
-            is_stuck = self.library.changes.is_stuck
+            is_stuck = self.wrong or self.library.changes.is_stuck
             if self._late() or self._halted or self._shelf.left or is_stuck:
                 try:
                     self.try_again()
@@ -1603,7 +1683,9 @@ class Service:
 
     def try_again(self) -> None:
         """Save what could not be saved, now that the folder may be there again."""
+        self.look_at_library()
         with self._lock:
+            self.library.usual.check()
             self._finish_changes()
             self._shelf.tidy()
             for scan in self._late():
@@ -1755,6 +1837,7 @@ class Service:
         self._recognising.submit(self._resume_masters)
 
     def _resume_scan(self, scan: Unsaved) -> None:
+        self.library.usual.check()
         if not self.library.is_folder(scan.place):
             raise FileNotFoundError(2, "The folder is not there", scan.place)
         photos = self.library.photos(scan.place)
@@ -1789,6 +1872,8 @@ class Service:
         return None
 
     def _resume_masters(self) -> None:
+        if self.wrong:
+            return
         try:
             photos = self.library.photos(self.destination)
             without = [name for name, photo in photos.items() if not photo.master]

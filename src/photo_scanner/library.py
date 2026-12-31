@@ -32,6 +32,7 @@ from photo_scanner.errors import RequestError
 from photo_scanner.settings import FORBIDDEN, make_folder, own, write_text
 from photo_scanner.sidecar import Sidecar
 from photo_scanner.trash import Trash
+from photo_scanner.usual import Usual
 
 UNFINISHED = "unfinished.json"
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
@@ -146,7 +147,8 @@ class Library:
             with contextlib.suppress(OSError):  # not every file system knows owners
                 own(folder)
         self.trash = Trash(folder)
-        self.changes = Changes(folder)
+        self.usual = Usual(folder, FOLDER)
+        self.changes = Changes(folder, self.usual.check)
         self.version = 0  # another one after every change by the app
         self._albums: dict[str, Album] = {}
         self._changed: dict[str, set[str]] = {}  # files by their folders, since these were read
@@ -206,6 +208,7 @@ class Library:
     def make_folder(self, folder: str, title: str) -> str:
         """Returns the name of the new folder. Raises ValueError, FileExistsError or OSError."""
         name = self._free_folder(folder, title)
+        self.usual.check()
         make_folder(self.folder / name)
         self.changed(self.folder / name)
         return name
@@ -226,6 +229,10 @@ class Library:
     def new_folder_name(self, folder: str, title: str) -> str:
         """The name that a folder would get, with the same errors as ``make_folder``."""
         return self._free_folder(folder_of(folder), title, title_of(folder))
+
+    def is_empty(self, folder: str) -> bool:
+        """Whether there is nothing at all in a folder, also nothing that is hidden."""
+        return self._list(folder)[2]
 
     def pictures(self, folder: str) -> Iterator[Path]:
         """All pictures in a folder and in those below, also deleted ones."""
@@ -380,6 +387,7 @@ class Library:
 
     def keep_unfinished(self, names: set[str]) -> None:
         """Remember which masters have to be made again, next to the photos themselves."""
+        self.usual.check()
         path = self.folder / FOLDER / UNFINISHED
         if names:
             make_folder(path.parent)
@@ -452,6 +460,7 @@ class Library:
 
         ``photo`` is what was found just now.
         """
+        self.usual.check()
         photo = photo or self.photo(name)
         image = photo.master or self.folder / f"{name}{self.suffix}"
         path = image.with_name(f"{image.name}.xmp")

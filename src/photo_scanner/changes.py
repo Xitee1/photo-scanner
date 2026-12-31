@@ -9,7 +9,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from photo_scanner.settings import make_folder, write_text
@@ -89,8 +89,9 @@ class Change:
 
 
 class Changes:
-    def __init__(self, base: Path) -> None:
+    def __init__(self, base: Path, check: Callable[[], None] = lambda: None) -> None:
         self._base = base  # of the folders with photos
+        self._check = check  # raises OSError if nothing may be written
         self._begun = base / FOLDER / "begun.json"
         self._done = base / FOLDER / "done.json"
         self.is_stuck = False  # the files are neither at their old nor at their new places
@@ -98,6 +99,7 @@ class Changes:
     @contextlib.contextmanager
     def begin(self) -> Iterator[Change]:
         """The change happens at the end of the block. After an exception nothing has changed."""
+        self._check()
         self.finish()
         change = Change()
         try:

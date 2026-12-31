@@ -157,15 +157,19 @@ _full = threading.Lock()
 service = Service(events.emit)
 
 
-def _watched() -> set[Path]:
-    """The open folders and those above them, because they tell when one of them is gone."""
+def _watched() -> tuple[set[Path], tuple[int, int]]:
+    """The open folders and those above them, because they tell when one of them is gone.
+
+    The number of the first one tells when a drive is mounted there.
+    """
+    info = service.library.folder.stat()
     paths = {service.library.folder}
     for folder in service.viewed:
         while folder:
             if service.library.is_folder(folder):
                 paths.add(service.library.folder / folder)
             folder = folder_of(folder)
-    return paths
+    return paths, (info.st_dev, info.st_ino)
 
 
 async def _watch_folders(has_ended: asyncio.Event) -> None:
@@ -188,11 +192,12 @@ async def _watch_folders(has_ended: asyncio.Event) -> None:
 async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
     """Watch the folders that are open now, until these are others."""
     service.library.folder.mkdir(parents=True, exist_ok=True)
-    paths = await asyncio.to_thread(_watched)
+    watched = await asyncio.to_thread(_watched)
+    await asyncio.to_thread(service.look_at_library)
     # It also comes back every second without changes.
     options = {"recursive": False, "rust_timeout": 1000, "yield_on_timeout": True}
     has_begun = False
-    async with contextlib.aclosing(awatch(*paths, stop_event=has_ended, **options)) as watch:
+    async with contextlib.aclosing(awatch(*watched[0], stop_event=has_ended, **options)) as watch:
         async for changes in watch:
             changed = [Path(path) for _, path in changes if not Path(path).name.startswith(".")]
             if changed or not has_begun:  # something may have changed before it was watched
@@ -202,7 +207,7 @@ async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
                     raise error
             has_begun = True
             yield
-            if await asyncio.to_thread(_watched) != paths:
+            if await asyncio.to_thread(_watched) != watched:
                 return
 
 
@@ -362,6 +367,12 @@ def _put_folder(body: FolderBody) -> None:
 def _get_folders(folder: str = "") -> dict:
     """The folders in a folder, to choose one."""
     return {"folders": service.library.folders(folder)}
+
+
+@app.put("/api/folder/usual", status_code=204)
+def _put_usual() -> None:
+    """The folder with the photos is another one on purpose."""
+    service.use_library()
 
 
 @app.post("/api/folders")

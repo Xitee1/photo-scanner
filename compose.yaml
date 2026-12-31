@@ -14,7 +14,7 @@ services:
       TZ: Europe/Berlin
       PHOTOS_LABEL: ~/Pictures/Photo-Scans # shown in the app
     volumes:
-      - ~/Pictures/Photo-Scans:/photos
+      - ~/Pictures/Photo-Scans:/photos:rslave # sees a network drive that is mounted later
       - ./config:/config
       - /dev/bus/usb:/dev/bus/usb
     device_cgroup_rules:

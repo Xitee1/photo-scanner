@@ -308,7 +308,7 @@ def test_changes_of_photos_in_folders(app):
     wait(app)
     assert [len(photo["scans"]) for photo in photos(app).values()] == [2]
     assert not [event for event in app.events if event["key"] == "job_failed"]
-    assert not list(app.library.folder.glob("*.*"))
+    assert not list(app.library.folder.glob("[!.]*.*"))
 
 
 # --- After a restart ---------------------------------------------------------------------
