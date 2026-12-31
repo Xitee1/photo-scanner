@@ -53,6 +53,37 @@ def test_every_text_can_be_brought_back(app):
         app.restore_versions(entry["entries"], "Earlier")
 
 
+def test_only_what_somebody_has_entered_is_kept(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 92)
+    scan(app, "scan", "foto-0001")
+    scan(app, "note", "foto-0001")
+    assert list(versions(app)) == ["foto-0001-2.tif"]  # as it was before it was turned
+    path = app.library.folder / "foto-0001.tif.xmp"
+    text, rating = path.read_text(), '<xmp:Rating xmlns:xmp="x">5</xmp:Rating>'
+    foreign = text.replace("<scan:Master ", f"{rating}<scan:Master ", 1)
+    unknown = text.replace("<scan:Untouched>True</scan:Untouched>", "")  # from a version before
+    found = [sidecar.is_untouched(path, one.encode()) for one in (text, foreign, unknown)]
+    assert found == [True, False, False] and text not in (foreign, unknown)
+    path.write_text(foreign)
+    app.scanner.lay(draw_photo(), 182)
+    scan(app, "scan", "foto-0001")
+    kept = versions(app)["foto-0001.tif.xmp"]
+    assert kept[0] == foreign.encode() and all(b"Rating" in one for one in kept)
+    assert "Rating" in path.read_text()
+
+
+def test_the_first_change_by_hand_ends_it(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.turn("foto-0001", 90)  # nobody can tell later who has turned it
+    wait(app)
+    turned = files(app)["foto-0001.tif.xmp"]
+    app.set_done(["foto-0001"], True)
+    assert versions(app)["foto-0001.tif.xmp"][-1] == turned
+
+
 def test_one_entry_for_all_versions_of_a_day(app):
     for name in ("a", "b"):
         put(app, name)
@@ -113,7 +144,7 @@ def test_another_program_writes_at_the_same_time(app, monkeypatch, moment):
         monkeypatch.setattr(
             library,
             "put_sidecars",
-            lambda *some: (stage(*some), as_if_from_others(path, **foreign))[0],
+            lambda *some, **how: (stage(*some, **how), as_if_from_others(path, **foreign))[0],
         )
     app.describe(["a"], "1966", "Opa", ["Garten"])
     now = state(app)

@@ -204,7 +204,8 @@ there are several photos in one picture, each has a copy of the file.
 
 Deleting something in the app moves the files to the hidden folder `.trash` next to them. The trash
 of the open folder shows them for 7 days, so you can restore them or delete them forever. What the app
-replaces goes there as well. The trash has one entry per day for these earlier versions, and restoring
+replaces goes there as well, except for XMP files in which nobody but the app has entered anything. The
+trash has one entry per day for these earlier versions, and restoring
 puts them into a folder of their own. Only a master that the app can make again from its scans is
 replaced at once.
 

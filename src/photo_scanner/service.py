@@ -2796,7 +2796,7 @@ class Service:
                     }
                     sidecar["master"] = options | sidecar.get("master", {})
                 _enter(sidecar, scan.texts)
-                self._put_sidecar(change, photo, sidecar)
+                self._put_sidecar(change, photo, sidecar, is_by_app=not (replaced or scan.texts))
             self._free(scan)
             if key:
                 self._before[name] = None
@@ -2859,7 +2859,7 @@ class Service:
             sidecar.setdefault("note_scans", []).append({"file": place.name, **entry})
             with self._change() as change:
                 change.add(temporary, place)
-                self._put_sidecar(change, photo, sidecar)
+                self._put_sidecar(change, photo, sidecar, is_by_app=True)
             self._free(scan)
             mark = uuid4().hex  # it is followed until it is read, also if it gets another name
             self._being_read[mark] = place, _capture(entry)
@@ -2962,7 +2962,7 @@ class Service:
                 sidecar.update(taken=day, stamped=day)
                 key = f"date-{uuid4().hex}"
                 self._entered[key] = photo.name, day
-            self._save_texts([(photo, sidecar, before)])
+            self._save_texts([(photo, sidecar, before)], is_by_app=True)
         if key:
             self._message("date_entered", key, name=photo.name, date=day)
         self.emit_photos()
@@ -3413,7 +3413,8 @@ class Service:
                         change.add(temporary, place)
                     now |= {"master": master, "scans": [*sidecar["scans"], *more]}
                     now |= {"master_file": list(infos[master_path]), "master_digest": digest}
-                    self.library.put_sidecar(change, name, now, before.sidecar, master_path.name)
+                    names = before.sidecar, master_path.name
+                    self.library.put_sidecar(change, name, now, *names, is_by_app=True)
                     for key in self._deletions.get(name, []):
                         self._note_master(change, key, name, master, infos)
             except RequestError as error:
@@ -3783,7 +3784,10 @@ class Service:
         self.emit_photos()
 
     def _save_texts(
-        self, changed: list[tuple[Photo, Sidecar, tuple]], *moves: tuple[Path, Path]
+        self,
+        changed: list[tuple[Photo, Sidecar, tuple]],
+        *moves: tuple[Path, Path],
+        is_by_app: bool = False,
     ) -> None:
         """Photos that were read just now, their sidecars and the texts from before. The ``moves``
         of files belong to it."""
@@ -3791,7 +3795,8 @@ class Service:
         with self._change() as change:
             for old, new in moves:
                 change.move(old, new)
-            self._put_sidecars(change, [(photo, sidecar) for photo, sidecar, _ in changed])
+            sidecars = [(photo, sidecar) for photo, sidecar, _ in changed]
+            self._put_sidecars(change, sidecars, is_by_app=is_by_app)
         for photo, *_ in changed:
             self._forget_waiting(photo)
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
@@ -4366,17 +4371,26 @@ class Service:
         self._message("deleted", key, file=inside(folder_of(name), file))
         self.emit_photos()
 
-    def _put_sidecar(self, change: Change, photo: Photo, sidecar: Sidecar) -> None:
+    def _put_sidecar(
+        self, change: Change, photo: Photo, sidecar: Sidecar, *, is_by_app: bool = False
+    ) -> None:
         """Of a photo whose master stays where it is."""
-        self._put_sidecars(change, [(photo, sidecar)])
+        self._put_sidecars(change, [(photo, sidecar)], is_by_app=is_by_app)
 
-    def _put_sidecars(self, change: Change, changed: Iterable[tuple[Photo, Sidecar]]) -> None:
+    def _put_sidecars(
+        self,
+        change: Change,
+        changed: Iterable[tuple[Photo, Sidecar]],
+        *,
+        is_by_app: bool = False,
+    ) -> None:
         self.library.put_sidecars(
             change,
             [
                 (photo.name, sidecar, photo.sidecar, photo.master and photo.master.name)
                 for photo, sidecar in changed
             ],
+            is_by_app=is_by_app,
         )
 
     def _delete_scan(self, photo: Photo, sidecar: Sidecar, path: Path) -> str:

@@ -5,8 +5,9 @@ before the first one moves, in a hidden folder next to the photos. Which files a
 how far it got, also if going back was cut off itself. So nobody has to guess.
 
 Nothing of an album is ever deleted here. What is replaced goes to the trash, also every earlier
-version of a file. Only a master that the app can make again at any time gets a hidden name, and the
-trash erases it if it is exactly the expected file. What is not clear stays where it is.
+version of a file. Only a master that the app can make again at any time and a sidecar that nobody
+has touched get a hidden name, and the trash erases them if they are exactly the expected files.
+What is not clear stays where it is.
 """
 
 import contextlib
@@ -228,6 +229,8 @@ class Change:
     # Files with their sizes and times, which have to be the same right before the first move
     expected: dict[Path, tuple[int, int]] = field(default_factory=dict)
     last: list[Callable[[], None]] = field(default_factory=list)  # what comes right before that
+    # Earlier versions that nobody can miss. This may change until right before the first move.
+    needless: set[Path] = field(default_factory=set)
     # Files that are replaced, by their albums and whether they are only earlier versions
     _discarded: dict[tuple[str, bool], tuple[str, list[Path]]] = field(default_factory=dict)
     _there: dict[Path, bool] = field(default_factory=dict)  # places after all moves until now
@@ -267,8 +270,9 @@ class Change:
     def retire(self, path: Path) -> None:
         """Take a file away that is erased in the end.
 
-        This is only for two kinds of files: lists of the app itself, and masters that it can make
-        again at any time from raw scans that are there and have not changed.
+        This is only for three kinds of files: lists of the app itself, masters that it can make
+        again at any time from raw scans that are there and have not changed, and sidecars in which
+        nobody else has entered anything.
         """
         place = staging(path.parent, path.suffix)
         self.retired.append((place, path.name))
@@ -284,7 +288,13 @@ class Change:
         """The trash has to know its files before they arrive."""
         moves, self.moves = self.moves, []
         for (_, is_version), (key, files) in self._discarded.items():
-            self.trash.expect(self, key, files, is_version=is_version)
+            for path in [path for path in files if is_version and path in self.needless]:
+                place = staging(path.parent, path.suffix)
+                moves[moves.index((path, self.trash.file(key, path.name)))] = path, place
+                self.retired.append((place, path.name))
+                files.remove(path)
+            if files:
+                self.trash.expect(self, key, files, is_version=is_version)
         self.moves += moves
         self._discarded = {}
 

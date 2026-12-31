@@ -589,22 +589,30 @@ class Library:
         image: str | None = None,
         *,
         is_kept: bool = False,
+        is_by_app: bool = False,
     ) -> None:
         """Write a sidecar as a part of a change.
 
-        ``old`` is the one until now, wherever it is. It is one of the earlier versions then, or
-        with ``is_kept`` shown on its own in the trash. ``image`` is the name of the master then.
+        ``old`` is the one until now, wherever it is. It is one of the earlier versions then unless
+        nobody can miss it, or with ``is_kept`` shown on its own in the trash. ``image`` is the name
+        of the master then. ``is_by_app`` tells that nobody has asked for what is new in it.
         """
-        staged = self._stage_sidecar(change, (name, data, old, image))
+        staged = self._stage_sidecar(change, (name, data, old, image), is_by_app)
         self._put_staged(change, staged, is_kept)
 
-    def put_sidecars(self, change: Change, many: Iterable[tuple]) -> None:
+    def put_sidecars(
+        self, change: Change, many: Iterable[tuple], *, is_by_app: bool = False
+    ) -> None:
         """The same for many at once, each with its name, data, old one and image."""
-        for staged in list(at_once(lambda one: self._stage_sidecar(change, one), many)):
+        all_staged = at_once(lambda one: self._stage_sidecar(change, one, is_by_app), many)
+        for staged in list(all_staged):
             self._put_staged(change, staged, False)
 
-    def _stage_sidecar(self, change: Change, one: tuple) -> tuple[Path, Path, Path | None]:
+    def _stage_sidecar(
+        self, change: Change, one: tuple, is_by_app: bool
+    ) -> tuple[Path, Path, Path | None]:
         name, data, old, image = one
+        data = {key: value for key, value in data.items() if key != "untouched"}
         place = self.path(name, f"{image or title_of(name) + self.suffix}.xmp")
         if old and old.parent == place.parent:
             is_same_photo = _stem(old.name) == title_of(name)  # it may only get another case
@@ -613,7 +621,7 @@ class Library:
                 place = old
         temporary = change.stage(place.parent, ".xmp")
         if not old:
-            sidecar.write(temporary, data)
+            sidecar.write(temporary, data | ({"untouched": True} if is_by_app else {}))
             set_time(temporary)
             return temporary, place, old
 
@@ -623,6 +631,11 @@ class Library:
             digest, before = self._seen.get(old, (None, {}))
             is_same = digest in (None, hashlib.sha256(content).digest())
             now = data if is_same else sidecar.merged(before, data, sidecar.read(old, content))
+            now.pop("untouched", None)
+            change.needless.discard(old)
+            if sidecar.is_untouched(old, content):
+                change.needless.add(old)
+                now |= {"untouched": True} if is_by_app else {}
             sidecar.write(temporary, now, old, content)
             set_time(temporary)
             change.expect(old, file)

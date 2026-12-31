@@ -47,6 +47,8 @@ _PREFIXES = {
     "scan": SCAN,
 }
 _EMPTY = f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF}"/></x:xmpmeta>'
+# What an untouched sidecar may have. Note, date and tags are in other entries.
+_FROM_APP = {"untouched", "master", "master_file", "master_digest", "scans", "note_scans"}
 _LANGUAGE = "{http://www.w3.org/XML/1998/namespace}lang"
 
 
@@ -123,6 +125,7 @@ class ScanEntry(TypedDict, total=False):
 
 
 class Sidecar(TypedDict, total=False):
+    untouched: bool  # only the app has written it until now, see ``is_untouched``
     id: str  # stays with a new name, only there once something of the photo was deleted
     note: str
     taken: str  # see dates
@@ -276,6 +279,28 @@ def read(path: Path, content: bytes | None = None) -> Sidecar:
         raise _unreadable(path, error) from error
 
 
+def is_untouched(path: Path, content: bytes) -> bool:
+    """Whether it is certain that nobody but the app has entered anything, and that no other program
+    has written the file. Then nobody can miss it once there is a newer one.
+
+    The app marks such a file. The mark is gone with the first change that somebody has asked for,
+    and files of versions before never had one.
+    """
+    root = _parse(path, content)
+    if root.tag != "{adobe:ns:meta/}xmpmeta" or len(root) != 1 or len(root[0]) != 1:
+        return False
+    block = root[0][0]
+    values = {_to_key(entry.tag): entry.text for entry in block if _is_own(entry.tag)}
+    if values.get("untouched") != "True" or not set(values) <= _FROM_APP:
+        return False
+    around, structure = (root, root[0], block), {_rdf("Seq"), _rdf("li")}
+    return (
+        all(_is_own(one.tag) or one.tag in structure for one in block.iterdescendants())
+        and [dict(one.attrib) for one in around] == [{}, {}, {_rdf("about"): ""}]
+        and all(set(one.attrib) <= {_rdf("parseType")} for one in block.iterdescendants())
+    )
+
+
 def _fill(element: etree._Element, value: object) -> None:
     if isinstance(value, dict):
         element.set(_rdf("parseType"), "Resource")
@@ -378,6 +403,7 @@ def write(path: Path, data: Sidecar, old: Path | None = None, content: bytes | N
     block = _new_block(about)
     _fill_standard(block, data, entries)
     for key in (
+        "untouched",
         "id",
         "stamped",
         "dismissed",
