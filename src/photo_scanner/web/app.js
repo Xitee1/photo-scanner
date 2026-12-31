@@ -196,6 +196,7 @@ function receive({ type, ...data }) {
       clearSearch();
     if (before) showNewFile(before);
     searchChanged();
+    followTurns();
     if (!loaded) followAddress();
     else noteArrival(known, hadPending);
     loaded = true;
@@ -713,27 +714,91 @@ function checkStrip(photo) {
 function gridItem(photo) {
   const { name, master, scans, notes } = photo;
   const shown = master ?? scans[0];
+  const turned = turnedBy(name);
+  const place = master ? { ...master, upright: turned } : shown;
   const selected = view.selection.has(name);
   const id = `data-value="${escape(name)}"`;
   const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
         aria-label="${escape(t('open', { name: titleOf(name) }))}">
-        ${shown ? previewImage(shown, `loading="lazy" ${uprightStyle(master ? {} : shown)}`) : ''}</button>
+        ${shown ? previewImage(shown, `loading="lazy" ${uprightStyle(place)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
-      ${isBusy(photo) ? busyBox(t('busy')) : ''}${checkStrip(photo)}
+      ${isBusy(photo) && !turned ? busyBox(t('busy')) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;
-  return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(shown) };
+  return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(place) };
 }
 
 const caption = (title, { note = '', taken = '' } = {}) =>
   `<div class="name caption"><span title="${escape(note)}">${title}</span></div>
     <div class="caption">${dateText(taken)}</div>`;
+
+// --- Turning ----------------------------------------------------------------
+
+/**
+ * Photos and notes that were turned here, by their names. They are shown turned at once, and all
+ * clicks until the server is ready count together.
+ */
+const turns = new Map();
+const TURN_PAUSE = 400; // ms, in which another click may follow
+
+const turnKey = (name, file) => (file ? `${name}/${file}` : name);
+/** How far the picture on the screen is behind, clockwise in degrees. */
+function turnedBy(name, file) {
+  const { sent = 0, open = 0 } = turns.get(turnKey(name, file)) ?? {};
+  return (((sent + open) % 360) + 360) % 360;
+}
+
+/** The scans turn with their photo, so only a note is turned alone. */
+function turn(name, degrees, file) {
+  const photo = server.photos.find((other) => other.name === name);
+  const note = photo.notes.find((other) => other.file === file);
+  const key = turnKey(name, note?.file);
+  const known = turns.get(key) ?? { name, file: note?.file, sent: 0, open: 0 };
+  known.version ??= (note ?? photo.master ?? photo.scans[0])?.version;
+  known.open += degrees;
+  clearTimeout(known.timer);
+  known.timer = setTimeout(sendTurns, TURN_PAUSE);
+  turns.set(key, known);
+}
+
+/** One request at a time for every photo, the next one when its picture is there. */
+async function sendTurns() {
+  for (const [key, entry] of turns) {
+    const { name, file, open, sent, isSending } = entry;
+    const photo = server.photos.find((other) => other.name === name);
+    if (!photo) turns.delete(key);
+    if (!photo || sent || isSending || photo.busy) continue;
+    if (open % 360 === 0) {
+      turns.delete(key);
+      continue;
+    }
+    Object.assign(entry, { isSending: true, sent: open, open: 0 });
+    const done = await api('POST', `${photoPath(name)}/turn`, { degrees: open, file });
+    entry.isSending = false;
+    if (done === undefined) turns.delete(key);
+  }
+  render();
+}
+
+/** What was sent counts until the turned picture is there. */
+function followTurns() {
+  for (const [key, entry] of turns) {
+    const photo = server.photos.find((other) => other.name === entry.name);
+    const note = photo?.notes.find((other) => other.file === entry.file);
+    const { version } = note ?? photo?.master ?? {};
+    if (!photo || (entry.file && !note)) turns.delete(key);
+    else if (photo.busy) entry.wasBusy = true;
+    else if (entry.sent && !entry.isSending && (version !== entry.version || entry.wasBusy))
+      Object.assign(entry, { sent: 0, version, wasBusy: false });
+  }
+  if (turns.size) sendTurns();
+}
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
@@ -1262,6 +1327,8 @@ function viewer(photo) {
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
   const locked = busy ? 'disabled' : '';
+  const turned = turnedBy(photo.name, isNote ? file.file : undefined);
+  const lockedTurn = busy && !turned ? 'disabled' : '';
   const isGone = photo.raws === 'gone';
   const lockedRaws = busy || isGone ? 'disabled' : '';
   const needsRaws = (key) => t(isGone ? 'raws_needed' : key);
@@ -1280,8 +1347,8 @@ function viewer(photo) {
     : '';
   const tools = `${confirm}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
-    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${locked}`)}
-    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${locked}`)}
+    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${lockedTurn}`)}
+    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${lockedTurn}`)}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', needsRaws('crop'), lockedRaws) : ''}
     ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}`;
 
@@ -1295,13 +1362,7 @@ function viewer(photo) {
   const scanTiles = scans.map((scan) => {
     if (scan.used === false)
       return tile(scan, t('scan_n', { n: scan.number }), t('unused'), t('unused_tooltip'), 'unused');
-    const deg = scan.angle_on_glass === undefined ? null : number(scan.angle_on_glass);
-    return tile(
-      scan,
-      t('scan_n', { n: scan.number }),
-      isRaw(photo, scan) ? t('busy') : deg === null ? '' : `${deg}°`,
-      deg === null ? '' : t('angle_tooltip', { deg }),
-    );
+    return tile(scan, t('scan_n', { n: scan.number }), isRaw(photo, scan) ? t('busy') : '');
   });
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
@@ -1315,11 +1376,12 @@ function viewer(photo) {
           shown,
           `draggable="false" decoding="sync" data-sharp="${imageUrl(shown, 2000)}"
             data-full="${fullUrl(shown)}" data-file="${escape(shown.file)}"
-            data-size="${isNote ? '' : (shown.size_mm ?? '')}"`,
+            data-size="${isNote ? '' : (shown.size_mm ?? '')}"
+            ${uprightStyle({ upright: turned })}`,
         )
       : ''
   }
-    ${busy && !file ? busyBox(t('master_busy')) : ''}`;
+    ${busy && !file && !turned ? busyBox(t('master_busy')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
@@ -1811,8 +1873,9 @@ const MAX_ZOOM = 4; // screen pixels per pixel of the file
  */
 const zoom = { url: null, width: null, x: 0, y: 0 };
 
+/** Not while cropping, and not while the browser turns the picture. */
 const picture = () =>
-  view.edit?.size ? null : $('#main .stage > :is(img, .glass)'); // not while cropping
+  view.edit?.size ? null : $('#main .stage > :is(img:not(.upright), .glass)');
 const ratioOf = ({ dataset, naturalWidth, naturalHeight }) =>
   Number(dataset.ratio) || naturalWidth / naturalHeight; // not a number as long as it loads
 
@@ -3069,12 +3132,9 @@ const actions = {
   keep: () => keepScans([currentPhoto()]),
   'keep-photo': (name) => keepScans(server.photos.filter((photo) => photo.name === name)),
   'keep-selection': () => keepScans(selectedWithScans()),
-  'turn-selection': (degrees) =>
-    Promise.all(
-      [...view.selection].map((name) =>
-        api('POST', `${photoPath(name)}/turn`, { degrees: Number(degrees) }),
-      ),
-    ),
+  'turn-selection'(degrees) {
+    for (const name of view.selection) turn(name, Number(degrees));
+  },
   'ask-delete-selection'() {
     if (view.selection.size === 1) return askDeletePhoto([...view.selection][0]);
     view.dialog = {
@@ -3207,8 +3267,7 @@ const actions = {
     view.file = findFile(currentPhoto(), file) ? file : null;
   },
   details: () => (view.details = !view.details),
-  turn: (degrees) =>
-    api('POST', `${photoPath(view.photo)}/turn`, { degrees: Number(degrees), file: view.file }),
+  turn: (degrees) => turn(view.photo, Number(degrees), view.file),
   async sidecar() {
     const { sidecar } = currentPhoto();
     const response = await fetch(`api/${filePath(sidecar)}`);

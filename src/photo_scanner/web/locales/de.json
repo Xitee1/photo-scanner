@@ -112,7 +112,6 @@
   "master_busy": "Master wird berechnet",
   "scan_n": "Scan {n}",
   "note_n": "Notiz {n}",
-  "angle_tooltip": "Lag um {deg}° gedreht auf dem Glas",
   "unused": "passt nicht",
   "unused_tooltip": "Zeigt ein anderes Foto und ist nicht im Master",
   "rotation": "Drehung",

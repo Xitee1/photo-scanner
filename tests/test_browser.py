@@ -1,15 +1,18 @@
 """The whole app as people use it, with real clicks in Chromium."""
 
 import importlib
+import re
 import shutil
 import threading
 import time
 from collections.abc import Callable
 
+import numpy as np
 import pytest
 import uvicorn
 from playwright.sync_api import Page, expect, sync_playwright
 
+from photo_scanner import images
 from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import only_if
@@ -289,6 +292,37 @@ def test_a_question_deletes_only_what_it_is_about(app, page):
     wait(app)
     assert [entry["file"] for entry in photos(app)["foto-0001"]["scans"]] == ["foto-0001-2.tif"]
     assert len(photos(app)["foto-0001"]["notes"]) == 1
+
+
+# --- One photo --------------------------------------------------------------------------
+
+
+def test_turning_is_seen_at_once_and_clicks_add_up(app, page, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    before = images.read(app.library.folder / "foto-0001.tif")
+    go_on, asked = threading.Event(), []
+    make, turn = app._make_master, app.turn
+    monkeypatch.setattr(app, "_make_master", lambda *args: (go_on.wait(20), make(*args))[1])
+    monkeypatch.setattr(app, "turn", lambda *args: (asked.append(args[1]), turn(*args)))
+    tile(page, "foto-0001").click()
+    right = page.get_by_role("button", name="Turn photo right")
+    picture = page.locator(".stage > img")
+    right.click()
+    expect(picture).to_have_class(re.compile("turn-90"))
+    right.click()
+    expect(picture).to_have_class(re.compile("turn-180"))
+    until(lambda: asked == [180], "both clicks are one request")
+    right.click()  # the master is not ready yet
+    expect(picture).to_have_class(re.compile("turn-270"))
+    page.wait_for_timeout(600)
+    assert asked == [180]
+    go_on.set()
+    until(lambda: asked == [180, 90], "the last click was forgotten")
+    wait(app)
+    expect(picture).not_to_have_class(re.compile("turn-"))
+    turned = images.read(app.library.folder / "foto-0001.tif")
+    assert np.array_equal(turned, np.rot90(before, -3))
 
 
 # --- Notes ------------------------------------------------------------------------------

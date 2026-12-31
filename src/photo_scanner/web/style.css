@@ -1129,8 +1129,11 @@ input[type='range'] {
   rotate: 180deg;
 }
 .thumb .upright.turn-90,
-.thumb .upright.turn-270 {
+.thumb .upright.turn-270,
+.stage > .upright.turn-90,
+.stage > .upright.turn-270 {
   position: absolute;
+  inset: auto;
   left: 50%;
   top: 50%;
   width: 100cqh;
@@ -1412,6 +1415,7 @@ img.missing {
   text-overflow: ellipsis;
 }
 .stage {
+  container-type: size;
   position: relative;
   margin: 0 12px;
   overflow: hidden;
