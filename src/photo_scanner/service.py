@@ -30,6 +30,7 @@ from photo_scanner.changes import (
     Outdated,
     Unsettled,
     forget_staging,
+    is_same,
     is_there,
     is_unchanged,
     rename,
@@ -89,6 +90,7 @@ FAULTS = {
     "Device busy": "scanner_is_used",
     "cover is open": "cover_open",
 }
+MASTER_FILE = ("master_file", "master_digest")  # tell which file the app has written
 LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
@@ -341,6 +343,10 @@ def _is_own(master: Path, sidecar: Sidecar) -> bool:
     return len(file) == 2 and is_unchanged(master, *file)
 
 
+def _info_or_none(path: Path) -> tuple[int, int] | None:
+    return size_and_time(path) if is_there(path) else None
+
+
 def _can_be_made_again(photo: Photo, sidecar: Sidecar) -> bool:
     """Whether the app has made this master from scans that are all there and have not changed.
 
@@ -351,11 +357,11 @@ def _can_be_made_again(photo: Photo, sidecar: Sidecar) -> bool:
     entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
     used = sidecar.get("master", {}).get("combined_from", [])
 
-    def is_same(name: str) -> bool:
+    def is_unchanged_scan(name: str) -> bool:
         file = entries.get(name, {}).get("written", [])
         return name in there and len(file) == 2 and is_unchanged(there[name], *file)
 
-    return bool(used) and _is_own(photo.master, sidecar) and all(map(is_same, used))
+    return bool(used) and _is_own(photo.master, sidecar) and all(map(is_unchanged_scan, used))
 
 
 def _capture(entry: ScanEntry) -> str:
@@ -1102,7 +1108,7 @@ class Service:
             "check": ["unreadable"] if is_unreadable else _to_check(sidecar),
             "tags": sidecar.get("tags", []),
             "keep_scans": sidecar.get("keep_scans", False),
-            "raws": self._raws_state(photo, sidecar),
+            "raws": self._raws_state(photo, sidecar, album.files),
             "busy": photo.name in self._waiting
             or photo.name in self._moving
             or any(path in self._unsaved for path in photo.scans.values()),
@@ -2633,6 +2639,7 @@ class Service:
             # Files of others may tell more than their picture.
             scanned = {entry["file"] for entry in sidecar["scans"] if "scanned" in entry}
             infos = {place: size_and_time(temporary) for place, temporary in new.files.items()}
+            digest = images.digest(new.files[master_path])
             for path, file in new.reads.items():
                 for entry in sidecar["scans"]:
                     if entry["file"] == path.name:
@@ -2648,7 +2655,7 @@ class Service:
                             change.discard(place, is_version=place.name in scanned)
                         change.add(temporary, place)
                     now |= {"master": master, "scans": [*sidecar["scans"], *more]}
-                    now["master_file"] = list(infos[master_path])
+                    now |= {"master_file": list(infos[master_path]), "master_digest": digest}
                     self.library.put_sidecar(change, name, now, before.sidecar, master_path.name)
                     for key in self._deletions.get(name, []):
                         self._note_master(change, key, name, master, infos)
@@ -2955,9 +2962,30 @@ class Service:
         times = list(at_once(lambda one: self._tell_time(*one), changed))
         self._write([(photo, sidecar) for photo, sidecar, _ in changed])
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
-        before = at_once(lambda one: self._touch(*one), touched)
+        before = list(at_once(lambda one: self._touch(*one), touched))
         for (photo, _), time_before in zip(touched, before, strict=True):
             self._follow_plain(photo, time_before)
+        # Only for masters of the app the sidecar has the new time.
+        told = {photo.name: sidecar.get("master_file", [])[1:] for photo, sidecar, _ in changed}
+        kept = [
+            photo.name
+            for (photo, now), time_before in zip(touched, before, strict=True)
+            if time_before is None and told[photo.name] == [now]
+        ]
+        if kept:
+            with contextlib.suppress(OSError):  # the texts are saved
+                self._write_times(kept)
+
+    def _write_times(self, names: Iterable[str]) -> None:
+        """Not every folder allows another time, but the sidecars have to know the right ones."""
+        photos = [photo for photo in self._there(names).values() if photo and photo.master]
+        sidecars = zip(photos, at_once(self.library.read_sidecar, photos), strict=True)
+        self._write(
+            [
+                (photo, sidecar | {"master_file": list(size_and_time(photo.master))})
+                for photo, sidecar in sidecars
+            ]
+        )
 
     @staticmethod
     def _tell_time(photo: Photo, sidecar: Sidecar, before: tuple) -> int | None:
@@ -3102,6 +3130,7 @@ class Service:
                         if degrees % 180 and "size_mm" in master:
                             master["size_mm"].reverse()
                         sidecar["master_file"] = list(size_and_time(temporary))
+                        sidecar["master_digest"] = images.digest(temporary)
                         self._put_sidecar(change, photo, sidecar)
         finally:
             self._moving.discard(name)
@@ -3493,7 +3522,7 @@ class Service:
     @staticmethod
     def _details_of_master(photo: Photo, sidecar: Sidecar) -> dict:
         """Of one that goes to the trash. It tells later if the app can make it again."""
-        file = {"master_file": sidecar["master_file"]} if "master_file" in sidecar else {}
+        file = {key: sidecar[key] for key in MASTER_FILE if key in sidecar}
         return {"file_of_master": photo.master.name, **file}
 
     def _drop_master(self, change: Change, key: str, details: dict) -> None:
@@ -3516,8 +3545,7 @@ class Service:
         sidecar: Sidecar = {"master": master, "scans": [{**details["entry"], "file": path.name}]}
         if "id" in details:  # other scans of the photo find it with this
             sidecar["id"] = details["id"]
-        if "master_file" in details:
-            sidecar["master_file"] = details["master_file"]
+        sidecar |= {key: details[key] for key in MASTER_FILE if key in details}
         if not details["entry"]:
             del sidecar["scans"]
         with self._change(masters=[] if own_master else [name]) as change:
@@ -3688,7 +3716,9 @@ class Service:
         if not is_waiting and _lacks_raws(photo, self.library.read_sidecar(photo)):
             raise RequestError("raws_gone", name=photo.name)
 
-    def _raws_state(self, photo: Photo, sidecar: Sidecar) -> str | None:
+    def _raws_state(
+        self, photo: Photo, sidecar: Sidecar, files: dict[str, tuple[int, int]]
+    ) -> str | None:
         """Whether the raw scans can be deleted: "ready", or the reason why not.
 
         They are "gone" already if some that the master was made from are not there any more.
@@ -3700,10 +3730,13 @@ class Service:
             return None
         if self._is_busy(name) or name in self._expected():
             return "busy"
-        return self._why_not(photo, sidecar) or "ready"
+        return self._why_not(photo, sidecar, files) or "ready"
 
-    def _why_not(self, photo: Photo, sidecar: Sidecar) -> str | None:
-        """Nothing is deleted if there is any doubt that the master is finished."""
+    def _why_not(
+        self, photo: Photo, sidecar: Sidecar, there: dict[str, tuple[int, int]]
+    ) -> str | None:
+        """Nothing is deleted if there is any doubt that the master is finished, and that it is the
+        one that was made from these scans. ``there`` has the sizes and times of the files."""
         entries, master = sidecar.get("scans", []), sidecar.get("master", {})
         files = sorted(path.name for path in photo.scans.values())
         if sidecar.get("keep_scans"):
@@ -3715,8 +3748,14 @@ class Service:
         if any(entry.get("used") is False for entry in entries):
             return "unused"
         is_known = sorted(entry["file"] for entry in entries) == files
-        if not is_known or sorted(master.get("combined_from", [])) != files:
+        if photo.extra or not is_known or sorted(master.get("combined_from", [])) != files:
             return "unclear"
+        written = {entry["file"]: entry.get("written", []) for entry in entries}
+        written[photo.master.name] = sidecar.get("master_file", [])
+        if "master_digest" not in sidecar or any(len(file) != 2 for file in written.values()):
+            return "unproven"
+        if not all(name in there and is_same(there[name], file) for name, file in written.items()):
+            return "changed"
         # If making it has failed before a restart, the crop is newer than the picture.
         crop, size = sorted(master.get("crop_mm", [])[2:]), sorted(master.get("size_mm", []))
         if len(crop) != 2 or len(size) != 2:
@@ -3751,22 +3790,47 @@ class Service:
 
         try:
             photos = self.library.photos(folder)
+            infos: dict[Path, tuple[int, int]] = {}  # of the files when they were checked
 
             def check(name: str) -> tuple[Photo, Sidecar] | None:
-                if not (photo := photos.get(name)) or not photo.scans:
+                photo = photos.get(name)
+                if not photo or not photo.scans or not photo.master:
+                    return None
+                files = {
+                    path: _info_or_none(path) for path in [photo.master, *photo.scans.values()]
+                }
+                if None in files.values():
                     return None
                 sidecar = self.library.read_sidecar(photo)
-                is_fine = not self._why_not(photo, sidecar) and images.is_complete(photo.master)
-                return (photo, sidecar) if is_fine else None
+                if self._why_not(photo, sidecar, {path.name: files[path] for path in files}):
+                    return None
+                if images.digest(photo.master) != sidecar["master_digest"]:
+                    return None
+                infos.update(files)
+                return (photo, sidecar) if images.is_complete(photo.master) else None
 
             tell(0)
             for number, (name, found) in enumerate(zip(free, at_once(check, free), strict=True)):
                 tell(number)
                 if found:
                     ready[name] = found
+            with self._lock:  # everything may have changed since, this took a while
+                now = self.library.photos(folder)
+                names_now = {name: photo.files for name, photo in now.items() if not photo.extra}
+                same = {name for name in ready if names_now.get(name) == ready[name][0].files}
+                paths = [path for name in same for path in names_now[name] if path in infos]
+                changed = {
+                    path
+                    for path, file in zip(paths, at_once(_info_or_none, paths), strict=True)
+                    if file != infos[path]
+                }
+                ready = {
+                    name: found
+                    for name, found in ready.items()
+                    if name in same and changed.isdisjoint(found[0].files)
+                }
+                key = self._raws_to_trash(folder, ready, infos) if ready else None
             if ready:
-                with self._lock:
-                    key = self._raws_to_trash(folder, ready)
                 first = next(iter(ready))
                 many = "" if len(ready) == 1 else "_many"
                 self._message(f"raws_deleted{many}", key, n=len(ready), name=first)
@@ -3779,7 +3843,12 @@ class Service:
             many = "" if len(left) == 1 else "_many"
             self._message(f"raws_left{many}", n=len(left), name=left[0])
 
-    def _raws_to_trash(self, folder: str, photos: dict[str, tuple[Photo, Sidecar]]) -> str:
+    def _raws_to_trash(
+        self,
+        folder: str,
+        photos: dict[str, tuple[Photo, Sidecar]],
+        infos: dict[Path, tuple[int, int]],
+    ) -> str:
         files, details = [], {}
         for name, (photo, sidecar) in photos.items():
             files += photo.scans.values()
@@ -3795,6 +3864,9 @@ class Service:
         picture = [master.name, info.st_size, info.st_mtime_ns]
         key = self.library.trash.new_key(folder)
         with self._change("cannot_delete", name=folder) as change:
+            for photo, _ in photos.values():
+                for path in (photo.master, *photo.scans.values()):
+                    change.expect(path, infos[path])
             self.library.trash.put(change, key, files, {"raws": details, "picture": picture})
         return key
 
@@ -4376,7 +4448,8 @@ class Service:
             if own_master and is_same:
                 if photo.master:  # its scans go as well
                     change.discard(photo.master, is_version=True)
-                sidecar["master_file"] = details.get("master_file", [])
+                sidecar |= {"master_file": [], "master_digest": ""}
+                sidecar |= {key: details[key] for key in MASTER_FILE if key in details}
                 place = title + own_master.removeprefix(details["photo"])
                 change.move(trash.file(key, own_master), path.with_name(place))
             elif own_master:

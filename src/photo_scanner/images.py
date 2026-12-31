@@ -1,5 +1,6 @@
 """Reading and writing image files, tone curve and previews."""
 
+import hashlib
 import os
 import struct
 import zlib
@@ -11,6 +12,7 @@ import numpy as np
 import tifffile
 
 MM_PER_INCH = 25.4
+_PARTS, _PART_SIZE = 8, 1 << 16  # that are read for a digest
 _PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -179,6 +181,17 @@ def _jpeg_shape(file: BinaryIO) -> tuple[int, ...] | None:
             return height, width, 1 if channels == 1 else 3, 1
         file.seek(size - 2, os.SEEK_CUR)
     return None
+
+
+def digest(path: Path) -> str:
+    """Tells two pictures apart by some parts from the whole file, it may be large and far away."""
+    size = path.stat().st_size
+    found = hashlib.sha256(str(size).encode())
+    with path.open("rb") as file:
+        for number in range(_PARTS):
+            file.seek(max(0, size - _PART_SIZE) * number // (_PARTS - 1))
+            found.update(file.read(_PART_SIZE))
+    return found.hexdigest()
 
 
 def is_complete(path: Path) -> bool:

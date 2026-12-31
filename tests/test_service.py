@@ -649,6 +649,15 @@ def last_undo(app: Service) -> str:
     return [event["undo"] for event in app.events if event["undo"]][-1]
 
 
+def as_made_by_the_app(app: Service, name: str, sidecar: dict) -> dict:
+    """The sidecar with what the app writes down about the files that it has made."""
+    master = app.library.folder / f"{name}.tif"
+    for entry in sidecar["scans"]:
+        entry["written"] = [*changes.size_and_time(master.with_name(entry["file"]))]
+    known = {"master_file": [*changes.size_and_time(master)]}
+    return sidecar | known | {"master_digest": images.digest(master)}
+
+
 def deleted(app: Service, folder: str = "") -> list[dict]:
     """What the trash shows, without the earlier versions of files."""
     return [entry for entry in app.trash_state(folder) if entry["kind"] != "versions"]

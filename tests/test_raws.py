@@ -11,7 +11,7 @@ from photo_scanner import changes, images
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
 from tests.conftest import all_files, until
-from tests.test_service import deleted, last_undo, photos
+from tests.test_service import as_made_by_the_app, deleted, last_undo, photos
 
 app = test_service.app  # the fixture
 
@@ -44,7 +44,7 @@ def put(app: Service, name: str, *, scans: int = 2, value: int = 1, **master: ob
         "scans": entries,
         "note_scans": [{"file": f"{title}-note-1.tif"}],
     }
-    app.library.write_sidecar(name, data)
+    app.library.write_sidecar(name, as_made_by_the_app(app, name, data))
 
 
 def files(app: Service) -> dict[str, tuple]:
@@ -90,7 +90,7 @@ def test_only_finished_photos_lose_their_scans(app, rebuilt):
         "one": "ready",
         "two": "ready",
         "single": "ready",
-        "cut": "ready",  # that is found out when the files are looked at
+        "cut": "changed",
         "Kept": "kept",
         "failed": "no_master",
         "waits": "busy",
@@ -230,6 +230,87 @@ def test_scans_only_come_back_to_their_photo(app, rebuilt):
     app.undo(key)
     assert photos(app)["b"]["raws"] == "ready"
     assert [entry["kind"] for entry in deleted(app)] == ["photos"]
+
+
+def replace_master(app: Service) -> None:
+    images.write(app.library.folder / "a.tif", np.zeros((9, 12, 3), np.uint8), None, "tiff")
+
+
+def replace_with_the_same_size_and_time(app: Service) -> None:
+    path = app.library.folder / "a.tif"
+    info, content = path.stat(), bytearray(path.read_bytes())
+    content[-20] ^= 1
+    path.write_bytes(content)
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def replace_scan(app: Service) -> None:
+    images.write(app.library.folder / "a-1.tif", np.zeros((5, 5, 3), np.uint8), None, "tiff")
+
+
+def add_twin(app: Service) -> None:
+    images.write(app.library.folder / "a.png", np.zeros((5, 5, 3), np.uint8), None, "png")
+
+
+def from_an_earlier_version(app: Service) -> None:
+    path = app.library.photo("a").sidecar
+    data = app.library.read(path)
+    del data["master_digest"]
+    path.unlink()
+    app.library.write_sidecar("a", data)
+
+
+@pytest.mark.parametrize(
+    ("happens", "state"),
+    [
+        (replace_master, "changed"),
+        (replace_with_the_same_size_and_time, "ready"),  # it is noticed when the files are read
+        (replace_scan, "changed"),
+        (add_twin, "unclear"),
+        (from_an_earlier_version, "unproven"),
+    ],
+)
+def test_only_the_master_of_the_app_proves_that_the_scans_can_go(app, happens, state):
+    put(app, "a")
+    assert photos(app)["a"]["raws"] == "ready"
+    happens(app)
+    assert photos(app)["a"]["raws"] == state
+    before = files(app)
+    delete(app, "a")
+    assert files(app) == before and keys(app)[-1] == "raws_left"
+
+
+def test_a_drive_that_refuses_the_time_changes_nothing(app, monkeypatch):
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    put(app, "a")
+    monkeypatch.setattr(os, "utime", refuse)
+    app.update_photo("a", None, "Oma")
+    assert photos(app)["a"]["raws"] == "ready"
+    replace_master(app)
+    app.update_photo("a", None, "Opa")
+    assert photos(app)["a"]["raws"] == "changed"  # it does not become one of the app
+
+
+@pytest.mark.parametrize("happens", [replace_master, replace_scan, add_twin])
+def test_everything_is_checked_again_right_before(app, monkeypatch, happens):
+    put(app, "a")
+    put(app, "b")
+    is_complete = images.is_complete
+
+    def is_complete_and_changes(path: Path) -> bool:
+        found = is_complete(path)
+        if path.name == "a.tif":
+            happens(app)
+        return found
+
+    monkeypatch.setattr(images, "is_complete", is_complete_and_changes)
+    delete(app, "a", "b")
+    assert keys(app)[-2:] == ["raws_deleted", "raws_left"]
+    assert app.events[-1]["params"]["name"] == "a"
+    assert (app.library.folder / "a-2.tif").exists()
+    assert not (app.library.folder / "b-2.tif").exists()
 
 
 def test_nothing_is_lost_if_moving_fails(app, monkeypatch):

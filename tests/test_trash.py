@@ -13,7 +13,7 @@ from photo_scanner import changes, images, service
 from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_service
 from tests.conftest import all_files
-from tests.test_service import deleted, in_trash, last_undo, photos
+from tests.test_service import as_made_by_the_app, deleted, in_trash, last_undo, photos
 
 app, web = test_service.app, test_folders.web  # the fixtures
 
@@ -43,7 +43,8 @@ def put(app: Service, name: str, *, scans: int = 2, value: int = 1) -> None:
     ]
     master = {"turn": 0, "crop_mm": [0, 0, 9, 9], "combined_from": files}
     notes = [{"file": f"{title}-note-1.tif", "scanned": name}]
-    app.library.write_sidecar(name, {"master": master, "scans": entries, "note_scans": notes})
+    data = {"master": master, "scans": entries, "note_scans": notes}
+    app.library.write_sidecar(name, as_made_by_the_app(app, name, data))
 
 
 def shown(app: Service, folder: str = "") -> list[tuple]:

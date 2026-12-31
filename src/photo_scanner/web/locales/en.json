@@ -254,6 +254,8 @@
   "raws_no_master": "Master not finished",
   "raws_unused": "A scan does not match",
   "raws_unclear": "Files do not fit together",
+  "raws_changed": "Files were changed",
+  "raws_unproven": "From an earlier version",
   "raws_cut_off": "Cut off",
   "raws_check_crop": "Check the crop",
   "raws_check_turn": "Check orientation",

@@ -117,6 +117,7 @@ class Sidecar(TypedDict, total=False):
     tags: list[str]
     master: MasterEntry
     master_file: list[int]  # bytes and time of the master that the app has written
+    master_digest: str  # of the same file, see images.digest
     scans: list[ScanEntry]
     note_scans: list[ScanEntry]
 
@@ -368,6 +369,7 @@ def write(path: Path, data: Sidecar, old: Path | None = None, content: bytes | N
         "tags",
         "master",
         "master_file",
+        "master_digest",
         "scans",
         "note_scans",
     ):

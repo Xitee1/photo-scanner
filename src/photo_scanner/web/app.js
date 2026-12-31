@@ -1299,7 +1299,10 @@ function freeTitle(folders) {
 // --- Raw scans --------------------------------------------------------------
 
 /** Photos whose raw scans can only be deleted after a look at them. */
-const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'cut_off', 'check_crop', 'check_turn'];
+const NOT_READY = [
+  ...['busy', 'no_master', 'unused', 'unclear', 'changed', 'unproven'],
+  ...['cut_off', 'check_crop', 'check_turn'],
+];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
 const chosenForReview = () =>
   server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));

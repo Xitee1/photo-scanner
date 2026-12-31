@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -84,13 +84,18 @@ def is_there(path: Path) -> bool:
     return True
 
 
+def is_same(one: Collection[int], other: Collection[int]) -> bool:
+    """Whether two files with these sizes and times are the same one."""
+    (size, time), (other_size, other_time) = one, other
+    return size == other_size and abs(time - other_time) < _SAME_TIME
+
+
 def is_unchanged(path: Path, size: int, time: int) -> bool:
     """Whether this is still the file that had this size and time."""
     try:
-        own_size, own_time = size_and_time(path)
+        return is_same(size_and_time(path), (size, time))
     except (FileNotFoundError, NotADirectoryError):
         return False
-    return own_size == size and abs(own_time - time) < _SAME_TIME
 
 
 def flush(path: Path) -> None:
