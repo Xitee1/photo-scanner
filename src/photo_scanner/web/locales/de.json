@@ -381,6 +381,7 @@
   "preparing_download": "Download wird vorbereitet",
   "download_failed": "Der Download hat nicht geklappt.",
   "reading_back": "Rückseite wird gelesen",
+  "deleting_raws": "Rohscans werden gelöscht",
   "waits": "Wartet auf das Netzlaufwerk",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",

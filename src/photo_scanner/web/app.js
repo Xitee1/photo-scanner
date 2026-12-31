@@ -134,6 +134,7 @@ const WORK = {
   merge: () => ({ names: shownPhotos(), text: 'combining' }),
   move: () => ({ names: shownPhotos(), text: 'moving' }),
   'delete-photos': () => ({ names: shownPhotos(), text: 'deleting' }),
+  'delete-raws': () => ({ names: shownPhotos(), text: 'deleting_raws', isLasting: true }),
   'delete-folder': () => ({ text: 'deleting' }),
   erase: () => ({ text: 'deleting' }),
   restore: () => ({ text: 'restoring' }),
@@ -220,6 +221,7 @@ function progressTexts() {
     const { names, open, text, isLasting, isAnswered, begun } = task;
     if (!isLate(begun)) continue;
     const { length: total } = names;
+    if (text === 'deleting_raws' && (tidying || isAnswered)) continue; // the app counts them
     if (isLasting && total > 1)
       texts.push(t('progress', { text: t(text), done: total - open.length, total }));
     else if (buttonOf(task) || visible.some(({ name }) => names.includes(name))) task.hidden = null;
