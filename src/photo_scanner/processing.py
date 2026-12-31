@@ -153,6 +153,7 @@ class Scan:
     streaks: np.ndarray | None = field(default=None, repr=False)
     light: LightField | None = field(default=None, repr=False)
     matrix: np.ndarray | None = field(default=None, repr=False)  # from the sensor to sRGB, 3 x 3
+    has_size: bool = True  # a camera does not know how large a photo is, then mm are only a guess
 
     @property
     def width(self) -> float:
@@ -790,7 +791,8 @@ def align(first: Scan, other: Scan) -> Alignment:
         source * to_mm, target * to_mm, ransacReprojThreshold=0.15
     )
     scale = 0 if matrix is None else math.sqrt(abs(np.linalg.det(matrix[:, :2])))
-    if inliers is None or inliers.sum() < 25 or abs(scale - 1) > 0.03:
+    is_same_size = abs(scale - 1) <= 0.03 or not (first.has_size and other.has_size)
+    if inliers is None or inliers.sum() < 25 or not is_same_size:
         raise NoMatchError("different photo")
 
     # The carriage does not move perfectly evenly, so follow the remaining shift.
@@ -853,6 +855,9 @@ def move_geometry(geometry: Geometry, first: Scan, other: Scan, alignment: Align
     left, top, width, height = geometry.crop
     centre = np.array([first.width / 2, first.height / 2])
     middle = np.array([[left + width / 2, top + height / 2]])
+    if not (first.has_size and other.has_size):  # the same photo has other sides in the other one
+        size = math.sqrt(abs(np.linalg.det(alignment.matrix[:, :2])))
+        width, height = width * size, height * size
     x, y = _turned(middle, -geometry.angle, centre)[0]
     x, y = (float(v[0, 0]) for v in alignment(np.array([[x]]), np.array([[y]])))
     angle = geometry.angle - alignment.angle
