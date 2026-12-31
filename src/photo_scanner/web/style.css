@@ -66,6 +66,9 @@ button {
   padding: 0;
   cursor: pointer;
 }
+button:disabled {
+  cursor: default;
+}
 :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -155,7 +158,6 @@ main:focus,
 .button:disabled {
   background: color-mix(in srgb, var(--on-surface) 12%, transparent);
   color: color-mix(in srgb, var(--on-surface) 38%, transparent);
-  cursor: default;
 }
 .button.text:disabled {
   background: none;
@@ -171,7 +173,6 @@ main:focus,
 }
 .icon-button:disabled {
   opacity: 0.38;
-  cursor: default;
 }
 .segments {
   display: grid;
@@ -408,6 +409,9 @@ input[type='range'] {
   background: none;
   border: 1px solid var(--outline-variant);
 }
+.chip.filter:disabled {
+  color: color-mix(in srgb, var(--on-surface) 38%, transparent);
+}
 .chip.filter[aria-pressed='true'] {
   padding: 0 11px;
   color: var(--on-surface);
@@ -613,7 +617,6 @@ input[type='range'] {
 }
 .cell:disabled {
   opacity: 0.38;
-  cursor: default;
 }
 
 /* App bar */
@@ -1604,7 +1607,6 @@ img.missing {
 }
 .tile:disabled {
   opacity: 0.5;
-  cursor: default;
 }
 
 /* Free place for a scan */

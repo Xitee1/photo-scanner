@@ -146,6 +146,7 @@
   "search": "Search",
   "clear_search": "Clear search",
   "nothing_to_check": "To check",
+  "all_checked": "Nothing to check",
   "to_check": "To check ({n})",
   "without_taken": "No date",
   "without_tags": "No tags",

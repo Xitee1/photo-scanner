@@ -440,7 +440,8 @@ const searchBar = () =>
 function checkFilter() {
   const count = server.photos.filter(hasToCheck).length;
   return `<button class="chip filter to-check-filter" data-action="toggle-check"
-    aria-pressed="${view.check}" ${count || view.check ? '' : 'disabled'}>
+    aria-pressed="${view.check}"
+    ${count || view.check ? '' : `disabled title="${t('all_checked')}"`}>
     ${view.check ? icon('check') : ''}${count ? t('to_check', { n: count }) : t('nothing_to_check')}</button>`;
 }
 

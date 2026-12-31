@@ -146,6 +146,7 @@
   "search": "Suchen",
   "clear_search": "Suche leeren",
   "nothing_to_check": "Zu prüfen",
+  "all_checked": "Nichts zu prüfen",
   "to_check": "Zu prüfen ({n})",
   "without_taken": "Ohne Datum",
   "without_tags": "Ohne Schlagwörter",
