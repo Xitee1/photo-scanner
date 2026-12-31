@@ -125,6 +125,8 @@ def app(tmp_path, monkeypatch) -> Iterator[Service]:
     change_photo(app, dpi_x=600, dpi_y=300)
     yield app
     app._masters.close()  # its threads would keep everything in the memory
+    if isinstance(app.scanner, DrawnScanner):  # those of the previews never end
+        app.scanner.glass = None
 
 
 def change_photo(app: Service, **quality: object) -> None:
