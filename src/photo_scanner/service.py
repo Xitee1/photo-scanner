@@ -463,6 +463,16 @@ def _enter(sidecar: Sidecar, texts: dict, was: str = "") -> None:
         sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *texts["tags"]])
 
 
+def _enter_texts(sidecar: Sidecar, scan: Unsaved) -> None:
+    """Those that wait together with a scan. The sidecar tells which of them it has already, because
+    they may have been changed there since."""
+    capture, waiting = _capture(scan.entry), sidecar.get("waiting", [])
+    known = next((one for one in waiting if one.get("capture") == capture), {"capture": capture})
+    new = {key: value for key, value in scan.texts.items() if value != known.get(key)}
+    _enter(sidecar, new, known.get("note", ""))
+    sidecar["waiting"] = [one for one in waiting if one is not known] + [known | new]
+
+
 def _is_known(master: MasterEntry | None, details: dict, name: str) -> bool:
     """Whether a master is still as it was after a deletion. ``name`` is that of today."""
     old = details["photo"]
@@ -1433,26 +1443,14 @@ class Service:
             new = [(path, self._unsaved[path]) for path in group.values() if path in self._unsaved]
             entries = [{**scan.entry, "file": path.name} for path, scan in new]
             sidecar[key] = [*sidecar.get(key, []), *entries]
-        for scan in self._described_scans(photo):
-            _enter(sidecar, scan.texts)
+        self._enter_waiting(photo, sidecar)
         return sidecar
 
-    def _described_scans(self, photo: Photo) -> list[Unsaved]:
-        """Scans without a file whose photo has got texts before its name."""
-        scans = [self._unsaved.get(path) for path in photo.scans.values()]
-        return [scan for scan in scans if scan and scan.texts]
-
     def _enter_waiting(self, photo: Photo, sidecar: Sidecar) -> None:
-        """The texts that wait for the file of a scan are written together with other ones. This has
-        to come before ``_save_texts``, they do not wait any more after it."""
-        for scan in self._described_scans(photo):
-            _enter(sidecar, scan.texts)
-
-    def _forget_waiting(self, photo: Photo) -> None:
-        """They are in the sidecar now."""
-        for scan in self._described_scans(photo):
-            scan.texts = {}
-            self._keep(scan)
+        """The texts that wait for the file of a scan are written together with other ones."""
+        for path in photo.scans.values():
+            if scan := self._unsaved.get(path):
+                _enter_texts(sidecar, scan)
 
     def _message(self, key: str, undo: str | None = None, **params: object) -> None:
         """Tell the user something. ``undo`` is what ``undo`` needs to take it back."""
@@ -2588,10 +2586,11 @@ class Service:
         self._check_open()
         if not self.library.is_folder(scan.place):
             raise FileNotFoundError(2, "The folder is not there", scan.place)
-        photo = self._find_meant(scan, target)
-        # The master would only show the new scan, without a way back.
-        if photo and scan.kind != "note" and not self._can_get_scans(photo):
-            photo = None
+        if not (photo := self._find_begun(scan)):
+            photo = self._find_meant(scan, target)
+            # The master would only show the new scan, without a way back.
+            if photo and scan.kind != "note" and not self._can_get_scans(photo):
+                photo = None
         if not photo or photo.extra:
             scan.kind = "photo"
             name = self.library.free_name(self._next_name(scan.place))
@@ -2602,6 +2601,20 @@ class Service:
         number, infix = self.library.next_number(group), "note-" if is_note else ""
         suffix = Path(scan.source).suffix if scan.source else self.settings.suffix
         scan.file = f"{scan.photo}-{infix}{number}{suffix}"
+
+    def _find_begun(self, scan: Unsaved) -> Photo | None:
+        """The new photo that already got texts or a note before the app has ended."""
+        if not (scan.is_new and scan.photo):
+            return None
+        first = (
+            self.library.find_described(scan.photo) if folder_of(scan.photo) == scan.place else None
+        )
+        for photo in [*([first] if first else []), *self.library.photos(scan.place).values()]:
+            with contextlib.suppress(RequestError):
+                waiting = self.library.read_sidecar(photo).get("waiting", [])
+                if _capture(scan.entry) in [one.get("capture") for one in waiting]:
+                    return photo
+        return None
 
     def _find_meant(self, scan: Unsaved, target: str | None) -> Photo | None:
         """The photo that somebody meant, also if it is called differently since."""
@@ -2829,7 +2842,7 @@ class Service:
                         "even_light": scan.options["even_light"],
                     }
                     sidecar["master"] = options | sidecar.get("master", {})
-                _enter(sidecar, scan.texts)
+                _enter_texts(sidecar, scan)
                 self._put_sidecar(change, photo, sidecar, is_by_app=not (replaced or scan.texts))
             self._free(scan)
             if key:
@@ -3831,8 +3844,6 @@ class Service:
                 change.move(old, new)
             sidecars = [(photo, sidecar) for photo, sidecar, _ in changed]
             self._put_sidecars(change, sidecars, is_by_app=is_by_app)
-        for photo, *_ in changed:
-            self._forget_waiting(photo)
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
         before = list(at_once(lambda one: self._touch(*one), touched))
         for (photo, _), time_before in zip(touched, before, strict=True):
@@ -4418,6 +4429,18 @@ class Service:
         *,
         is_by_app: bool = False,
     ) -> None:
+        """Until a scan has its file, only the sidecar tells after a restart that it belongs to this
+        photo."""
+        changed = list(changed)
+        for photo, sidecar in changed:
+            waiting = {one.get("capture"): one for one in sidecar.pop("waiting", [])}
+            for path in photo.scans.values():
+                if scan := self._unsaved.get(path):
+                    capture = _capture(scan.entry)
+                    waiting.setdefault(capture, {"capture": capture})
+            there = _captures(sidecar)
+            if left := [one for capture, one in waiting.items() if capture not in there]:
+                sidecar["waiting"] = left
         self.library.put_sidecars(
             change,
             [

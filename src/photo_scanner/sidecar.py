@@ -124,6 +124,15 @@ class ScanEntry(TypedDict, total=False):
     finished: bool  # a note, it is shown with an even light
 
 
+class WaitingEntry(TypedDict, total=False):
+    """A scan of the photo that has no file yet, with the texts of it that are here already."""
+
+    capture: str
+    note: str
+    taken: str
+    tags: list[str]
+
+
 class Sidecar(TypedDict, total=False):
     untouched: bool  # only the app has written it until now, see ``is_untouched``
     id: str  # stays with a new name, only there once something of the photo was deleted
@@ -139,6 +148,7 @@ class Sidecar(TypedDict, total=False):
     master_digest: str  # of the same file, see images.digest
     scans: list[ScanEntry]
     note_scans: list[ScanEntry]
+    waiting: list[WaitingEntry]
 
 
 _sidecar = TypeAdapter(Sidecar)
@@ -415,6 +425,7 @@ def write(path: Path, data: Sidecar, old: Path | None = None, content: bytes | N
         "master_digest",
         "scans",
         "note_scans",
+        "waiting",
     ):
         if data.get(key):
             _fill(etree.SubElement(block, _to_property(key)), data[key])

@@ -469,6 +469,13 @@ class Library:
         titles = [other for other in self._list(folder)[0] if other.startswith(start)]
         return self._group(folder, titles, _read).get(name)
 
+    def find_described(self, name: str) -> Photo | None:
+        """The same, also if there is only a sidecar yet."""
+        folder, title = folder_of(name), title_of(name)
+        sidecars = [other for other in self._list(folder)[0] if other[-4:].lower() == ".xmp"]
+        own = [self.folder / folder / other for other in sidecars if _stem(other) == title]
+        return self.find(name) or (Photo(name, sidecar=own[-1]) if own else None)
+
     def next_name(self, prefix: str, digits: int, folder: str = "") -> str:
         pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)(?:[-.].*)?$")
         unsaved = [path.name for path in self.unsaved if path.parent == self.folder / folder]
