@@ -201,6 +201,60 @@ def test_shadow_hides_a_part_of_the_lid_between_two_photos():
     assert [(one.is_unclear, one.sides) for one in found] == [(False, ())] * 2
 
 
+def in_the_shadow(gap: float, *, moved: float, beside: bool) -> np.ndarray:
+    """Two prints with white borders. The whole gap is only a little darker than they are."""
+    photos = [draw_photo(100, 70, border, seed=seed) for seed, border in ((1, 3), (2, 4))]
+    for photo in photos:
+        photo[np.all(photo == np.float32(PAPER), axis=2)] = (0.93, 0.915, 0.87)
+    glass = lay_out((photos[0], 100, 90, 0), (photos[1], 100 + moved, 160 + gap, 0))
+    top, bottom, left, right = (
+        round(mm / 25.4 * 100)
+        for mm in (125.1, 124.9 + gap, 50 + min(moved, 0), 150 + max(moved, 0))
+    )
+    glass[top:bottom, left:right] = np.linspace(0.76, 0.84, right - left)[None, :, None]
+    return np.ascontiguousarray(np.rot90(glass)) if beside else glass
+
+
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize(("gap", "moved"), [(1, 2), (1.5, 2), (1.8, 0), (2.5, -3)])
+def test_the_whole_gap_lies_in_the_shadow(gap, moved, beside):
+    glass = in_the_shadow(gap, moved=moved, beside=beside)
+    found = finding.find_photos(glass, 100)
+    assert [one.is_unclear for one in found] == [False, False]
+    for one in found:
+        size = sorted((one.area.width, one.area.height))
+        assert size == pytest.approx([70, 100], abs=4)
+    in_scan = finding.find_shapes(glass, 100, is_glass=False)  # to cut it apart
+    assert len([one for one in in_scan if cv2.contourArea(one.contour) > 50_000]) == 2
+
+
+def with_lines(kind: str, border: float) -> np.ndarray:
+    """A single print with a line across its picture, or across the whole paper."""
+    photo, px = draw_photo(100, 130, border), 300 / 25.4
+    height, edge = photo.shape[0], round(border * px)
+    y, thick = height // 2, round(0.5 * px)
+    picture = photo[:, edge : photo.shape[1] - edge]
+    if kind in ("window", "fold between"):
+        (photo if border else picture)[y - round(4 * px) : y + round(4 * px)] = PAPER
+    if kind == "window":
+        picture[y : y + round(1.5 * px)] = 0.3
+    elif kind == "horizon":
+        picture[y : y + round(1.5 * px)] = 0.05
+    else:
+        photo[y : y + thick] = 0.6
+    return photo
+
+
+@pytest.mark.parametrize("border", [0, 4])
+@pytest.mark.parametrize("kind", ["window", "horizon", "fold", "fold between"])
+@pytest.mark.parametrize("angle", [0, 1.5])
+def test_a_line_does_not_cut_a_photo(kind, border, angle):
+    """The app may ask, but it does not make two of it."""
+    glass = lay_out((with_lines(kind, border), 100, 120, angle))
+    assert len(finding.find_photos(glass, 100)) == 1
+    assert len(finding.find_shapes(glass, 100, is_glass=False)) == 1
+
+
 def test_asks_if_a_shadow_goes_right_across():
     found = finding.find_photos(under_a_bent_photo(6, 1), 100)
     assert [one.is_unclear for one in found] == [True]

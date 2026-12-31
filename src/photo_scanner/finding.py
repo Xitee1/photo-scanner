@@ -39,6 +39,9 @@ PIECE_MM = 8  # in which it is looked for
 FAINT_STEP = 0.006  # at the edge of white paper on the lid
 SPOT_STEP = 0.06  # at the edge of a paper with its shadow, a spot on the lid begins slowly
 NO_EDGES, SURE_EDGES = 0.05, 0.2  # share of an outline with such a step, in between is not certain
+FAINT_SHADOW = 0.03  # how much darker a narrow gap may be than the paper beside it
+WIDE_GAP_MM = 1.3  # wider than a fold
+SAME_PAPER = 0.05  # difference in brightness along the white border of a print
 FAINT_SPOT = 0.12  # difference from the lid up to which something may be a spot on it
 BORDER_MM = 10  # of a print at most
 CORNER_MM = 3  # that a photo may lack at a corner
@@ -512,6 +515,154 @@ def _is_beside_shadow(
     return bool((is_valley & is_straight).mean() > 0.85)
 
 
+def _is_paper(band: np.ndarray) -> bool:
+    """Whether this strip along an edge is only the white border of a print."""
+    along = band.mean(axis=0)
+    level = float(np.median(along))
+    is_even = np.abs(along - level) < SAME_PAPER
+    return level > 0.75 and is_even.mean() > 0.9 and np.median(np.abs(band - along)) < 0.02
+
+
+@dataclass(frozen=True)
+class _Shadow:
+    """A straight line across an outline that is a little darker than what is beside it."""
+
+    rank: float
+    is_complete: bool  # darker everywhere, not only at both ends
+    cut: _Cut
+    light: np.ndarray  # turned, so that the line is a row
+    is_darker: np.ndarray
+    marked: np.ndarray
+    outline: np.ndarray
+    row: int
+
+
+def _find_shadow(contour: np.ndarray, lid: _Lid, px: float) -> _Shadow | None:
+    (x, y), (width, height), tilt = cv2.minAreaRect(contour)
+    least, reach, pad = round(MIN_PHOTO_MM * px), round(3 * px), round(3 * px)
+    outline = Shape(contour, False).mask(lid.marked.shape)
+    best = None
+    for turn, across, along in ((tilt, height, width), (tilt + 90, width, height)):
+        if across < 2 * least or along < least:
+            continue
+        size = round(along) + 2 * pad, round(across)
+        inside = slice(pad + round(px), size[0] - pad - round(px))
+        for angle in np.arange(-1.5, 1.6, 0.25):
+            matrix = cv2.getRotationMatrix2D((x, y), turn + angle, 1)
+            matrix[:, 2] += size[0] / 2 - x, size[1] / 2 - y
+            view = cv2.warpAffine(lid.light, matrix, size, borderMode=cv2.BORDER_REPLICATE)
+            view = cv2.blur(view, (round(1.5 * px), 1))
+            highest = cv2.dilate(view, np.ones((reach, 1), np.uint8), anchor=(0, 0))
+            depth = np.minimum(np.roll(highest, -1, axis=0), np.roll(highest, reach, axis=0)) - view
+            is_darker = cv2.dilate(
+                (depth > FAINT_SHADOW).astype(np.uint8), np.ones((3, 1), np.uint8)
+            )
+            within, seen = is_darker[:, inside], view[:, inside]
+            share = within.mean(axis=1)
+            # The photos may be moved against each other, so this begins a little further inside.
+            first, last = within[:, : round(4 * px)], within[:, -round(4 * px) :]
+            ends = np.minimum(first.mean(axis=1), last.mean(axis=1))
+            is_even = (np.abs(seen - np.median(seen, axis=1, keepdims=True)) < 0.06).mean(axis=1)
+            is_complete = share > 0.93
+            rank = np.where(is_complete, 1 + share, np.where(is_even > 0.9, ends, 0))
+            rank += np.where(rank > 0.45, depth[:, inside].mean(axis=1).clip(0, 0.5), 0)
+            rank[:least] = rank[-least:] = 0
+            row = int(rank.argmax())
+            if rank[row] > max(0.45, best.rank if best else 0):
+                back = cv2.invertAffineTransform(matrix)
+                cut = _Cut(back @ (size[0] / 2, row, 1), back[:, :2] @ (0.0, 1.0))
+                marked, whole = (
+                    cv2.warpAffine(mask, matrix, size, flags=cv2.INTER_NEAREST)
+                    for mask in (lid.marked & outline, outline)
+                )
+                best = _Shadow(
+                    float(rank[row]),
+                    bool(is_complete[row]),
+                    cut,
+                    view,
+                    is_darker,
+                    marked,
+                    whole,
+                    row,
+                )
+    return best
+
+
+def _between_borders(contour: np.ndarray, lid: _Lid, px: float) -> tuple[_Cut | None, bool]:
+    """Two photos whose gap is only a shadow, a straight one with a white border at both sides.
+
+    If nothing at its ends shows that it goes on beside the paper, it may be a fold in a single
+    print. Then there is no cut, but the second value is True. It is the same with one border.
+    """
+    line = _find_shadow(contour, lid, px)
+    if not line:
+        return None, False
+    row, reach, broad = line.row, round(3 * px), max(2, round(1.2 * px))
+    inside = slice(round(4 * px), -round(4 * px))
+    light = line.light[:, inside]
+    profile = light[row - reach : row + reach + 1].mean(axis=1)
+    ends = []
+    for side in (profile[: reach + 1][::-1], profile[reach:]):
+        limit = side.min() + 0.7 * (side.max() - side.min())
+        ends.append(int((side > limit).argmax()))
+    bands = light[row - ends[0] - broad : row - ends[0]], light[row + ends[1] + 1 :][:broad]
+    borders = sum(map(_is_paper, bands))
+    if not borders:
+        return None, False
+
+    def edges(rows: np.ndarray) -> np.ndarray:
+        found = [np.flatnonzero(one)[[0, -1]] for one in rows if one.any()]
+        return np.rint(np.median(found, axis=0)).astype(int) if found else np.zeros(2, int)
+
+    far, near, short = round(8 * px), round(2 * px), round(2 * px)
+    before = edges(line.outline[row - far : row - near])
+    after = edges(line.outline[row + near : row + far])
+    left, right = max(before[0], after[0]), min(before[1], after[1])
+    # A line in a picture ends at the border around it.
+    is_darker = line.is_darker[row]
+    if min(is_darker[left : left + short].mean(), is_darker[right - short : right].mean()) < 0.5:
+        return None, False
+    if borders < 2 or not line.is_complete:
+        return None, True
+    here = edges(line.marked[row : row + 1])
+    # Where the outline is only that of the picture, it does not tell where the paper is.
+    is_sure = all(
+        line.marked[rows, slice(*side)].mean() > 0.8
+        for rows, (first, last) in (
+            (slice(row - far, row - near), before),
+            (slice(row + near, row + far), after),
+        )
+        for side in (
+            (first + round(0.5 * px), first + short),
+            (last - short, last - round(0.5 * px)),
+        )
+    )
+    is_moved = is_sure and np.abs(before - after).max() > 0.7 * px
+    is_notched = max(here[0] - left, right - here[1]) > 0.4 * px
+    if is_moved or is_notched:
+        return line.cut, False
+    # Neither a fold is that wide nor does a dark line in a picture end at a border at both sides.
+    middle = (float(profile.min()) + min(float(np.median(band)) for band in bands)) / 2
+    has_width = (profile < middle).sum() > WIDE_GAP_MM * px
+    apart, more, broad = round(8 * px), round(14 * px), round(px)
+    sides = [
+        line.light[rows, columns]
+        for rows, (first, last) in (
+            (slice(max(0, row - more), row - apart), before),
+            (slice(row + apart, row + more), after),
+        )
+        for columns in (
+            slice(first + broad // 2, first + 2 * broad),
+            slice(last - 2 * broad, last - broad // 2),
+        )
+    ]
+    level = float(np.median(np.concatenate(bands)))
+    has_borders = all(
+        side.size and (np.abs(side - level) < SAME_PAPER).mean() > 0.8 for side in sides
+    )
+    return (line.cut, False) if has_width and has_borders else (None, True)
+
+
 def _has_shadow_across(contour: np.ndarray, light: np.ndarray, px: float) -> bool:
     """Whether a straight shadow goes from edge to edge, as if another photo began there."""
     (x, y), (width, height), tilt = cv2.minAreaRect(contour)
@@ -868,8 +1019,11 @@ def find_shapes(image: np.ndarray, dpi: float, *, is_glass: bool = True) -> list
             if not cut and is_glass:
                 cut, is_odd = _find_seam(contour, small.light, small_px)
                 is_unclear |= is_odd
-                if not cut and not is_unclear:
-                    is_unclear = _has_shadow_across(contour, small.light, small_px)
+            if not cut:
+                cut, is_folded = _between_borders(contour, small, small_px)
+                is_unclear |= is_folded
+            if is_glass and not cut and not is_unclear:
+                is_unclear = _has_shadow_across(contour, small.light, small_px)
             mask = Shape(contour, False).mask(marked.shape)
             if scale < 1 or cut:
                 larger = cv2.resize(mask, fine.shape[::-1], interpolation=cv2.INTER_NEAREST)
