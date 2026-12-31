@@ -2,6 +2,7 @@
 
 import ctypes
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -14,7 +15,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-_GOOD, _BUSY, _EOF = 0, 3, 5
+_GOOD, _BUSY, _INVALID, _EOF, _IO_ERROR = 0, 3, 4, 5, 9
 _BOOL, _INT, _FIXED, _STRING = range(4)
 _PIXEL = 1
 _SOFT_SELECT, _SOFT_DETECT, _INACTIVE = 1, 4, 32
@@ -27,6 +28,11 @@ BUSY_SECONDS = 60  # how long the carriage may take to get back
 
 class SaneError(RuntimeError):
     """A SANE call failed."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        # Epson's interpreter also reports "Invalid argument" after a USB timeout.
+        self.may_be_timeout = status in (_INVALID, _IO_ERROR)
 
 
 class Stopped(SaneError):
@@ -80,6 +86,9 @@ class Option:
 
 @cache
 def _library() -> ctypes.CDLL:
+    if os.environ.get("SCANNER_SKIP_USB"):
+        # SANE opens devices even while listing them. Filter before any backend loads libusb.
+        ctypes.CDLL("libscanner-usb.so", mode=ctypes.RTLD_GLOBAL)
     lib = ctypes.CDLL("libsane.so.1")
     lib.sane_strstatus.restype = c_char_p
     lib.sane_get_devices.argtypes = [POINTER(POINTER(POINTER(_Device))), c_int]
@@ -97,7 +106,7 @@ def _library() -> ctypes.CDLL:
 
 def _check(lib: ctypes.CDLL, status: int, what: str = "") -> None:
     if status != _GOOD:
-        raise SaneError(what + lib.sane_strstatus(status).decode())
+        raise SaneError(what + lib.sane_strstatus(status).decode(), status)
 
 
 def find_devices() -> list[dict[str, str]]:

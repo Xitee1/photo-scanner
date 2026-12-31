@@ -29,6 +29,7 @@ make -j"$(nproc)"
 
 mkdir -p "/out$LIBDIR/sane"
 cp -a backend/.libs/libsane-epkowa.so* "/out$LIBDIR/sane/"
+cc -shared -fPIC -O2 /build/docker/scanner-usb.c -o "/out$LIBDIR/libscanner-usb.so" -lusb-1.0 -ldl
 
 # Epson's plugin and firmware must not be distributed. The app downloads them to this folder.
 PLUGIN_DIR="/config/epson"

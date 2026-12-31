@@ -3,6 +3,7 @@
 import contextlib
 import json
 import logging
+import os
 import queue
 import re
 import subprocess
@@ -44,6 +45,7 @@ NETWORK_SECONDS = 10  # between two looks at the added network scanners while a 
 MISSED_LOOKS = 3
 # After that the user is told that the scanner does not stop. A driver may be busy for that long.
 STOP_SECONDS = 30
+USB_TIMEOUT = 30  # epkowa may fail before the learned time without a line has run out
 # When the app ends. Docker kills everything after 10 seconds.
 ENDING_SECONDS = 6
 # Types that SANE names, but that have no flatbed
@@ -143,6 +145,8 @@ class Scanner:
         self._is_closing = False
         self._is_silent = False  # a scanner has not answered in time
         self._was_freed = False  # tried since a scanner was last in use
+        self._blocked: set[str] = set()  # USB addresses left alone until unplugged
+        self._waiting_for_return = False  # keep the warning through the power cycle
         self._lock = threading.Lock()
         self._sending = threading.Lock()
         self._wake = threading.Event()
@@ -182,8 +186,14 @@ class Scanner:
         with self._starting:
             if self._is_closing:
                 return None
+            env = os.environ.copy()
+            skip = self._blocked.copy()
+            if arguments:  # an explicit reopen after draining is the one exception
+                skip.discard(usb.address(arguments[0]))
+            env["SCANNER_SKIP_USB"] = ",".join(sorted(skip))
             process = subprocess.Popen(
                 [*_PROCESS, *arguments],
+                env=env,
                 stdin=stdin,
                 stdout=subprocess.PIPE,
                 text=True,
@@ -265,14 +275,29 @@ class Scanner:
                 continue
             self._on_change()
             # Nothing has to be searched while the app only waits for a network scanner.
-            pause = None if self._local else self._pause()
+            pause = None if self._local or self._blocked else self._pause()
             if not self._wake.wait(pause):
                 self._must_search = True
 
     def _try(self, found: Found) -> None:
         """Use a scanner, and prepare what comes after it."""
         self._gave_way = self._is_switching = False
-        used = self._use(found)
+        address = usb.address(found.name)
+        while True:
+            used = self._use(found)
+            if address not in self._blocked:
+                break
+            # Only try the scanner that failed. Opening it by name is the check that it
+            # answers again. If even that fails, there's no point in another search.
+            if (
+                used
+                and not self._is_closing
+                and (model := usb.devices().get(address))
+                and backends.free_stuck_scanners({address: model})
+            ):
+                continue
+            self._local = [s for s in self._local if usb.address(s.name) != address]
+            return
         if found.network:
             if not self._gave_way and (not used or self._process.returncode):
                 self._awake.discard(found.id)  # until the next look
@@ -292,10 +317,17 @@ class Scanner:
         if not self._is_silent or self._was_freed or self._is_closing:
             return False
         self._was_freed = True
-        return backends.free_stuck_scanners(usb.devices())
+        devices = {
+            address: model
+            for address, model in usb.devices().items()
+            if address not in self._blocked
+        }
+        return backends.free_stuck_scanners(devices)
 
     def _has_stuck(self) -> bool:
         """Whether a scanner has to be switched off and on to get it back."""
+        if self._waiting_for_return or self._blocked:
+            return True
         connected = usb.devices()
         found = {usb.address(scanner.name) for scanner in self._local}
         last = self.current and usb.address(self.current.name)
@@ -343,16 +375,21 @@ class Scanner:
         self._was_silent = any(
             device["model"] == backends.special(device["name"]).silent_model for device in devices
         )
-        return _with_ids(devices, known)
+        return [
+            found
+            for found in _with_ids(devices, known)
+            if usb.address(found.name) not in self._blocked
+        ]
 
     def _watch_usb(self) -> None:
         before = usb.devices()
-        while True:
+        while not self._is_closing:
             time.sleep(USB_SECONDS)
             now = usb.devices()
             if now == before:
                 continue
             removed, added = before.keys() - now.keys(), now.keys() - before.keys()
+            self._blocked.difference_update(removed)
             before = now
             self._usb_changed = time.monotonic()
             self._was_freed = False
@@ -452,6 +489,8 @@ class Scanner:
                         used = True
                         self._opening = None
                         self._was_freed = False
+                        self._blocked.discard(usb.address(found.name))
+                        self._waiting_for_return = self.is_stuck = False
                         self.current = found
                         self.capabilities = Capabilities(**event["capabilities"])
                         self._on_scanner(found, self.capabilities)
@@ -542,7 +581,7 @@ class Scanner:
         try:
             yield
         finally:
-            if self.is_stuck:
+            if self.is_stuck and not self._waiting_for_return:
                 self.is_stuck = False
                 self._on_change()
 
@@ -555,6 +594,8 @@ class Scanner:
         while True:
             try:
                 event = self._events.get(timeout=0.5)
+                if event.get("may_be_timeout") and not self._stopped_at:
+                    self._release_if_silent(time.monotonic() - begun)
                 if self.is_stuck and event["event"] == "progress" and not self._stopped_at:
                     self.is_stuck = False
                     self._on_change()
@@ -577,6 +618,19 @@ class Scanner:
                 else:
                     self._stopped_at = time.monotonic()
                     self._process.kill()
+
+    def _release_if_silent(self, seconds: float) -> None:
+        """Only after a failed scan. A slow scanner can still send the next line."""
+        address = usb.address(self.current.name)
+        if not address or self.current.network:
+            return
+        timeout = backend_of(self.current.name) == "epkowa" and seconds >= USB_TIMEOUT
+        if not self.is_stuck and not timeout:
+            return
+        self._blocked.add(address)
+        self._waiting_for_return = self.is_stuck = True
+        self._on_change()
+        self.restart()
 
     def scan(
         self,

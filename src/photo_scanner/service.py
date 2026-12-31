@@ -1329,8 +1329,9 @@ class Service:
             self._message("stopped")
         except ScannerError as error:
             log.warning("scan failed: %s", error)
-            known = (key for part, key in FAULTS.items() if part in str(error))
-            self._warn(next(known, "scan_failed"))
+            if not self.scanner.is_stuck:
+                known = (key for part, key in FAULTS.items() if part in str(error))
+                self._warn(next(known, "scan_failed"))
         except Exception:
             log.exception("scan failed")
             self._warn("scan_failed")

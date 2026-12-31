@@ -503,10 +503,10 @@ function notReady() {
   const { scanners = [], target, connected, driver, stuck, searching } = server.scanner;
   if (!connection.isOpen) return t('connection_lost');
   if (connected) return '';
+  if (stuck) return t('stuck');
   const scanner = scanners.find(({ id }) => id === target);
   if (scanner)
     return t(scanner.answers ? 'connecting' : 'not_answering', { name: escape(scanner.label) });
-  if (stuck) return t('stuck');
   if (searching) return t('searching_scanner');
   return t(driver === false ? 'no_driver' : 'disconnected');
 }
@@ -553,7 +553,7 @@ function renderSide() {
   const canScan = scanner.connected && connection.isOpen;
   const target = scanner.scanners?.find(({ id }) => id === scanner.target);
   const isConnecting =
-    !canScan && connection.isOpen && (target ? target.answers : scanner.searching);
+    !canScan && !scanner.stuck && connection.isOpen && (target ? target.answers : scanner.searching);
   const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
   const possible = !reason && !scanner.wrong && (view.kind === 'photo' || isNoted);
@@ -586,7 +586,7 @@ function renderSide() {
     </div>
     <div class="start">
       ${canScan || isConnecting ? '' : troubleBox(notReady())}
-      ${running && scanner.stuck ? troubleBox(t('stuck')) : ''}
+      ${canScan && running && scanner.stuck ? troubleBox(t('stuck')) : ''}
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
       ${scanProgress}

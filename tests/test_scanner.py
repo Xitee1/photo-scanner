@@ -10,7 +10,7 @@ import pytest
 from photo_scanner import backends, network, scanner, scanner_process, usb
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.network import NetworkScanner
-from photo_scanner.scanner import Scanner, _with_ids
+from photo_scanner.scanner import Area, Scanner, ScannerError, _with_ids
 from photo_scanner.settings import Quality, ScannerSettings
 from photo_scanner.times import Times
 
@@ -323,23 +323,39 @@ def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
 
 # Behaves like the process of a scanner. Every step is written to a file.
 STEPS = """
-import json, pathlib, sys, time
+import json, os, pathlib, sys, time
 folder = pathlib.Path(sys.argv[0]).parent
 def note(text):
     with (folder / "steps").open("a") as file: file.write(text + "\\n")
 stuck = (folder / "stuck").exists()
+skip = os.environ.get("SCANNER_SKIP_USB", "").split(",")
 if len(sys.argv) == 1:
-    note("search")
+    note("search others" if "001:007" in skip else "search")
     if stuck and "search" in (folder / "stuck").read_text(): time.sleep(60)
     if (folder / "slow").exists(): time.sleep(0.8)
     device = {"name": "epkowa:interpreter:001:007", "vendor": "Acme", "model": "Scan", "type": ""}
-    print(json.dumps({"event": "devices", "devices": [device]}))
+    devices = [] if "001:007" in skip or (folder / "off").exists() else [device]
+    if (folder / "other").exists():
+        devices.append(dict(device, name="two:libusb:001:008", model="Other"))
+    print(json.dumps({"event": "devices", "devices": devices}))
     note("search done")
 else:
-    note("open")
-    if stuck: time.sleep(60)
+    epson = sys.argv[1].startswith("epkowa:")
+    note("open" if epson else "open other")
+    if stuck and epson: time.sleep(60)
     print(json.dumps({"event": "ready", "capabilities": CAPABILITIES}), flush=True)
-    sys.stdin.read()
+    for line in sys.stdin:
+        command = json.loads(line)
+        if command["command"] != "scan": continue
+        print(json.dumps({"event": "prepared", "width": 1, "lines": 1}), flush=True)
+        if (folder / "timeout").exists():
+            (folder / "stuck").write_text("open")
+            print(json.dumps({"event": "failed", "message": "Invalid argument",
+                              "may_be_timeout": True}), flush=True)
+        else:
+            pathlib.Path(command["path"]).write_bytes(b"x")
+            print(json.dumps({"event":"started","depth":8,"channels":1,"width":1,"height":1}))
+            print(json.dumps({"event":"finished","lines":1}), flush=True)
     time.sleep(0.3)
     if (folder / "endless").exists(): time.sleep(60)
     note("closed")
@@ -427,6 +443,67 @@ def test_tries_only_once_to_free_a_scanner(steps, monkeypatch):
     steps.app.start()
     wait_until(lambda: steps.read().count("search") >= 3)
     assert len(freed) == 1
+
+
+@pytest.mark.parametrize("recovers", [False, True])
+def test_releases_a_scanner_after_a_timeout(steps, monkeypatch, recovers):
+    app, folder = steps.app, steps.folder
+    ports = {"001:007": "04b8:0142"}
+    freed = []
+
+    def drain(address, endpoint):
+        freed.append((address, endpoint, process.poll()))
+        if recovers:
+            (folder / "stuck").unlink()
+        return 0
+
+    def scan():
+        return app.scan(Area(0, 0, 1, 1), (300, 300), "gray", 8, on_progress=lambda *a: None)
+
+    monkeypatch.setattr(usb, "devices", lambda: ports.copy())
+    monkeypatch.setattr(usb, "drain", drain)
+    monkeypatch.setattr(scanner, "USB_SECONDS", 0.05)
+    monkeypatch.setattr(scanner, "USB_TIMEOUT", 0)
+    monkeypatch.setattr(scanner, "CLOSING_SECONDS", 0.5)
+    (folder / "timeout").touch()
+    if not recovers:
+        (folder / "endless").touch()  # even closing the device hangs
+    app.start()
+    wait_until(lambda: app.is_ready)
+    process = app._process
+    app.wanted = app.current.id
+    with pytest.raises(ScannerError, match="Invalid argument"):
+        scan()
+    app.scans_ended()
+    (folder / "timeout").unlink()
+    wait_until(lambda: steps.read().count("open") == 2)
+    assert freed == [("001:007", 0x81, 0 if recovers else -9)]
+    if not recovers:
+        (folder / "endless").unlink()
+        wait_until(lambda: not app.found and not app.connected)
+        assert app.is_stuck and app._process.poll() is not None
+        time.sleep(0.4)  # several retry intervals
+        assert steps.read().count("search") == 1
+        (folder / "other").touch()
+        ports["001:008"] = "1234:5678"
+        wait_until(lambda: app.is_ready)
+        assert app.current.name == "two:libusb:001:008"
+        assert scan().item() == ord("x")
+        app.scans_ended()
+        assert "search others" in steps.read() and steps.read().count("search") == 1
+        assert steps.read().count("open") == 2 and len(freed) == 1
+        (folder / "off").touch()
+        del ports["001:007"]
+        wait_until(lambda: not app._blocked)
+        (folder / "stuck").unlink()
+        (folder / "off").unlink()
+        ports["001:007"] = "04b8:0142"
+        wait_until(lambda: len(app.found) == 2)
+        app.follow_choice()
+    wait_until(lambda: app.is_ready)
+    assert not app.is_stuck and app.current.name == "epkowa:interpreter:001:007"
+    assert scan().item() == ord("x")
+    app.close()
 
 
 class FakePort:

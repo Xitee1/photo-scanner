@@ -44,6 +44,10 @@ class Device:
             time.sleep(600)
         while (folder / "pauses").exists():
             time.sleep(0.1)
+        if (folder / "cover").exists():
+            raise SaneError("Scanner cover is open", 8)
+        if (folder / "timeout").exists():
+            raise SaneError("Invalid argument", 4)
         on_start(self.part.shape[1], self.part.shape[0], 3, 8)
         written = self.part[:-9] if (folder / "short").exists() else self.part
         with open(path, "wb", buffering=0) as file:
@@ -56,7 +60,7 @@ class Device:
                 on_progress()
                 if (folder / "fails").exists() and len(self.part) < 800:
                     note("end")
-                    raise SaneError("Invalid argument")
+                    raise SaneError("Invalid argument", 4)
         note("end")
         return len(self.part)
     def close(self):
@@ -79,6 +83,8 @@ class Flatbed:
 
 def find_devices():
     note("search")
+    if (folder / "off").exists():
+        return []
     return [{"name": "fake:libusb:001:004", "vendor": "Acme", "model": "Scan", "type": ""}]
 
 backends.BACKENDS["fake"] = backends.Backend(return_seconds=HOME)
@@ -208,6 +214,34 @@ def test_a_late_answer_to_a_stop(app, monkeypatch):
     until(lambda: app.scanner_state()["stuck"])
     app.scanner._events.put({"event": "stopped"})
     until(lambda: app.scanner_state()["phase"] == "idle")
+    assert not app.scanner_state()["stuck"]
+
+
+@pytest.mark.parametrize("failure", ["timeout", "cover"])
+def test_only_a_timeout_releases_the_scanner(app, monkeypatch, failure):
+    process = app.scanner._process
+    monkeypatch.setattr(times.Times, "silence", lambda *args: 0.1)
+    (app.folder / "pauses").touch()
+    (app.folder / failure).touch()
+    app.request(Request("photo"))
+    until(lambda: app.scanner_state()["stuck"])
+    (app.folder / "pauses").unlink()
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    if failure == "cover":
+        assert process.poll() is None and not app.scanner_state()["stuck"]
+        assert [item["key"] for item in app.scanner_state()["troubles"]] == ["cover_open"]
+        return
+    assert process.poll() is not None and not app.scanner.connected
+    assert app.scanner_state()["stuck"] and not app.scanner_state()["troubles"]
+    assert [what for _, what in driver_calls(app)].count("search") == 1
+    (app.folder / "off").touch()
+    del app.ports["001:004"]
+    until(lambda: not app.scanner._blocked)
+    assert app.scanner_state()["stuck"]
+    (app.folder / "timeout").unlink()
+    (app.folder / "off").unlink()
+    app.ports["001:004"] = "1234:5678"
+    until(lambda: app.scanner.is_ready)
     assert not app.scanner_state()["stuck"]
 
 

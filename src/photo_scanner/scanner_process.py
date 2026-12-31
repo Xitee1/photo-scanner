@@ -102,8 +102,10 @@ def _serve(name: str, send: Callable[..., None]) -> None:
                 home_at = time.monotonic() + return_seconds
         except Stopped:
             send("stopped")
-        except (SaneError, OSError) as error:  # the second one if the disk is full
-            send("failed", message=getattr(error, "strerror", None) or str(error))
+        except SaneError as error:
+            send("failed", message=str(error), may_be_timeout=error.may_be_timeout)
+        except OSError as error:  # for example a full disk
+            send("failed", message=error.strerror or str(error))
 
 
 def _wait_until(moment: float, should_stop: Callable[[], bool]) -> None:
