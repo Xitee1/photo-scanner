@@ -25,6 +25,8 @@ TOUCHING_MM = 6  # that they touch at least then
 SHADY_MM = 25  # at the edges of the glass, where the lid may be darker
 LID_SHARE = 75  # of what lies along such an edge is darker than the lid at most, in percent
 DARKEST_LID = 0.86  # at the edges of the glass, compared to the middle
+UNEVEN_LID = 0.05  # how much its brightness may change around a photo
+CROSSED = 0.12  # change along the edge of a scan if something goes across it
 COVER_MM = 2  # pieces on the lid that are thinner are ignored when streaks are measured
 MARGIN_MM = 2.5  # around a photo in its scan
 LOST_MM = 2  # that an exact outline may be smaller
@@ -146,6 +148,57 @@ def _evenly_lit(image: np.ndarray, dpi: float) -> np.ndarray:
         profile = np.maximum.accumulate(profile).clip(DARKEST_LID, 1)  # brighter to the inside
         own[:, : len(profile)] = np.minimum(own[:, : len(profile)], profile)
     return image / level[..., None]
+
+
+def has_lid_around(scan: np.ndarray, dpi: float) -> bool:
+    """Whether only the lid is seen along all edges of a scan.
+
+    If a photo is cut off, its edges and its shadow go across them, also if it is as white.
+    """
+    lid, px = lid_colour(scan, dpi), dpi / MM_PER_INCH
+    outer, apart = slice(round(0.1 * px), max(2, round(0.6 * px))), round(2 * px)
+    if not is_lid(lid):
+        return False
+    for view in (scan, scan[:, ::-1], scan.swapaxes(0, 1), scan[::-1].swapaxes(0, 1)):
+        line = np.median(view[:, outer], axis=1).astype(np.float32)
+        line = cv2.GaussianBlur(line[:, None], (1, _odd(px)), 0).reshape(len(line), -1)
+        change = np.abs(line[apart:] - line[:-apart]).max(initial=0)
+        difference = np.median(line, axis=0) - lid
+        level = float(difference.mean())
+        is_same = np.abs(difference - level).max() < TINTED and abs(level) < 2 * UNEVEN_LID
+        if change > CROSSED or not is_same:
+            return False
+    return True
+
+
+def with_even_lid(scan: np.ndarray, dpi: float) -> np.ndarray:
+    """The scan of a photo as if the lid had the same brightness all around the photo.
+
+    A photo that is not flat holds the lid up at one side, and its shadow makes it darker there.
+    """
+    lid = lid_colour(scan, dpi)
+    if not is_lid(lid):
+        return scan
+    px = dpi / MM_PER_INCH
+    height, width = scan.shape[:2]
+    outer = slice(round(0.2 * px), max(2, round(px)))  # as far away from the photo as possible
+    x, y = (np.arange(size, dtype=np.float32) / px + 0.5 for size in (width, height))
+    total, weights = 0.0, 0.0
+    for view, away in (
+        (scan, x),
+        (scan[:, ::-1], x[::-1]),
+        (scan.swapaxes(0, 1), y[:, None]),
+        (scan[::-1].swapaxes(0, 1), y[::-1, None]),
+    ):
+        colour = np.median(view[:, outer], axis=(0, 1))
+        ends = np.median(np.concatenate([view[outer, outer], view[-outer.stop :, outer]]))
+        # The photo may reach this edge, but hardly ever at the corners.
+        is_seen = is_lid(colour) and abs(colour.mean() - ends) < UNEVEN_LID
+        level = float(colour.mean()) if is_seen else float(lid.mean())
+        if abs(level - lid.mean()) > 2 * UNEVEN_LID:
+            level = float(lid.mean())
+        total, weights = total + level / away, weights + 1 / away
+    return scan * (lid.mean() * weights / total)[..., None].astype(np.float32)
 
 
 def _compare(image: np.ndarray, dpi: float) -> _Lid:

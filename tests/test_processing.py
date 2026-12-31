@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import cv2
 import numpy as np
 import pytest
@@ -6,12 +8,14 @@ from photo_scanner import images, processing
 from photo_scanner.processing import Scan
 from tests.conftest import (
     DPI,
+    LID,
     PAPER,
     WHITE_PAGE,
     WHITE_PAPER,
     display,
     draw_photo,
     draw_snow,
+    draw_uneven,
     place,
 )
 
@@ -96,10 +100,60 @@ def test_snow_on_a_page_like_the_paper(border, angle):
     assert top < middle - 35 + border + 1.5 and top + height > middle + 35 - border - 0.5
 
 
-def test_white_strip_is_no_paper_border(photo):
-    """A sky with a straight horizon looks like one, only wider."""
+@pytest.mark.parametrize(
+    ("borders", "what"),
+    [
+        ((3, 3, 3, 14), ""),
+        ((3, 3.5, 4, 24), "writing"),
+        ((3, 3, 3, 14), "bright"),
+        ((15, 3, 3, 3), ""),
+        ((3, 20, 3, 3), ""),
+    ],
+)
+@pytest.mark.parametrize("angle", [0, -2])
+def test_cuts_off_a_border_that_is_wider_at_one_side(borders, what, angle):
+    left, top, right, bottom = borders
+    geometry = processing.find_geometry(place(draw_uneven(*borders, what=what), angle), True)
+    wanted = 100 - left - right - 0.5, 80 - top - bottom - 0.5
+    assert geometry.crop[2:] == pytest.approx(wanted, abs=0.6)
+    assert not geometry.is_unsure and geometry.is_whole
+
+
+def uneven_lid(scan: Scan) -> Scan:
+    """The photo is not flat, so the lid is darker below it and at the left."""
+    height, width = scan.image.shape[:2]
+    y, x = np.arange(height)[:, None] / height, np.arange(width) / width
+    is_lid = np.abs(scan.image / 65535 - LID).max(axis=2) < 0.03
+    light = np.where(is_lid, 1.01 - 0.06 * y - 0.05 * (1 - x) ** 4, 1)
+    return replace(scan, image=(scan.image * light[..., None]).clip(0, 65535).astype(np.uint16))
+
+
+@pytest.mark.parametrize("angle", [0, 1.5])
+def test_no_lid_stays_if_it_is_darker_at_one_side(angle):
+    photo = draw_photo(100, 70, 3)
+    edge = round(3 * DPI / 25.4)
+    photo[edge : photo.shape[0] * 3 // 4, edge:-edge] = 0.9 * np.float32(PAPER)  # a bright wall
+    geometry = processing.find_geometry(uneven_lid(place(photo, angle)), cut_border=True)
+    assert geometry.crop[2:] == pytest.approx((93.5, 63.5), abs=0.8)
+    assert geometry.is_whole
+
+
+@pytest.mark.parametrize("paper", [PAPER, LID])
+def test_tells_if_there_is_lid_all_around(paper):
+    photo = draw_photo(border=0)
     edge = round(4 * DPI / 25.4)
-    photo[: 3 * edge] = PAPER
+    framed = np.full_like(photo, paper)
+    framed[edge:-edge, edge:-edge] = photo[edge:-edge, edge:-edge]
+    scan, cut = place(framed, 1), round(8 * DPI / 25.4)
+    assert processing.find_geometry(scan, True).is_whole
+    for part in (scan.image[cut:], scan.image[:-cut], scan.image[:, cut:], scan.image[:, :-cut]):
+        assert not processing.find_geometry(replace(scan, image=part), True).is_whole
+
+
+def test_white_strip_is_no_paper_border(photo):
+    """The edge of a sky with a straight horizon is still seen where the border ends."""
+    edge = round(4 * DPI / 25.4)
+    photo[edge : 3 * edge, edge:-edge] = 0.98 * np.float32(PAPER)
     geometry = processing.find_geometry(place(photo, 1.5), cut_border=True)
     assert geometry.crop[2:] == pytest.approx((91.5, 61.5), abs=0.7) and geometry.is_unsure
 

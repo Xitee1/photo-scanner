@@ -81,6 +81,27 @@ def draw_photo(
     return photo.astype(np.float32)
 
 
+def draw_uneven(left: float, top: float, right: float, bottom: float, *, what: str = ""):
+    """A print of 100 x 80 mm whose borders in mm are not the same.
+
+    ``what`` puts "writing" on the bottom one, or a "bright" part into the picture above it.
+    """
+    px = DPI / MM_PER_INCH
+    picture = draw_photo(100 - left - right, 80 - top - bottom, 0)
+    if what == "bright":
+        width = picture.shape[1]
+        picture[picture.shape[0] // 2 :, width // 3 : width * 2 // 3] = 0.985 * np.float32(PAPER)
+    photo = np.full((round(80 * px), round(100 * px), 3), PAPER, np.float32)
+    y, x = round(top * px), round(left * px)
+    photo[y : y + picture.shape[0], x : x + picture.shape[1]] = picture
+    if what == "writing":
+        place = round(25 * px), round((80 - bottom / 3) * px)
+        text = np.zeros(photo.shape[:2], np.uint8)
+        cv2.putText(text, "Oma 1957", place, 0, 2, 255, 5)
+        photo[text > 127] = 0.3, 0.3, 0.5
+    return photo
+
+
 def draw_snow(border: float = 0, paper: tuple = WHITE_PAPER) -> np.ndarray:
     """A print whose lower half is as white as its paper, with a slope."""
     photo = draw_photo(border=0)

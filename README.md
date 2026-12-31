@@ -26,9 +26,9 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   with a pipette for what was white or grey. The scans stay as they are.
 - **Any number of scans per photo, in any rotation.** They are aligned and combined into one
   master. This lowers the noise and removes dust and scratches that only some scans show.
-- **Masters are finished pictures**: cropped to the picture without the paper border,
-  straightened and upright. The scans stay next to them, turned upright in steps of 90 degrees,
-  which loses nothing.
+- **Masters are finished pictures**: cropped to the picture without the paper border, also if it is
+  wider at one side, straightened and upright. The scans stay next to them, turned upright in steps
+  of 90 degrees, which loses nothing.
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
   starts a new entry, also if you wanted to add it to another one by mistake. By hand, you can split
   off scans, separate a scan that shows several photos, and combine photos.
