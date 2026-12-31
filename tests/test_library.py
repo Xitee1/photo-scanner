@@ -1,5 +1,7 @@
+import cv2
 import numpy as np
 import pytest
+import tifffile
 
 from photo_scanner import images, settings
 from photo_scanner.library import Library
@@ -69,6 +71,31 @@ def test_files_are_lossless(tmp_path, file_format, suffix, channels):
     images.write(path, image, (2400, 1200), file_format)
     assert np.array_equal(images.read(path), image)
     assert images.read_dpi(path) == pytest.approx((2400, 1200), rel=1e-3)
+
+
+@pytest.mark.parametrize("suffix", [".tif", ".png", ".jpg"])
+@pytest.mark.parametrize("channels", [1, 3, 4])
+@pytest.mark.parametrize("bits", [8, 16])
+def test_knows_the_shape_from_the_beginning_of_a_file(tmp_path, suffix, channels, bits):
+    """Whole files would take long over the network."""
+    if suffix == ".jpg" and (bits, channels) not in ((8, 1), (8, 3)):
+        return
+    image = np.zeros((700, 900, channels), np.uint8 if bits == 8 else np.uint16)
+    image[::7] = 99
+    path = tmp_path / f"image{suffix}"
+    if suffix == ".tif":
+        tifffile.imwrite(path, image, photometric="rgb" if channels > 1 else "minisblack")
+    else:
+        cv2.imwrite(str(path), image)
+    if suffix == ".jpg":  # cameras put much before the size
+        data = path.read_bytes()
+        path.write_bytes(data[:2] + b"\xff\xe1" + (60002).to_bytes(2) + bytes(60000) + data[2:])
+    shape = images.read(path).shape
+    if suffix != ".tif":
+        path.write_bytes(path.read_bytes()[: 100 if suffix == ".png" else 60700])
+    known = images.read_shape(path)
+    known = known if len(known) == 4 else (*known[:2], 1, known[2])  # a gray TIFF
+    assert (*known[:2], min(known[2], 3), known[3]) == (*shape, bits // 8)
 
 
 def test_saves_directly_in_the_mounted_folder(tmp_path, monkeypatch):

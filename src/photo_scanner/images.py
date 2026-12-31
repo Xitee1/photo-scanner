@@ -4,12 +4,14 @@ import os
 import struct
 import zlib
 from pathlib import Path
+from typing import BinaryIO
 
 import cv2
 import numpy as np
 import tifffile
 
 MM_PER_INCH = 25.4
+_PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def _srgb_to_linear(value: np.ndarray) -> np.ndarray:
@@ -141,13 +143,42 @@ def read(path: Path) -> np.ndarray:
 
 
 def read_shape(path: Path) -> tuple[int, ...]:
-    """Height, width, channels and bytes per sample, without reading the pixels if possible."""
+    """Height, width, channels and bytes per sample, only from the beginning of the file."""
     if path.suffix.lower() in (".tif", ".tiff"):
         with tifffile.TiffFile(path) as file:
             page = file.pages[0]
             return (*page.shape, page.dtype.itemsize)
+    with path.open("rb") as file:
+        shape = _png_shape(file) if file.read(8) == _PNG else _jpeg_shape(file)
+    if shape:
+        return shape
     image = read(path)
     return (*image.shape, image.itemsize)
+
+
+def _png_shape(file: BinaryIO) -> tuple[int, ...] | None:
+    header = file.read(25)
+    if len(header) < 25 or header[4:8] != b"IHDR":
+        return None
+    width, height, bits, kind = struct.unpack(">IIBB", header[8:18])
+    return height, width, 1 if kind == 0 else 3, 2 if bits == 16 else 1
+
+
+def _jpeg_shape(file: BinaryIO) -> tuple[int, ...] | None:
+    """Pictures of cameras may have a preview before that, so go from segment to segment."""
+    file.seek(0)
+    if file.read(2) != b"\xff\xd8":
+        return None
+    while len(start := file.read(4)) == 4 and start[0] == 0xFF:
+        kind, size = start[1], struct.unpack(">H", start[2:])[0]
+        if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+            header = file.read(6)
+            if len(header) < 6:
+                return None
+            _, height, width, channels = struct.unpack(">BHHB", header)
+            return height, width, 1 if channels == 1 else 3, 1
+        file.seek(size - 2, os.SEEK_CUR)
+    return None
 
 
 def is_complete(path: Path) -> bool:
@@ -158,7 +189,7 @@ def is_complete(path: Path) -> bool:
             with path.open("rb") as file:
                 start = file.read(8)
                 file.seek(-8, os.SEEK_END)
-                return start == b"\x89PNG\r\n\x1a\n" and file.read(4) == b"IEND"
+                return start == _PNG and file.read(4) == b"IEND"
         with tifffile.TiffFile(path) as file:
             page = file.pages[0]
             parts = list(zip(page.dataoffsets, page.databytecounts, strict=True))
