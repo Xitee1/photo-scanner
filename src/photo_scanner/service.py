@@ -91,7 +91,7 @@ from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 log = logging.getLogger(__name__)
 
 # Details of a scan that the browser does not need
-HIDDEN = ("file", "capture", "streaks", "written", "known_text")
+HIDDEN = ("file", "streaks", "written", "known_text")
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
@@ -149,6 +149,7 @@ class Request:
     photo: str | None = None  # that gets the scan or note
     replace: bool = False
     folder: str | None = None  # where the browser believes that new scans go to, then where they go
+    capture: str | None = None  # of a scan instead of its photo, which may have no name yet
     after: int | None = None  # a scan that has no photo yet, this one belongs to the same
     # What was meant when the request came, the names may change until the scan is there.
     replaces: str | None = None  # the capture of a scan
@@ -402,6 +403,22 @@ def _set_taken(sidecar: Sidecar, taken: str) -> None:
     sidecar["taken"] = taken
 
 
+def _enter(sidecar: Sidecar, texts: dict, was: str = "") -> None:
+    """Texts for a photo that somebody did not see yet, so nothing of it is replaced.
+
+    ``was`` is the note that they had entered before, the new one takes its place.
+    """
+    if texts.get("taken"):
+        _set_taken(sidecar, texts["taken"])
+    note, known = texts.get("note"), sidecar.get("note", "")
+    if note is not None and not (note and f"\n{known}".endswith(f"\n{note}")):
+        if was and f"\n{known}".endswith(f"\n{was}"):
+            known = known.removesuffix(was).removesuffix("\n")
+        sidecar["note"] = "\n".join(filter(None, [known, note]))
+    if texts.get("tags"):
+        sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *texts["tags"]])
+
+
 def _is_known(master: MasterEntry | None, details: dict, name: str) -> bool:
     """Whether a master is still as it was after a deletion. ``name`` is that of today."""
     old = details["photo"]
@@ -630,6 +647,7 @@ class Service:
         if self._running.exists():
             self._troubles.append({"key": "interrupted", "params": {}})
         self._noted: dict[str, str] = {}  # photos that were chosen for the next note, by folders
+        self._noted_scans: dict[str, str] = {}  # captures of scans whose photos were chosen
         self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
         self._stopping = False
@@ -1176,6 +1194,11 @@ class Service:
                 "pending": [  # belong to no photo yet
                     {
                         "scan": str(scan.version),
+                        "capture": _capture(scan.entry),
+                        "kind": scan.kind,
+                        "after": scan.after and str(scan.after),  # it belongs to the same photo
+                        "photo": scan.photo,  # that is known already if the other one has it
+                        "texts": scan.texts,
                         "waits": scan.is_told,
                         **{key: scan.entry.get(key) for key in ("scanned", *LOOK)},
                     }
@@ -1336,7 +1359,25 @@ class Service:
             new = [(path, self._unsaved[path]) for path in group.values() if path in self._unsaved]
             entries = [{**scan.entry, "file": path.name} for path, scan in new]
             sidecar[key] = [*sidecar.get(key, []), *entries]
+        for scan in self._described_scans(photo):
+            _enter(sidecar, scan.texts)
         return sidecar
+
+    def _described_scans(self, photo: Photo) -> list[Unsaved]:
+        """Scans without a file whose photo has got texts before its name."""
+        scans = [self._unsaved.get(path) for path in photo.scans.values()]
+        return [scan for scan in scans if scan and scan.texts]
+
+    def _enter_waiting(self, photo: Photo, sidecar: Sidecar) -> None:
+        """The texts that wait for the file of a scan are written together with other ones."""
+        for scan in self._described_scans(photo):
+            _enter(sidecar, scan.texts)
+
+    def _forget_waiting(self, photo: Photo) -> None:
+        """They are in the sidecar now."""
+        for scan in self._described_scans(photo):
+            scan.texts = {}
+            self._keep(scan)
 
     def _message(self, key: str, undo: str | None = None, **params: object) -> None:
         """Tell the user something. ``undo`` is what ``undo`` needs to take it back."""
@@ -1489,15 +1530,24 @@ class Service:
         infos = [album.files[path.name] for path in paths if path and path.name in album.files]
         return min(map(_time_of, infos), default="")
 
-    def choose_for_note(self, name: str | None, folder: str | None = None) -> None:
-        """The photo that the next note belongs to, None for the one that was scanned last."""
+    def choose_for_note(
+        self, name: str | None, folder: str | None = None, capture: str | None = None
+    ) -> None:
+        """The photo that the next note belongs to, None for the one that was scanned last.
+
+        Instead of a photo without a name it is the ``capture`` of its scan.
+        """
         with self._lock:
             if name and not self.library.find(name):
                 raise RequestError("unknown_photo", name=name)
+            place = self.destination if folder is None else folder
+            self._noted_scans.pop(folder_of(name) if name else place, None)
             if name:
                 self._noted[folder_of(name)] = name
             else:
-                self._noted.pop(self.destination if folder is None else folder, None)
+                self._noted.pop(place, None)
+            if capture and self._waiting_scan(capture):
+                self._noted_scans[place] = capture
         self.emit_photos()
 
     def _photo_for_note(self, view: View) -> str | None:
@@ -1520,10 +1570,30 @@ class Service:
         times = self._scan_times(view.photos[last], view.album) if last else [""]
         return front if front and max(times) <= front.entry["scanned"] else None
 
+    def _waiting_scan(self, capture: str) -> Unsaved | None:
+        """One of those that belong to no photo yet."""
+        scans = self._unassigned.values()
+        return next((scan for scan in scans if _capture(scan.entry) == capture), None)
+
+    def _photo_with(self, capture: str, folder: str) -> str:
+        """The photo that a scan belongs to, whatever it is called."""
+        view = self._view(folder)
+        for photo in view.photos.values():
+            if capture in _captures(self._data_of(photo, view.album) or {}):
+                return photo.name
+        raise RequestError("scan_gone")
+
     def _find_last(self, request: Request) -> Request:
         """Notes and the buttons of the scanner mean the photo that was scanned last."""
         if request.kind not in ("note", "scan"):
             return request
+        capture = request.capture
+        if not request.photo and not capture and request.kind == "note":
+            capture = self._noted_scans.get(self.destination)
+        if capture:
+            if front := self._waiting_scan(capture):
+                return replace(request, after=front.version, others=(capture,))
+            request = replace(request, photo=self._photo_with(capture, self.destination))
         if not request.photo:
             view = self._view(self.destination)
             noted = self._noted.get(view.folder) if request.kind == "note" else None
@@ -2204,6 +2274,7 @@ class Service:
         with self._lock:
             if scan.kind != "note":
                 self._noted.pop(scan.place, None)  # the next note belongs to this photo
+                self._noted_scans.pop(scan.place, None)
                 run.append(_capture(scan.entry))
                 self._last_run[scan.place] = run
             self._unassigned[scan.version] = scan
@@ -2257,6 +2328,9 @@ class Service:
         self.previews.hide(pending)
         del self._unassigned[scan.version]
         self._reserve(scan)
+        if self._noted_scans.get(scan.place) == _capture(scan.entry):
+            self._noted[scan.place] = scan.photo
+            del self._noted_scans[scan.place]
         self._assigned[scan.version] = scan.photo
         while len(self._assigned) > ASSIGNED_KEPT:
             del self._assigned[next(iter(self._assigned))]
@@ -2506,6 +2580,7 @@ class Service:
                         "even_light": scan.options["even_light"],
                     }
                     sidecar["master"] = options | sidecar.get("master", {})
+                _enter(sidecar, scan.texts)
                 self._put_sidecar(change, photo, sidecar)
             self._free(scan)
             if key:
@@ -3380,6 +3455,7 @@ class Service:
         photo = self._photo(name, calculating=new_name == name)
         sidecar = self.library.read_sidecar(photo)
         before = _texts(sidecar)
+        self._enter_waiting(photo, sidecar)
         if note is not None:
             sidecar["note"] = note
         if taken is not None:
@@ -3409,6 +3485,41 @@ class Service:
         self.emit_photos()
         return name
 
+    @_alone
+    def describe_scan(
+        self,
+        capture: str,
+        folder: str,
+        note: str | None = None,
+        taken: str | None = None,
+        tags: list[str] | None = None,
+        was: str = "",
+    ) -> None:
+        """Texts for the photo of a scan that may have no name yet. They wait together with it.
+
+        It may turn out to be another scan of a known photo, so nothing of that one is replaced
+        except for ``was``, the note that was entered here before.
+        """
+        texts: dict = {} if note is None else {"note": note}
+        if taken is not None:
+            texts["taken"] = self.parse_date(taken)
+        if tags is not None:
+            texts["tags"] = clean_tags(tags)
+        if scan := self._waiting_scan(capture):
+            before, scan.texts = scan.texts, scan.texts | texts
+            self._keep(scan)
+            if not scan.is_noted:  # they would be lost if the app ended now
+                scan.texts = before
+                raise RequestError("not_changed")
+        else:
+            photo = self._photo(self._photo_with(capture, folder), calculating=True)
+            sidecar = self.library.read_sidecar(photo)
+            known = _texts(sidecar)
+            self._enter_waiting(photo, sidecar)
+            _enter(sidecar, texts, was)
+            self._save_texts([(photo, sidecar, known)])
+        self.emit_photos()
+
     def _save_texts(
         self, changed: list[tuple[Photo, Sidecar, tuple]], *moves: tuple[Path, Path]
     ) -> None:
@@ -3419,6 +3530,8 @@ class Service:
             for old, new in moves:
                 change.move(old, new)
             self._put_sidecars(change, [(photo, sidecar) for photo, sidecar, _ in changed])
+        for photo, *_ in changed:
+            self._forget_waiting(photo)
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
         before = list(at_once(lambda one: self._touch(*one), touched))
         for (photo, _), time_before in zip(touched, before, strict=True):
@@ -3512,7 +3625,9 @@ class Service:
         sidecars = list(at_once(self.library.read_sidecar, photos))
         changed, texts = {}, []
         for photo, sidecar in zip(photos, sidecars, strict=True):
-            before, was = _texts(sidecar), _described(sidecar)
+            before = _texts(sidecar)
+            self._enter_waiting(photo, sidecar)
+            was = _described(sidecar)
             if taken:
                 _set_taken(sidecar, taken)
             if note:

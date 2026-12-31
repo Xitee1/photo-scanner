@@ -13,6 +13,7 @@ const server = {
   folders: [], // that lie in the open one
   photos: [],
   pending: [], // scans that belong to no photo yet
+  waiting: [], // photos for them, so that they can be opened as well
   last: [], // photos of the last scan
   noted: null, // the photo that gets the next note
   trash: 0, // number of deletions in the folder that can be undone
@@ -75,8 +76,9 @@ const asShown = (names) => {
   const photos = server.photos.filter(({ name }) => names.includes(name));
   return Object.fromEntries(photos.map(({ name, version }) => [name, version]));
 };
+const allPhotos = () => [...server.photos, ...server.waiting];
 const findPhoto = (name) => server.photos.find((photo) => photo.name === name);
-const currentPhoto = () => findPhoto(view.photo);
+const currentPhoto = () => allPhotos().find((photo) => photo.name === view.photo);
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
 const isRunning = () => ['searching', 'scanning'].includes(server.scanner.phase);
@@ -430,11 +432,19 @@ let saving = Promise.resolve();
 const unsaved = []; // changes that the app does not have yet
 const savePhoto = (name, change, onError) => {
   const entry = { name, change };
+  if (isWaiting(name) && 'note' in change) {
+    entry.was = firstNotes.get(name) ?? '';
+    firstNotes.set(name, change.note);
+  }
   unsaved.push(entry);
-  const known = entered.get(name) ?? { open: 0 };
+  const known = entered.get(nameNow(name)) ?? { open: 0 };
   known.open += 1;
   for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
-  entered.set(name, known);
+  if (namedPhotos.has(name) && 'note' in change) {
+    const photo = server.photos.find((other) => other.name === nameNow(name));
+    known.note = joinNotes(photo?.note ?? '', change.note, entry.was);
+  }
+  entered.set(nameNow(name), known);
   showEntered();
   showTasks();
   saving = saving.catch(() => {}).then(() => sendChange(entry, onError));
@@ -462,7 +472,7 @@ const savePhoto = (name, change, onError) => {
 const entered = new Map();
 function showEntered() {
   for (const [name, { open, ...change }] of entered) {
-    const photo = server.photos.find((other) => other.name === name);
+    const photo = allPhotos().find((other) => other.name === name);
     if (photo) Object.assign(photo, change);
   }
 }
@@ -487,8 +497,10 @@ function followRenames(photos) {
 function followRename(from, to) {
   renames.delete(from);
   if (from === to) return;
-  const followFile = (file) => file && titleOf(to) + file.slice(titleOf(from).length);
+  const followFile = (file) =>
+    file && !file.startsWith('.') ? titleOf(to) + file.slice(titleOf(from).length) : file;
   for (const entry of unsaved) if (entry.name === from) entry.name = to;
+  for (const [first, name] of namedPhotos) if (name === from) namedPhotos.set(first, to);
   if (entered.has(from)) entered.set(to, entered.get(from));
   entered.delete(from);
   for (const [key, entry] of [...turns]) {
@@ -520,6 +532,99 @@ function followRename(from, to) {
   if (view.edit?.names) view.edit.names = view.edit.names.map((name) => (name === from ? to : name));
 }
 
+/**
+ * Photos of scans that are still being processed. They are open under the capture of the scan, and
+ * what is sent for them goes to that as well, because it may turn out to be another scan of a photo
+ * that has texts already.
+ */
+const nameOfWaiting = ({ capture }) => inside(view.folder, `.${capture}`);
+const isWaiting = (name) => titleOf(name ?? '').startsWith('.');
+const captureOf = (name) => titleOf(name).slice(1);
+const namedPhotos = new Map(); // those that have a name since, by the ones that they had here
+const nameNow = (name) => namedPhotos.get(name) ?? name;
+const firstNotes = new Map(); // the last notes that were entered for them here
+
+const sendWaiting = ({ name, change, was }, onError) => {
+  const folder = name.split('/').slice(0, -1).join('/');
+  return api('PATCH', `pending/${captureOf(name)}`, { ...change, was, folder }, onError);
+};
+
+/** The app does the same: the new note takes the place of the one that was entered here before. */
+function joinNotes(known, note, was = '') {
+  const endsWith = (text) => text && `\n${known}`.endsWith(`\n${text}`);
+  if (endsWith(note)) return known;
+  const kept = endsWith(was) ? known.slice(0, -was.length).replace(/\n$/, '') : known;
+  return [kept, note].filter(Boolean).join('\n');
+}
+
+/** Scans that follow another one belong to the same photo. */
+const isFirst = ({ after, photo }, _, pending) =>
+  !photo && !pending.some(({ scan }) => scan === after);
+
+const waitingFile = ({ scan, capture, size_mm: size, scanned }, n) => ({
+  ...{ file: `.${capture}`, pending: scan, version: scan, capture, number: n + 1 },
+  ...{ size_mm: size, scanned, saving: true },
+});
+
+/** Notes that were scanned before their photo had a name stay with it until they have a file. */
+function addWaiting({ photos, pending }) {
+  for (const entry of pending) {
+    const photo = photos.find(({ name }) => name === entry.photo);
+    const files = entry.kind === 'note' ? photo?.notes : photo?.scans;
+    if (files && !files.some(({ capture }) => capture === entry.capture))
+      files.push(waitingFile(entry, files.at(-1)?.number ?? 0));
+  }
+}
+
+function waitingPhotos(pending) {
+  return pending.filter(isFirst).map((first) => {
+    const others = pending.filter(({ after }) => after === first.scan);
+    const { note = '', taken = '', tags = [] } = first.texts;
+    return {
+      ...{ name: nameOfWaiting(first), isWaiting: true, busy: true, waits: first.waits },
+      ...{ note, taken, tags, scanned: first.scanned, check: [], suggested: [], master: null },
+      scans: [first, ...others.filter(({ kind }) => kind !== 'note')].map(waitingFile),
+      notes: others.filter(({ kind }) => kind === 'note').map(waitingFile),
+    };
+  });
+}
+
+/** Everything here that belongs to a scan goes to its photo as soon as this has a name. */
+function followWaiting({ photos, pending }) {
+  let isOpen = false;
+  for (const { name: from, scans: [{ capture }] } of server.waiting) {
+    if (pending.some((entry) => entry.capture === capture)) continue;
+    const photo = photos.find(({ scans }) => scans.some((scan) => scan.capture === capture));
+    if (!photo) continue;
+    const { name: to } = photo;
+    namedPhotos.set(from, to);
+    const { open, ...change } = entered.get(from) ?? {};
+    if (open) {
+      const isFirstNote = (entry) => entry.name === from && 'note' in entry.change;
+      if ('note' in change)
+        change.note = joinNotes(photo.note, change.note, unsaved.find(isFirstNote)?.was);
+      if (change.tags) change.tags = [...new Set([...photo.tags, ...change.tags])];
+      entered.set(to, { open, ...change });
+    }
+    entered.delete(from);
+    if (view.seen === from) view.seen = to;
+    if (view.order.includes(from)) {
+      const others = view.order.filter((name) => name !== to);
+      view.order = others.map((name) => (name === from ? to : name));
+    }
+    if (view.photo !== from) continue;
+    isOpen = true;
+    const fileOf = (capture) =>
+      [...photo.scans, ...photo.notes].find((entry) => entry.capture === capture)?.file ?? null;
+    // Another scan of a known photo is shown itself, a new photo has nothing else yet.
+    const isNew = !photo.master && photo.scans.length === 1;
+    const file = view.file ? fileOf(view.file.slice(1)) : isNew || view.slot ? null : fileOf(capture);
+    Object.assign(view, { photo: to, file });
+    if (zoom.photo === from) zoom.photo = to;
+  }
+  return isOpen;
+}
+
 const DRIVE_TROUBLE = ['drive_full', 'not_changed', 'unsettled'];
 
 /** Nothing that was typed gets lost while the app or the drive cannot be reached. */
@@ -548,7 +653,7 @@ async function sendChange(entry, onError) {
       if (DRIVE_TROUBLE.includes(key) && !change.name) {
         if (!entry.reason) showMessage(reason, { isError: true });
         entry.reason = `${t('not_yet')} ${reason}`;
-        if (view.photo === entry.name && 'taken' in change)
+        if (view.photo === nameNow(entry.name) && 'taken' in change)
           refuse('taken', change.taken)(entry.reason);
         pause = 5000;
         return render();
@@ -556,14 +661,16 @@ async function sendChange(entry, onError) {
       isRefused = true;
       if (key === 'unsettled' && renames.has(name)) renames.get(name).isOpen = false;
       else renames.delete(name); // it has its old name
-      if (onError) onError(reason, entry.name);
+      if (onError) onError(reason, nameNow(entry.name));
       else showMessage(reason, { isError: true });
     };
-    const saved = await api('PATCH', photoPath(name), change, refused);
+    const saved = isWaiting(name)
+      ? await sendWaiting(entry, refused)
+      : await api('PATCH', photoPath(name), change, refused);
     if (saved && change.name) followRename(name, saved.name);
     else if (saved) renames.delete(name); // it still has this name
     if (saved !== undefined || isRefused) {
-      if (entry.reason && view.photo === entry.name && !isRefused) delete view.wrong.taken;
+      if (entry.reason && view.photo === nameNow(entry.name) && !isRefused) delete view.wrong.taken;
       return saved;
     }
     entry.isRepeated = true;
@@ -576,12 +683,17 @@ addEventListener(
 );
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
-  `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
+  entry.pending
+    ? `api/pending/${entry.pending}/preview.jpg?size=${size}`
+    : `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
 /** A picture whose preview may have to be made first, until then the progress bar is shown. */
 const previewImage = (entry, attributes = '') =>
   `<img alt="" data-preview="${escape(inside(view.folder, entry.file))}" src="${imageUrl(entry, 400)}" ${attributes} />
     ${busyBox('', 'waiting')}`;
-const fullUrl = (entry) => `api/${filePath(entry.file)}/full.jpg?v=${entry.version}`;
+const fullUrl = (entry) =>
+  entry.pending
+    ? imageUrl(entry, 2000)
+    : `api/${filePath(entry.file)}/full.jpg?v=${entry.version}`;
 
 function openSocket(path, values) {
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -683,19 +795,22 @@ function receive({ type, ...data }) {
     if (data.folder !== view.folder) return; // it was left meanwhile
     if (data.nearest !== data.folder) return leaveGoneFolder(data.nearest);
     followRenames(data.photos);
+    addWaiting(data);
+    const isNamed = followWaiting(data);
     const before = currentPhoto();
-    const known = new Set(server.photos.map(({ name }) => name));
+    const known = new Set(allPhotos().map(({ name }) => name));
     const hadPending = server.pending.length > 0;
     sortFolders(data.folders);
-    Object.assign(server, data);
+    Object.assign(server, data, { waiting: waitingPhotos(data.pending) });
     server.photos = inOrder(server.photos);
     count.shown = data.asked ?? 0;
     showEntered();
     for (const [name, { open }] of entered) if (!open) entered.delete(name);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
-    if (before) addToOrder(known);
-    if (before) showNewFile(before);
+    if (view.photo) addToOrder(known);
+    followWaitingFile();
+    if (before && !isNamed) showNewFile(before);
     searchChanged();
     followTurns();
     for (const go of whenLoaded.splice(0)) setTimeout(go);
@@ -714,12 +829,21 @@ function receive({ type, ...data }) {
   }
 }
 
+/** The open scan or note has got its file. */
+function followWaitingFile() {
+  const photo = currentPhoto();
+  if (!photo || !view.file?.startsWith('.') || findFile(photo, view.file)) return;
+  const files = [...photo.scans, ...photo.notes];
+  view.file = files.find(({ capture }) => `.${capture}` === view.file)?.file ?? null;
+}
+
 /** Show a scan or note that was added to the open photo. */
 function showNewFile(before) {
   const photo = currentPhoto();
   if (!photo || view.edit) return;
-  const known = [...before.scans, ...before.notes].map((entry) => entry.file);
-  const added = [...photo.scans, ...photo.notes].find((entry) => !known.includes(entry.file));
+  const idOf = ({ capture, file }) => capture ?? file;
+  const known = [...before.scans, ...before.notes].map(idOf);
+  const added = [...photo.scans, ...photo.notes].find((entry) => !known.includes(idOf(entry)));
   if (!added) return;
   if (view.slot === 'note') view.kind = 'photo';
   Object.assign(view, { file: added.file, slot: null });
@@ -776,10 +900,10 @@ function showWrong() {
   }
 }
 
-const input = (name, label, value) =>
+const input = (name, label, value, reason = '') =>
   `<div class="field"><label><span>${label}</span>
     <input name="${name}" value="${escape(view.wrong[name]?.text ?? value)}"
-      maxlength="120" autocomplete="off" /></label></div>`;
+      maxlength="120" autocomplete="off" ${lockedBy(reason)} /></label></div>`;
 
 const toggle = (name, label, on, action = 'toggle') =>
   `<button class="switch" role="switch" aria-checked="${on}" data-action="${action}"
@@ -866,8 +990,8 @@ function rememberFocus(element) {
 /** Photos that still have scans which can be kept. */
 const selectedWithScans = () =>
   server.photos.filter(({ name, scans }) => scans.length && view.selection.has(name));
-const pinButton = (action, isKept) =>
-  iconButton(action, isKept ? 'pinned' : 'pin', t('keep_scans'), `aria-pressed="${isKept}"`);
+const pinButton = (action, isKept, reason = '') =>
+  iconButton(action, isKept ? 'pinned' : 'pin', t('keep_scans'), `aria-pressed="${isKept}"`, reason);
 
 function renderTop() {
   const zoom = `<div class="zoom" title="${t('zoom')}">${icon('image')}
@@ -1097,9 +1221,12 @@ function whyNoScan(photo) {
 /** The photo that gets the next note, or those of the last scan to choose from. */
 function notedPhotos() {
   const chosen = view.photo ?? server.noted;
-  if (!chosen && server.pending.length)
+  const waiting = server.pending.filter(isFirst);
+  const isOpen = (entry) => nameOfWaiting(entry) === view.photo;
+  const pending = waiting.find(isOpen) ?? (chosen ? null : waiting.at(-1));
+  if (pending)
     return `<div class="noted" role="group" aria-label="${t('note_for')}" title="${t('note_for')}">
-      <div><i>${pendingImage(server.pending.at(-1))}</i><span>${busyText(server.pending.at(-1))}</span></div></div>`;
+      <div><i>${pendingImage(pending)}</i><span>${busyText(pending)}</span></div></div>`;
   const names = view.photo || !server.last.includes(chosen) ? [chosen] : server.last;
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const content = ({ name, master, scans }) =>
@@ -1124,7 +1251,8 @@ function tellNoted() {
   if (!loaded || !isDestination()) return;
   if (photo === view.noted || (!photo && view.noted === undefined)) return;
   view.noted = photo;
-  api('PUT', 'scans/note', { photo, folder: view.folder });
+  const chosen = isWaiting(photo) ? { photo: null, scan: captureOf(photo) } : { photo };
+  api('PUT', 'scans/note', { ...chosen, folder: view.folder });
 }
 // Another window may have another photo open.
 addEventListener('focus', () => {
@@ -1440,9 +1568,11 @@ const pendingImage = (entry) =>
 
 /** Stands for a scan until it is clear which photo it is. */
 const pendingItem = (entry) => ({
-  key: `/${entry.scan}`,
+  key: nameOfWaiting(entry),
   style: '',
-  html: `<div class="thumb">${pendingImage(entry)}${busyBox(busyText(entry))}</div>${caption('')}`,
+  html: `<div class="thumb"><button class="open" data-action="open" data-value="${escape(nameOfWaiting(entry))}"
+      aria-label="${escape(t('open', { name: t('photo') }))}">${pendingImage(entry)}</button>
+    ${busyBox(busyText(entry))}</div>${caption('')}`,
   shape: shapeOf(entry),
 });
 
@@ -1480,9 +1610,9 @@ function inOrder(photos) {
 function addToOrder(known) {
   const { order } = view;
   let last = null;
-  for (const photo of server.photos) {
+  for (const photo of inView()) {
     const { name } = photo;
-    if (!known.has(name) && !order.includes(name) && isFound(photo))
+    if (!known.has(name) && !order.includes(name))
       order.splice(order.indexOf(last) + 1, 0, name);
     if (order.includes(name)) last = name;
   }
@@ -1492,8 +1622,15 @@ function addToOrder(known) {
 function withPending(photos) {
   const { prefix, digits } = server.settings;
   const name = inside(view.folder, `${prefix}-${'9'.repeat(digits)}`);
-  return inOrder([...photos, ...server.pending.map((entry) => ({ taken: '', ...entry, name }))]);
+  const pending = server.pending.filter(isFirst);
+  return inOrder([...photos, ...pending.map((entry) => ({ taken: '', ...entry, name }))]);
 }
+
+/** The photos that can be stepped through, as they are in the overview. */
+const inView = () =>
+  isFiltered()
+    ? server.photos.filter(isFound)
+    : withPending(server.photos).map((one) => (one.scan ? { name: nameOfWaiting(one) } : one));
 
 const isNewOnTop = () => sorting().key !== 'taken' && sorting().direction === 'down';
 
@@ -1596,9 +1733,9 @@ const arrival = { key: null, isWanted: true, movedUntil: 0 };
 function noteArrival(known, hadPending) {
   // A photo that takes the place of a pending scan is where that was.
   const isNew = ({ name, busy }) => busy && !hadPending && !known.has(name);
-  const last = server.pending.at(-1);
+  const last = server.pending.filter(isFirst).at(-1);
   const fresh = server.photos.filter(isNew);
-  const key = last ? `/${last.scan}` : fresh.at(isNewOnTop() ? 0 : -1)?.name;
+  const key = last ? nameOfWaiting(last) : fresh.at(isNewOnTop() ? 0 : -1)?.name;
   if (key && !tiles.has(key)) arrival.key = key;
 }
 
@@ -1840,7 +1977,7 @@ function show(folder, isBack = false) {
   stopWaiting = waitForDrive();
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
-  Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
+  Object.assign(server, { folders: [], photos: [], pending: [], waiting: [], last: [], noted: null, trash: 0 });
   startCounting();
   view.selection.clear();
   Object.assign(view, { top: (isBack && tops.get(folder)) || 0, seen: null });
@@ -2125,13 +2262,14 @@ function viewer(photo) {
   const isShown = showsBusy(photo) && (!file || taskOf(photo.name));
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
-  const locked = busy ? busyText(photo) : '';
+  const locked = busy || file?.pending ? busyText(photo) : '';
   const turned = turnedBy(photo.name, isNote ? file.file : undefined);
   const lockedTurn = turned || canEdit(photo) ? '' : locked;
   const isGone = photo.raws === 'gone';
   const lockedRaws = isGone ? t('raws_needed') : canEdit(photo) ? '' : locked;
+  const lockedName = shown?.pending ? locked : ''; // possible as soon as it has a name
   const remove = file
-    ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
+    ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'), '', lockedName)
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), '', locked);
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && (isNote || scans.length > 1);
@@ -2179,15 +2317,15 @@ function viewer(photo) {
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
   const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
-    ${isShown && !turned ? photoBox(photo, busyText(photo, 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
-  let title = escape(shown?.file ?? titleOf(photo.name));
+    ${isShown && !turned ? photoBox(photo, busyText(photo, photo.isWaiting ? 'busy' : 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
+  let title = photo.isWaiting ? t('photo') : escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
   return `<div class="viewer">
     <div class="toolbar">${iconButton('home', 'back', t('back'))}
       <b>${title}</b><span class="spacer"></span>${view.slot || !shown ? '' : tools}
-      ${view.slot || !scans.length ? '' : pinButton('keep', photo.keep_scans)}
-      ${view.slot || !shown ? '' : iconButton('download', 'download', t('download'))}
+      ${view.slot || !scans.length ? '' : pinButton('keep', Boolean(photo.keep_scans), lockedName)}
+      ${view.slot || !shown ? '' : iconButton('download', 'download', t('download'), '', lockedName)}
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
     <div class="stage">
@@ -2210,7 +2348,7 @@ const largeImage = (shown, { isNote = false, turned = 0 } = {}) =>
     shown,
     `draggable="false" decoding="sync" data-sharp="${imageUrl(shown, 2000)}"
       data-full="${fullUrl(shown)}" data-file="${escape(shown.file)}"
-      data-size="${isNote ? '' : (shown.size_mm ?? '')}"
+      data-size="${isNote ? '' : (shown.size_mm ?? '')}" data-saving="${shown.saving || ''}"
       ${uprightStyle({ upright: turned })}`,
   );
 
@@ -2301,25 +2439,27 @@ function details(photo) {
     if (shown.size_mm) add('size', millimetres(shown.size_mm));
     add('file', megabytes(shown.bytes));
   }
-  const unsent = unsaved.find((entry) => entry.name === photo.name && entry.reason)?.reason;
+  const unsent = unsaved.find((entry) => nameNow(entry.name) === photo.name && entry.reason)?.reason;
   let title = t('master');
   if (file) title = t(notes.includes(file) ? 'note_n' : 'scan_n', { n: file.number });
   const row = (entry, name) =>
     `<button class="file" data-action="show" data-value="${escape(entry.file)}">
       ${icon(name)}<span>${escape(entry.file)}</span></button>`;
-  return `<div class="details" data-scroll="details">
+  const name = photo.isWaiting ? '' : titleOf(photo.name);
+  const files = `<div class="heading">${t('files')}</div>
+    ${master ? row(master, 'image') : ''}${scans.map((scan) => row(scan, 'image')).join('')}
+    ${notes.map((note) => row(note, 'note')).join('')}`;
+  return `<div class="details" data-scroll="details" data-of="${escape(photo.name)}">
     <header>${t('details')}<span class="spacer"></span><span class="saved" role="status" data-saved></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${unsent ? troubleBox(escape(unsent)) : ''}
-    ${input('name', t('name'), titleOf(photo.name))}
+    ${input('name', t('name'), name, photo.isWaiting ? busyText(photo) : '')}
     ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
     <div><label class="field"><span>${t('note_text')}</span>
       <textarea name="note" placeholder="${t('note_placeholder')}">${escape(photo.note)}</textarea></label>${readTexts(photo)}</div>
     <div class="heading">${title}</div><dl>${rows.join('')}</dl>
-    <div class="heading">${t('files')}</div>
-    ${master ? row(master, 'image') : ''}${scans.map((scan) => row(scan, 'image')).join('')}
-    ${notes.map((note) => row(note, 'note')).join('')}
+    ${photo.isWaiting ? '' : files}
     ${
       photo.sidecar
         ? `<button class="file" data-action="sidecar">${icon('document')}
@@ -2897,10 +3037,10 @@ function loadFull() {
   return startZoom(dataset, ratioOf(picture()));
 }
 
-function startZoom({ full: url, file, size, pixels }, ratio) {
+function startZoom({ full: url, file, size, saving, pixels }, ratio) {
   if (pixels) {
     const loading = Promise.resolve(); // nothing is missing
-    Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: Number(pixels) });
+    Object.assign(zoom, { url, file, size, saving, ratio, loading, full: null, pixels: Number(pixels) });
     zoom.isLoading = false;
     placePicture();
     return loading;
@@ -2919,7 +3059,7 @@ function startZoom({ full: url, file, size, pixels }, ratio) {
     },
     () => {}, // the smaller picture stays
   );
-  Object.assign(zoom, { url, file, size, ratio, loading, full: null, pixels: null, isLoading: true });
+  Object.assign(zoom, { url, file, size, saving, ratio, loading, full: null, pixels: null, isLoading: true });
   loading.then(() => {
     if (zoom.url !== url) return;
     zoom.isLoading = false;
@@ -2933,7 +3073,7 @@ function startZoom({ full: url, file, size, pixels }, ratio) {
 /** The master and the scans of a photo show the same, so one can switch between them. */
 const canKeepZoom = (image) =>
   image?.dataset.size &&
-  image.dataset.file !== zoom.file &&
+  (image.dataset.file !== zoom.file || zoom.saving) && // it has its file now
   zoom.url &&
   zoom.width &&
   zoom.size &&
@@ -3380,7 +3520,7 @@ function setTags(tags) {
   const saved = savePhoto(name, { tags }); // shown at once, saved one after the other
   render();
   saved.then((result) => {
-    const photo = server.photos.find((other) => other.tags === tags); // it may have another name
+    const photo = allPhotos().find((other) => other.tags === tags); // it may have another name
     if (result === undefined && photo) photo.tags = before;
     render();
   });
@@ -3976,7 +4116,8 @@ function followAddress() {
 }
 
 function updateAddress(isCorrection = false) {
-  const { folder, photo, file } = view;
+  const { folder } = view;
+  const [photo, file] = isWaiting(view.photo) ? [] : [view.photo, view.file]; // it has no name yet
   const names = [photo && titleOf(photo), file].filter(Boolean);
   const hash = photo ? `#${names.map(encodeURIComponent).join('/')}` : '';
   const query = new URLSearchParams({ folder });
@@ -4057,8 +4198,11 @@ function open(name, file = null) {
     view.returnFocus = name ? '#main' : `.open[data-value="${CSS.escape(left)}"]`;
   if (view.photo) view.seen = view.photo;
   if (name && !(view.photo && view.order.includes(name))) {
-    const photos = server.photos.filter((photo) => photo.name === name || isFound(photo));
-    view.order = photos.map((photo) => photo.name);
+    view.order = inView().map((photo) => photo.name);
+    if (!view.order.includes(name)) {
+      const photos = server.photos.filter((photo) => photo.name === name || isFound(photo));
+      view.order = isWaiting(name) ? [name] : photos.map((photo) => photo.name);
+    }
   }
   Object.assign(view, { photo: name, file, glass: false, trash: null });
   Object.assign(view, { edit: null, picker: null, wrong: {} });
@@ -4082,7 +4226,7 @@ function nextPhoto(offset) {
   const { order, photo } = view;
   const from = order.indexOf(photo);
   const others = offset > 0 ? order.slice(from + 1) : order.slice(0, from).reverse();
-  const there = new Set(server.photos.map(({ name }) => name));
+  const there = new Set(allPhotos().map(({ name }) => name));
   return others.find((name) => there.has(name));
 }
 
@@ -4166,6 +4310,7 @@ const actions = {
     const request = { kind: server.settings.scan_button, folder };
     if (photo) Object.assign(request, { kind: 'scan', photo });
     if (view.kind === 'note') Object.assign(request, { kind: 'note', photo: photo ?? server.noted });
+    if (isWaiting(photo)) Object.assign(request, { photo: null, scan: captureOf(photo) });
     view.isAsking = true;
     render();
     const stop = waitForDrive();
@@ -4885,11 +5030,13 @@ document.addEventListener('change', async ({ target }) => {
       );
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
-    const { photo } = view;
+    // What was typed before the photo had its name is not all that this photo has.
+    const shown = target.closest('.details')?.dataset.of;
+    const photo = isWaiting(shown) ? shown : view.photo;
     delete view.wrong[name];
     if (name === 'name' && !hasName(name, value)) return render();
     await savePhoto(photo, { [name]: value.trim() }, (reason, photo) => {
-      if (view.photo === photo && CHECKED.includes(name)) refuse(name, value)(reason);
+      if (view.photo === nameNow(photo) && CHECKED.includes(name)) refuse(name, value)(reason);
       else showMessage(reason, { isError: true });
     });
     $('#main').source = null;
@@ -4954,7 +5101,8 @@ document.addEventListener('keydown', (event) => {
   else if (!view.photo && view.selection.size) keys.Delete = 'ask-delete-selection';
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
-    if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
+    if (!view.slot && !isWaiting(view.photo))
+      keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
   }
   const [action, value] = [keys[event.key]].flat();
   if (!action || (event.key === 'Enter' && event.target.matches('button'))) return;

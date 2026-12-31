@@ -36,6 +36,7 @@ class Unsaved:
     file: str | None = None  # from the base
     is_new: bool = False  # starts a new photo
     others: list = field(default_factory=list)  # captures of the photo, they tell that it is this
+    texts: dict = field(default_factory=dict)  # what was entered for its photo, until it is saved
     is_kept: bool = False  # lies on the shelf
     is_late: bool = False  # could not be saved, that is tried again
     is_told: bool = False  # the user knows

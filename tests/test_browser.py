@@ -927,6 +927,106 @@ def test_an_open_photo_shows_only_its_own_scans(app, page, monkeypatch):
     wait(app)
 
 
+@pytest.fixture
+def recognising(app, monkeypatch):
+    """Comparing a scan with the photos lasts until this is set."""
+    go_on, recognise = threading.Event(), app._recognise
+    monkeypatch.setattr(app, "_recognise", lambda *args: (go_on.wait(60), recognise(*args)))
+    yield go_on
+    go_on.set()
+
+
+def scans_wait(app, count: int) -> list[dict]:
+    """Those that have no photo yet, as soon as there are so many of them."""
+
+    def is_there() -> bool:
+        return len(app._unassigned) == count and app.scanner_state()["phase"] == "idle"
+
+    until(is_there, "no scan is waiting")
+    return app.photos_state()["pending"]
+
+
+def test_a_note_goes_to_the_first_of_two_waiting_photos(app, page, recognising):
+    lay_together(app, (draw_photo(), 60, 60, 0), (draw_photo(seed=2), 60, 180, 0))
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).last.click()
+    first = scans_wait(app, 2)[0]["capture"]
+    waiting = page.get_by_role("button", name="Open Photo")
+    expect(waiting).to_have_count(2)
+    page.locator(f'.open[data-value=".{first}"]').click()
+    expect(page.locator(".stage .busy").last).to_contain_text("Processing")
+    for name in ("Delete photo", "Download as JPG", "Turn photo left"):
+        expect(page.get_by_role("button", name=name)).to_be_disabled()
+    page.get_by_role("button", name="Next photo").or_(
+        page.get_by_role("button", name="Previous photo")
+    ).click()
+    assert first not in page.url
+    page.keyboard.press("Escape")
+    page.locator(f'.open[data-value=".{first}"]').click()
+    page.locator(".strip").get_by_role("button", name="Scan note").click()
+    page.locator("#side").get_by_role("button", name="Scan note").click()
+    scans_wait(app, 3)
+    expect(page.locator(".strip .tile:not(.add)")).to_have_count(3)  # master, scan and note
+    page.locator(".strip").get_by_role("button", name="Scan note").click()
+    assert "#" not in page.url
+    recognising.set()
+    until(lambda: len(photos(app)) == 2, "they have no photos")
+    wait(app)
+    name = next(
+        name for name, photo in photos(app).items() if photo["scans"][0]["capture"] == first
+    )
+    assert {one: len(photo["notes"]) for one, photo in photos(app).items()} == {
+        "foto-0001": int(name == "foto-0001"),
+        "foto-0002": int(name == "foto-0002"),
+    }
+    expect(page.locator(".toolbar b")).to_have_text("Scan note")  # another one can follow
+    expect(page.locator(".noted")).to_contain_text(name)
+    assert page.url.endswith(f"#{name}")
+
+
+@pytest.mark.parametrize("is_known", [True, False])
+def test_what_is_typed_stays_when_a_photo_gets_its_name(app, page, recognising, is_known):
+    if is_known:
+        recognising.set()
+        app.scanner.lay(draw_photo(), 0)
+        scan(page, app)
+        app.update_photo("foto-0001", None, "Old", None, ["Ulla"])
+        recognising.clear()
+    app.scanner.lay(draw_photo(), 2)
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).last.click()
+    scans_wait(app, 1)
+    page.get_by_role("button", name="Open Photo").click()
+    page.keyboard.press("i")
+    details = page.locator(".details")
+    expect(details.get_by_role("textbox", name="Name", exact=True)).to_be_disabled()
+    details.get_by_label("Taken").fill("1974")
+    details.get_by_role("textbox", name="Tags").click()
+    page.keyboard.type("Oma")
+    page.keyboard.press("Enter")
+    note = details.get_by_role("textbox", name="Note")
+    note.fill("At the")
+    page.keyboard.press("Tab")
+    until(lambda: app.photos_state()["pending"][0]["texts"].get("note"), "nothing was saved")
+    note.click()
+    page.keyboard.press("End")
+    page.keyboard.type(" lake")
+    recognising.set()
+    until(lambda: photos(app), "it has no photo")
+    wait(app)
+    page.wait_for_function("location.hash.startsWith('#foto-0001')")
+    expect(note).to_be_focused()
+    page.keyboard.type("s")
+    page.keyboard.press("Tab")
+    wanted = ("Old\nAt the lakes", ["Ulla", "Oma"]) if is_known else ("At the lakes", ["Oma"])
+    until(
+        lambda: (photos(app)["foto-0001"]["note"], photos(app)["foto-0001"]["tags"]) == wanted,
+        "something is lost",
+    )
+    assert photos(app)["foto-0001"]["taken"] == "1974"
+    expect(note).to_have_value(wanted[0])
+    shown = "foto-0001-2.tif" if is_known else "foto-0001.tif"
+    expect(page.locator(".toolbar b")).to_have_text(shown)
+
+
 def test_a_question_deletes_only_what_it_is_about(app, page):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)

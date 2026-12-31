@@ -370,10 +370,10 @@ main:focus,
   padding-right: 36px;
   cursor: pointer;
 }
-.field:has(select:disabled) {
+.field:has(select:disabled, input:disabled) {
   opacity: 0.38;
 }
-.field select:disabled {
+.field :is(select, input):disabled {
   opacity: 1;
   cursor: default;
 }

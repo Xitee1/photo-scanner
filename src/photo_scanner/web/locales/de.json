@@ -314,6 +314,7 @@
   "message_no_flatbed": "{name} hat kein Flachbett.",
   "message_invalid_address": "{address} ist keine gültige Adresse.",
   "message_scanner_busy": "Der Scanner läuft noch.",
+  "message_scan_gone": "Dieses Foto gibt es nicht mehr.",
   "message_unknown_photo": "{name} liegt nicht mehr im Ordner.",
   "message_folder_empty": "Der Ordner mit den Fotos ist leer. Fehlt ein Netzlaufwerk?",
   "message_folder_other": "Der Ordner mit den Fotos ist ein anderer als beim letzten Mal. Fehlt ein Netzlaufwerk?",

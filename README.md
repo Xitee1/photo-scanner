@@ -44,7 +44,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Notes and dates**: write a text for a photo, or scan its back or a slip of paper that belongs to
   it, with separate settings. Enter when it was taken or choose it in a calendar, as a day, a month,
   a year or a period like `1960–1965`, `1970s` or `summer 1974`. Immich and other programs read the
-  text as the description and sort the photo by its date.
+  text as the description and sort the photo by its date. All this is possible while the app still
+  processes a new photo.
 - **Reads the back**: the date that the photo lab has stamped on it is entered by itself, anything
   less certain is suggested. A text that is easy to read is suggested as the note.
 - **Move a scanned note** to another photo, for example after you have separated two photos. The date

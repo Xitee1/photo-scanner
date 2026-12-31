@@ -314,6 +314,7 @@
   "message_no_flatbed": "{name} has no flatbed.",
   "message_invalid_address": "{address} is not a valid address.",
   "message_scanner_busy": "The scanner is still busy.",
+  "message_scan_gone": "This photo is not there any more.",
   "message_unknown_photo": "{name} is no longer in the folder.",
   "message_folder_empty": "The folder with the photos is empty. Is a network drive missing?",
   "message_folder_other": "The folder with the photos is another one than last time. Is a network drive missing?",

@@ -56,12 +56,14 @@ log = logging.getLogger(__name__)
 
 class NoteBody(BaseModel):
     photo: str | None
+    scan: str | None = None  # the capture of one whose photo has no name yet
     folder: str | None = None
 
 
 class ScanBody(BaseModel):
     kind: str = Field(pattern="^(auto|photo|scan|note|setup)$")
     photo: str | None = None
+    scan: str | None = None  # the capture of one whose photo has no name yet
     replace: bool = False
     folder: str | None = None
 
@@ -75,6 +77,14 @@ class PhotoBody(BaseModel):
     note: str | None = None
     taken: str | None = None
     tags: list[str] | None = None
+
+
+class WaitingPhotoBody(BaseModel):
+    folder: str
+    note: str | None = None
+    taken: str | None = None
+    tags: list[str] | None = None
+    was: str = ""  # the note that was entered before
 
 
 class FolderBody(BaseModel):
@@ -475,7 +485,8 @@ def _delete_folder(folder: str) -> None:
 
 @app.post("/api/scans", status_code=202)
 def _post_scan(body: ScanBody) -> None:
-    service.request(ScanRequest(body.kind, body.photo, body.replace, body.folder))
+    request = ScanRequest(body.kind, body.photo, body.replace, body.folder, body.scan)
+    service.request(request)
 
 
 @app.post("/api/scans/anyway", status_code=202)
@@ -486,7 +497,7 @@ def _post_anyway(body: AnswerBody) -> None:
 
 @app.put("/api/scans/note", status_code=204)
 def _put_note(body: NoteBody) -> None:
-    service.choose_for_note(body.photo, body.folder)
+    service.choose_for_note(body.photo, body.folder, body.scan)
 
 
 @app.put("/api/scans/waiting", status_code=202)
@@ -744,13 +755,20 @@ def _get_preview(file: str, size: int = SMALL) -> Response:
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
+@app.patch("/api/pending/{capture}", status_code=204)
+def _patch_pending(capture: str, body: WaitingPhotoBody) -> None:
+    """Texts for the photo of a scan before it has a name."""
+    service.describe_scan(capture, body.folder, body.note, body.taken, body.tags, body.was)
+
+
 @app.get("/api/pending/{scan}/preview.jpg")
-def _get_pending(scan: int) -> Response:
+def _get_pending(scan: int, size: Literal["400", "2000"] = "400") -> Response:
     """A scan while it is not clear yet which photo it is."""
     path = service.pending_path(scan)
     if not service.previews.is_shown(path):
         raise HTTPException(404)
-    return Response(service.previews.get(path, SMALL), media_type="image/jpeg", headers=FOREVER)
+    data = service.previews.get(path, int(size))
+    return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
 @app.get("/api/files/{file:path}/full.jpg")
