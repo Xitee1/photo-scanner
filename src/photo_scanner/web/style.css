@@ -1373,6 +1373,11 @@ input[type='range'] {
   color: inherit;
   pointer-events: auto;
 }
+@container (max-width: 90px) {
+  :is(.thumb:hover, .selecting) .badges {
+    display: none; /* the button to select is there */
+  }
+}
 @container (max-width: 150px) {
   .to-check {
     letter-spacing: 0;

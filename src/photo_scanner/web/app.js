@@ -799,7 +799,8 @@ function gridItem(photo) {
   const id = `data-value="${escape(name)}"`;
   const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
-        aria-label="${escape(t('open', { name: titleOf(name) }))}">
+        aria-label="${escape(t('open', { name: titleOf(name) }))}"
+        ${isBusy(photo) || !photo.check.length ? '' : `title="${t(`check_${photo.check[0]}`)}"`}>
         ${shown ? previewImage(shown, `loading="lazy" ${shown.size_mm ? '' : `data-shape="${escape(`${shown.file} ${shown.version}`)}"`} ${uprightStyle(place)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}">${icon('circle')}${icon('checkCircle')}</button>
