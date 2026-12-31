@@ -30,6 +30,7 @@ class DriverLog:
         self._start = deque(maxlen=1024)
         self._image = deque(maxlen=128)
         self._done = threading.Event()
+        self._table_timeout = False
         read, write = os.pipe()
         threading.Thread(target=self._read, args=(read,), daemon=True).start()
         os.dup2(write, 2)
@@ -45,18 +46,20 @@ class DriverLog:
         # If the reader falls behind, drop transfer diagnostics rather than stall USB.
         os.set_blocking(2, False)
 
-    def failed(self) -> None:
+    def failed(self) -> bool:
+        """Flush this scan's messages and tell whether the V330 tried to finish a table."""
         self._done.clear()
         os.set_blocking(2, True)
         os.write(2, b"\n" + _END)
         if not self._done.wait(1):
-            return
+            return False
         lines = []
         for when, line in (*self._start, *self._image):
             stamp = datetime.fromtimestamp(when).isoformat(" ", "milliseconds")
             lines.append(f"{stamp} {line.decode(errors='replace').rstrip()}")
         if lines:
             log.warning("scanner driver before the failure:\n%s", "\n".join(lines))
+        return self._table_timeout
 
     def _read(self, read: int) -> None:
         active = image = sending = False
@@ -65,6 +68,7 @@ class DriverLog:
                 if line == _BEGIN:
                     self._start.clear()
                     self._image.clear()
+                    self._table_timeout = False
                     active, image, sending = True, False, False
                 elif line == _END:
                     active = False
@@ -74,6 +78,7 @@ class DriverLog:
                 elif _TABLE.fullmatch(line):
                     log.info("%s", line.decode().rstrip())
                 elif _RECOVERY.fullmatch(line):
+                    self._table_timeout = True
                     log.warning("%s", line.decode().rstrip())
                 elif image:
                     if _SIZE.fullmatch(line):

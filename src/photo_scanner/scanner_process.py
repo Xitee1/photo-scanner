@@ -43,13 +43,19 @@ def main() -> None:
         if len(sys.argv) == 1:
             send("devices", devices=find_devices())
         else:
-            _serve(sys.argv[1], send, driver)
+            _serve(sys.argv[1], send, driver, reopening="--reopen" in sys.argv[2:])
     except SaneError as error:
         send("unavailable", message=str(error))
     os._exit(0)
 
 
-def _serve(name: str, send: Callable[..., None], driver: DriverLog | None = None) -> None:
+def _serve(
+    name: str,
+    send: Callable[..., None],
+    driver: DriverLog | None = None,
+    *,
+    reopening: bool = False,
+) -> None:
     """Follow commands until stdin is closed."""
     commands: queue.Queue[dict | None] = queue.Queue()
     stop = threading.Event()
@@ -74,15 +80,15 @@ def _serve(name: str, send: Callable[..., None], driver: DriverLog | None = None
 
     flatbed = Flatbed(name)
     buttons = flatbed.capabilities.buttons
-    if buttons:
+    if buttons and not reopening:
         flatbed.pressed()  # forget a button pressed before the start
     send("ready", capabilities=asdict(flatbed.capabilities))
     before: set[str] = set()
     # From the first scan until the app says that the carriage is home, nothing is asked. A scanner
     # may hang if it gets a question while it is not ready for one.
-    is_listening = True
+    is_listening = not reopening
     return_seconds = special(name).return_seconds
-    home_at = 0.0  # when the carriage is back from the last scan
+    home_at = time.monotonic() + return_seconds if reopening else 0.0
 
     while True:
         try:
@@ -110,9 +116,13 @@ def _serve(name: str, send: Callable[..., None], driver: DriverLog | None = None
         except Stopped:
             send("stopped")
         except SaneError as error:
-            if driver and not stop.is_set():
-                driver.failed()
-            send("failed", message=str(error), may_be_timeout=error.may_be_timeout)
+            table_timeout = driver is not None and driver.failed()
+            send(
+                "failed",
+                message=str(error),
+                may_be_timeout=error.may_be_timeout,
+                table_timeout=table_timeout,
+            )
         except OSError as error:  # for example a full disk
             send("failed", message=error.strerror or str(error))
 

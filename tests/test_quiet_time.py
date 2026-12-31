@@ -22,7 +22,7 @@ HOME = 0.7  # seconds until the carriage is home
 
 # A process with a driver that writes down the time of every call
 DRIVER = """
-import json, pathlib, sys, time
+import json, os, pathlib, sys, time
 from types import SimpleNamespace
 import cv2, numpy as np
 from photo_scanner import backends, scanner_process
@@ -30,6 +30,8 @@ from photo_scanner.capabilities import Capabilities
 from photo_scanner.sane import SaneError, Stopped
 folder = pathlib.Path(sys.argv[0]).parent
 glass = np.load(folder / "glass.npy")
+v330 = (folder / "v330").exists()
+reopening = "--reopen" in sys.argv
 
 def note(what):
     with (folder / "calls").open("a") as file:
@@ -40,6 +42,13 @@ class Device:
         return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=self.part.shape[0])
     def scan(self, path, on_start, on_progress, should_stop):
         note("start")
+        if v330 and self.top > 100:  # only the second photo
+            note("second")
+            if not reopening or (folder / "twice").exists():
+                os.write(2, b"V330 recovery: reply received after 512 zero bytes\\n"
+                            b"V330 table: 115392 bytes, no reply\\n")
+                note("timeout")
+                raise SaneError("Invalid argument", 4)
         if (folder / "hangs").exists():
             time.sleep(600)
         while (folder / "pauses").exists():
@@ -68,10 +77,15 @@ class Device:
 
 class Flatbed:
     def __init__(self, name):
+        if reopening:
+            note("reopen")
+            if (folder / "unavailable").exists():
+                raise SaneError("Invalid argument", 4)
         self.device, self.capabilities = Device(), Capabilities(**json.loads('CAPABILITIES'))
     def prepare(self, area, dpi, color, depth):
         note("prepare")
         left, top, width, height = area
+        self.device.top = top
         px = 300 / 25.4
         rows = slice(round(top * px), round((top + height) * px))
         part = glass[rows, round(left * px):round((left + width) * px)]
@@ -83,6 +97,9 @@ class Flatbed:
 
 def find_devices():
     note("search")
+    if v330:
+        return [{"name": "epkowa:interpreter:001:004", "vendor": "Epson", "model": "V330",
+                 "type": "flatbed"}]
     if (folder / "off").exists():
         return []
     return [{"name": "fake:libusb:001:004", "vendor": "Acme", "model": "Scan", "type": ""}]
@@ -90,20 +107,20 @@ def find_devices():
 wait_until = scanner_process._wait_until
 
 def wait_for_carriage(moment, should_stop):
-    if moment and (folder / "far").exists():  # not before the first scan
+    if moment and ((folder / "far").exists() or (reopening and (folder / "stop").exists())):
         note("waits")
         moment += 600
     wait_until(moment, should_stop)
 
 scanner_process._wait_until = wait_for_carriage
-backends.BACKENDS["fake"] = backends.Backend(return_seconds=HOME)
+backends.BACKENDS["epkowa" if v330 else "fake"] = backends.Backend(return_seconds=HOME)
 scanner_process.Flatbed, scanner_process.find_devices = Flatbed, find_devices
 scanner_process.main()
 """
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, request):
     glass = np.full((round(297 / 25.4 * 300), round(210 / 25.4 * 300), 3), 225, np.uint8)
     for seed, top in ((0, 200), (1, 1900)):  # below each other, this takes two passes
         photo = (place(draw_photo(60, 45, seed=seed), 1).image // 257).astype(np.uint8)
@@ -121,6 +138,15 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(scanner, "RETRY_SECONDS", 0.1)
     monkeypatch.setitem(backends.BACKENDS, "fake", backends.Backend(return_seconds=HOME))
     ports = {"001:004": "1234:5678"}
+    if getattr(request, "param", None) == "v330":
+        (tmp_path / "v330").touch()
+        ports["001:004"] = "04b8:0142"
+        monkeypatch.setattr(usb, "drain", lambda address, endpoint: 0)
+        monkeypatch.setitem(
+            backends.BACKENDS,
+            "epkowa",
+            backends.Backend(return_seconds=HOME, usb_ids=("04b8:0142",), drain_endpoint=0x81),
+        )
     monkeypatch.setattr(usb, "devices", lambda: dict(ports))
     app = Service(lambda event: None)
     app.ports, app.folder = ports, tmp_path
@@ -138,6 +164,40 @@ def app(tmp_path, monkeypatch):
 def driver_calls(app: Service) -> list[tuple[float, str]]:
     calls = [line.split() for line in (app.folder / "calls").read_text().splitlines()]
     return [(float(moment), what) for moment, what in calls]
+
+
+@pytest.mark.parametrize("app", ["v330"], indirect=True)
+@pytest.mark.parametrize("result", ["ok", "twice", "stop", "unavailable"])
+def test_only_the_failed_pass_is_repeated(app, result, monkeypatch):
+    monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)  # keep just the scans
+    (app.folder / result).touch()
+    events = []
+    app.emit = events.append
+    app.request(Request("photo"))
+    if result == "stop":
+        until(lambda: any(what == "waits" for _, what in driver_calls(app)))
+        app.stop()
+    until(lambda: app.scanner_state()["phase"] == "idle" and not app.is_working)
+    calls = driver_calls(app)
+    steps = [what for _, what in calls]
+    assert steps.count("search") == 1
+    assert steps.count("reopen") == 1
+    assert steps.count("timeout") == (2 if result == "twice" else 1)
+    assert steps.count("start") == 2 + steps.count("second")  # preview and first photo once
+    assert steps.count("second") == (2 if result in ("ok", "twice") else 1)
+    if result in ("ok", "twice"):
+        reopened = steps.index("reopen")
+        repeat = steps.index("prepare", reopened)
+        assert calls[repeat][0] >= calls[reopened][0] + HOME
+        assert "pressed" not in steps[steps.index("timeout") : repeat]
+    assert len(app.photos_state()["photos"]) == (2 if result == "ok" else 1)
+    if result == "unavailable":
+        assert app.scanner.is_stuck
+    else:
+        errors = [item["key"] for item in app.scanner_state()["troubles"]]
+        assert errors == (["scan_failed"] if result == "twice" else [])
+    if result == "stop":
+        assert any(e.get("key") == "stopped" for e in events)
 
 
 @pytest.mark.parametrize("ends", ["well", "stopped", "failed"])

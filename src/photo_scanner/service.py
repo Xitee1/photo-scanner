@@ -1598,7 +1598,7 @@ class Service:
         def progress(samples: np.ndarray, total: int) -> None:
             if self._stopping:
                 self.scanner.stop()
-            marks.append((time.monotonic() - started, len(samples)))
+            marks.append((time.monotonic() - (self.scanner.retry_started or started), len(samples)))
             self.live.add(area, samples, total, scanner.linear)
             on_progress(len(samples) / total)
             self.emit(self.scanner_state())

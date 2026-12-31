@@ -197,10 +197,11 @@ programs add to it are kept.
 - **Dates**: other programs get the first day of a month, year or period, at 12:00.
 - **Sound** needs one click on the page after it was opened, browsers demand that.
 - **V330**: the scanner has hung in a few scans and had to be switched off and on. The reason is not
-  known. 600 dpi, where this happened first, is not offered for now. If the scanner sends
-  nothing for much longer than usual, the app tells you.
-- **Stopping** can take up to 20 seconds with the V330, because its driver does not listen while the
-  carriage gets ready.
+  known. If the scanner stops answering after the driver sends a table, the app tries to get it
+  back and repeats just that pass once. Photos from earlier passes are kept. If the scanner still
+  does not answer, the app tells you. 600 dpi, where this happened first, is not offered for now.
+- **Stopping** can take longer on the V330 while the carriage gets ready or the driver waits
+  for the scanner to answer. Stopping cancels a pending repeat.
 - **Orientation** comes from a neural network and is not always right. The app marks photos it is
   not sure about.
 - **Colours**: the app uses the colour correction that the scanner's driver provides. It is not

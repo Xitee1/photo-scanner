@@ -57,6 +57,7 @@ def draw_photo(width: float = 60, height: float = 45, *, seed: int = 1) -> np.nd
 
 class DrawnScanner:
     connected = is_ready = has_searched = True
+    retry_started = None
     has_driver = True
     is_stuck = False
     wanted = target = None

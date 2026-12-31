@@ -147,6 +147,8 @@ class Scanner:
         self._was_freed = False  # tried since a scanner was last in use
         self._blocked: set[str] = set()  # USB addresses left alone until unplugged
         self._waiting_for_return = False  # keep the warning through the power cycle
+        self._reopening = False  # replacing the V330 process during a pass
+        self.retry_started: float | None = None  # exclude the failed start from the time estimate
         self._lock = threading.Lock()
         self._sending = threading.Lock()
         self._wake = threading.Event()
@@ -285,17 +287,22 @@ class Scanner:
         address = usb.address(found.name)
         while True:
             used = self._use(found)
-            if address not in self._blocked:
-                break
             # Only try the scanner that failed. Opening it by name is the check that it
             # answers again. If even that fails, there's no point in another search.
             if (
-                used
+                address in self._blocked
+                and used
                 and not self._is_closing
                 and (model := usb.devices().get(address))
                 and backends.free_stuck_scanners({address: model})
             ):
                 continue
+            if self._reopening:
+                self._reopening = False
+                self._waiting_for_return = self.is_stuck = address in self._blocked
+                self._disconnected()
+            if address not in self._blocked:
+                break
             self._local = [s for s in self._local if usb.address(s.name) != address]
             return
         if found.network:
@@ -467,7 +474,8 @@ class Scanner:
     def _use(self, found: Found) -> bool:
         """Work with a scanner until it is gone. False if it cannot be used."""
         used = False
-        process = self._start_process(found.name, stdin=subprocess.PIPE)
+        options = ["--reopen"] if self._reopening else []
+        process = self._start_process(found.name, *options, stdin=subprocess.PIPE)
         if not process:
             return False
         self._process, self._opening = process, found
@@ -491,6 +499,11 @@ class Scanner:
                         self._was_freed = False
                         self._blocked.discard(usb.address(found.name))
                         self._waiting_for_return = self.is_stuck = False
+                        if self._reopening:
+                            self._watch_buttons()
+                            self._reopening = False
+                            self._events.put({"event": "reopened"})
+                            continue
                         self.current = found
                         self.capabilities = Capabilities(**event["capabilities"])
                         self._on_scanner(found, self.capabilities)
@@ -517,10 +530,14 @@ class Scanner:
         process.wait()
         limit.cancel()
         self._opening = None
+        if not self._reopening:
+            self._disconnected()
+        return used
+
+    def _disconnected(self) -> None:
         self._is_home.set()
         self._set_connected(False)
         self._events.put({"event": "failed", "message": "scanner disconnected"})
-        return used
 
     def _set_connected(self, connected: bool) -> None:
         if connected != self.connected:
@@ -543,6 +560,8 @@ class Scanner:
 
     def _send(self, command: str, **details: object) -> None:
         with self._sending:
+            if command == "scan" and self._stopped_at:
+                raise ScanStopped("stopped")
             try:
                 self._process.stdin.write(json.dumps({"command": command, **details}) + "\n")
                 self._process.stdin.flush()
@@ -594,7 +613,11 @@ class Scanner:
         while True:
             try:
                 event = self._events.get(timeout=0.5)
-                if event.get("may_be_timeout") and not self._stopped_at:
+                if (
+                    event.get("may_be_timeout")
+                    and not event.get("table_timeout")
+                    and not self._stopped_at
+                ):
                     self._release_if_silent(time.monotonic() - begun)
                 if self.is_stuck and event["event"] == "progress" and not self._stopped_at:
                     self.is_stuck = False
@@ -656,17 +679,24 @@ class Scanner:
                 self._events.get_nowait()
             with tempfile.TemporaryDirectory(prefix="photo-scanner-") as folder:
                 path = Path(folder) / "scan.raw"
-                self._send(
-                    "scan",
-                    path=str(path),
-                    area=[area.left, area.top, area.width, area.height],
-                    dpi=dpi,
-                    color=color,
-                    depth=depth,
-                )
+                request = {
+                    "path": str(path),
+                    "area": [area.left, area.top, area.width, area.height],
+                    "dpi": dpi,
+                    "color": color,
+                    "depth": depth,
+                }
+                self.retry_started = None
+                self._send("scan", **request)
                 while True:
-                    event = self._next_event(silence)
+                    event = self._next_event(None if self._reopening else silence)
                     match event["event"]:
+                        case "reopened":
+                            if self._stopped_at:
+                                raise ScanStopped("stopped")
+                            log.info("retrying the pass after a V330 table timeout")
+                            self.retry_started = time.monotonic()
+                            self._send("scan", **request)
                         case "prepared":
                             log.info(
                                 "scan of %.1f x %.1f mm at %.1f, %.1f mm with %d x %d dpi, %s, "
@@ -687,6 +717,17 @@ class Scanner:
                         case "stopped":
                             raise ScanStopped("stopped")
                         case "failed":
+                            if event.get("table_timeout") and (
+                                address := usb.address(self.current.name)
+                            ):
+                                # Close even after a stop or a second timeout. Only the first
+                                # failure waits for the same scanner to open again for a retry.
+                                retry = self.retry_started is None and not self._stopped_at
+                                self._reopening = retry
+                                self._blocked.add(address)
+                                self.restart()
+                                if retry:
+                                    continue
                             error = ScanStopped if self._stopped_at else ScannerError
                             raise error(event["message"])
                         case "finished":
