@@ -27,6 +27,7 @@ FEATURES, FEATURE_PIXELS, FEATURE_OVERLAP = 6000, 800_000, 100  # for every stri
 WIDE_TILE = 1536  # to combine scans, they overlap here
 STREAK_STEP = 0.001  # in the sidecar
 LINE_WIDTH_MM = 8  # structures narrower than this count as streaks
+CLEAR = 3  # how much stronger than the noise a streak has to be
 SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
 
 
@@ -182,7 +183,8 @@ class Scan:
         """Measure streaks on the lid above and below the photo.
 
         Dirt on the calibration strip inside the scanner leaves lines along the whole
-        scan. They change from scan to scan, so they are measured in the scan itself.
+        scan. They change from scan to scan, so they are measured in the scan itself. On an album
+        page there is no lid to measure them, a guess would only draw new ones.
         """
         self.streaks = None
         mask = finding.covered(self.overview(ANALYSIS_DPI), ANALYSIS_DPI)
@@ -196,15 +198,24 @@ class Scan:
             self.image[round(dark) : max(0, round(rows[0] * scale - gap))],
             self.image[round((rows[-1] + 1) * scale + gap) :],
         ]
-        total, weight = 0.0, 0
+        parts, lengths = [], []
         for band in bands:
-            if len(band) < 0.5 * self.dpi[1] / MM_PER_INCH:
-                continue
-            step = max(1, len(band) // 400)
-            total = total + len(band) * _columns(images.decode(band[::step]), self.dpi[0])
-            weight += len(band)
-        if weight:
-            self.streaks = np.clip(total / weight, 0.8, 1.25).astype(np.float32)
+            lines = band[:: max(1, len(band) // 400)]
+            is_long = len(band) >= 0.5 * self.dpi[1] / MM_PER_INCH
+            if is_long and finding.is_lid(np.median(images.to_float(lines), axis=(0, 1))):
+                parts.append(lines)
+                lengths.append(len(band))
+        if not parts:
+            return
+        if len(parts) == 1:
+            parts, lengths = np.array_split(parts[0], 2), [1, 1]
+        one, other = (_columns(images.decode(part), self.dpi[0]) for part in parts)
+        shares = np.array(lengths) / sum(lengths)
+        strength = shares[0] * one + shares[1] * other - 1
+        # Streaks are the same in both parts. What differs is noise, or the structure of a paper.
+        noise = 1.48 * np.median(np.abs(one - other), axis=0) * math.sqrt(shares.prod())
+        strength *= np.clip(1 - (CLEAR * noise / np.maximum(np.abs(strength), 1e-6)) ** 2, 0, 1)
+        self.streaks = np.clip(1 + strength, 0.8, 1.25).astype(np.float32)
 
     def pack_streaks(self) -> str:
         """As text for the sidecar."""

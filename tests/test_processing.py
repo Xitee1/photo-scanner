@@ -122,6 +122,27 @@ def test_streaks_are_removed(photo):
     assert scan.streaks[600, 1] == pytest.approx(1, abs=0.005)
 
 
+PAGES = {
+    "black": (0.08, 0.08, 0.09),
+    "brown": (0.23, 0.17, 0.13),
+    "grey": (0.6, 0.6, 0.6),
+    "cream": (0.86, 0.82, 0.72),
+    "white": (0.93, 0.92, 0.9),
+}
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_an_album_page_draws_no_streaks(photo, page):
+    scan = place(photo, 0, margin=3, lid=PAGES[page])
+    scan.measure_streaks()
+    if page != "white":  # like the lid
+        assert scan.streaks is None
+        return
+    changed = np.abs(scan.streaks - 1)
+    assert changed.mean() < 5e-4
+    assert changed.max() < 0.01
+
+
 def test_light_field_evens_out_the_glass():
     ramp = np.linspace(0.7, 0.9, 850)[None, :, None] * np.ones((1170, 1, 3))
     light = processing.LightField.from_sheet(ramp.astype(np.float32), 100)

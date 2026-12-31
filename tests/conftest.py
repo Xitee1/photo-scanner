@@ -56,7 +56,9 @@ def draw_photo(
     return photo.astype(np.float32)
 
 
-def place(photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0) -> Scan:
+def place(
+    photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0, lid: tuple = LID
+) -> Scan:
     """Scan of a photo that lies on the glass rotated clockwise by ``angle`` degrees."""
     px = DPI / MM_PER_INCH
     h, w = photo.shape[:2]
@@ -65,7 +67,7 @@ def place(photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0) -> 
     out_h = round(abs(w * np.sin(a)) + abs(h * np.cos(a)) + 2 * margin * px)
     matrix = cv2.getRotationMatrix2D((w / 2, h / 2), -angle, 1)
     matrix[:, 2] += (out_w - w) / 2, (out_h - h) / 2
-    glass = np.full((out_h, out_w, 3), LID, np.float32)
+    glass = np.full((out_h, out_w, 3), lid, np.float32)
     cover = cv2.warpAffine(np.ones((h, w), np.float32), matrix, (out_w, out_h))
     shadow = np.roll(cv2.GaussianBlur(cover, (0, 0), 0.6 * px), round(0.8 * px), axis=0)
     glass *= 1 - 0.45 * shadow[..., None]

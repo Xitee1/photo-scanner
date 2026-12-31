@@ -78,6 +78,11 @@ def _kernel(size: float) -> np.ndarray:
     return np.ones((_odd(size), _odd(size)), np.uint8)
 
 
+def is_lid(colours: np.ndarray) -> np.ndarray:
+    """Which colours may be those of the lid, it is bright and neutral. An album page is not."""
+    return (colours.min(axis=-1) > 0.7) & (np.ptp(colours, axis=-1) < 0.05)
+
+
 def lid_colour(image: np.ndarray, dpi: float) -> np.ndarray:
     """The most frequent bright and neutral colour at the edges, where a photo may be close."""
     px = dpi / MM_PER_INCH
@@ -85,7 +90,7 @@ def lid_colour(image: np.ndarray, dpi: float) -> np.ndarray:
     sides = [image[:near], image[-near:], image[:, :near], image[:, -near:]]
     sides += [image[far : 2 * far], image[-2 * far : -far]]
     edge = np.concatenate([side.reshape(-1, image.shape[2]) for side in sides])
-    bright = edge[(edge.min(axis=1) > 0.7) & (np.ptp(edge, axis=1) < 0.05)]
+    bright = edge[is_lid(edge)]
     if len(bright) < 0.02 * len(edge):
         return np.median(edge, axis=0)
     level = bright.mean(axis=1)
