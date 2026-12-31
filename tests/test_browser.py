@@ -759,6 +759,23 @@ def test_scan_waits_for_the_drive(app, page, monkeypatch):
     expect(page.locator(".item").get_by_text("Waiting")).to_have_count(0)
 
 
+def test_a_photo_that_is_gone_does_not_stay_open(app, page):
+    for name in ("foto-0001", "foto-0002"):
+        put(app, name)
+    page.reload()
+    tile(page, "foto-0001").click()
+    page.wait_for_timeout(300)
+    # As if it happened on another computer, this one is not told by the drive.
+    app.library.look_again = lambda *paths, again=app.library.look_again: paths or again()
+    (app.library.folder / "foto-0001.tif").unlink()
+    page.wait_for_timeout(300)
+    expect(page.locator(".viewer")).to_be_visible()
+    page.get_by_role("button", name="Turn photo right").click()
+    expect(page.locator("#snackbar")).to_contain_text("foto-0001 is no longer in the folder")
+    expect(page.locator(".viewer")).to_have_count(0)
+    expect(page.locator(".item")).to_have_count(1)
+
+
 def test_the_picture_keeps_its_size_while_the_master_is_made(app, page, monkeypatch):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)

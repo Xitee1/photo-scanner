@@ -238,6 +238,9 @@ app.add_middleware(guard.Guard)
 
 @app.exception_handler(RequestError)
 async def _request_error(_: Request, error: RequestError) -> JSONResponse:
+    if error.key == "unknown_photo":  # another program was faster, the page shows it as well
+        service.library.look_again()
+        service.emit_photos()
     return JSONResponse({"key": error.key, "params": error.params}, status_code=409)
 
 
