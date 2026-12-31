@@ -11,7 +11,7 @@ from photo_scanner import images
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.scanner import Area
 
-PX = 50 / MM_PER_INCH  # pixels per mm
+PX = 100 / MM_PER_INCH  # pixels per mm
 WAITING = 0.28  # strength of photos that are not scanned yet
 
 

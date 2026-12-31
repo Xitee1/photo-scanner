@@ -646,6 +646,7 @@ input[type='range'] {
   margin-bottom: 12px;
 }
 .glass {
+  display: block;
   width: 168px;
   aspect-ratio: var(--glass);
   margin: 0 auto 8px;
@@ -653,6 +654,39 @@ input[type='range'] {
   box-shadow: 0 1px 2px #0003, 0 1px 3px 1px #00000026;
   position: relative;
   overflow: hidden;
+}
+.glass > .icon {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  padding: 2px;
+  background: #000a;
+  color: #fff;
+}
+@media (hover: hover) {
+  .glass:not(:hover, :focus-visible) > .icon {
+    opacity: 0;
+  }
+}
+/* The outline tells where the glass ends, the scan of an empty edge is as dark as the stage. */
+.glass.large {
+  position: absolute;
+  margin: 0;
+  box-shadow: none;
+  overflow: visible;
+  outline: 2px solid #90909a;
+}
+.scan-progress {
+  padding: 8px 16px 16px;
+}
+.viewer:not(:has(.running)) .scan-progress {
+  visibility: hidden;
+}
+.scan-progress .caption {
+  color: inherit;
 }
 .glass.running {
   background: var(--surface-high);

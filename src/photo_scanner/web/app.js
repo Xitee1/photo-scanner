@@ -19,6 +19,7 @@ const view = {
   file: null, // open scan or note, null shows the master
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
   details: false,
+  glass: false, // the glass is shown in the main area
   edit: null,
   selection: new Set(),
   kind: 'photo',
@@ -375,8 +376,10 @@ function renderSide() {
   update(
     $('#side'),
     `<div class="controls" data-scroll="controls">${scannerChoice()}
-      <div class="glass ${running ? 'running' : ''}" title="${t(saved?.length ? 'keep_clear' : 'glass')}">
-        <div data-live></div><div data-hatched></div></div>
+      <button class="glass ${running ? 'running' : ''}" data-action="glass" aria-label="${t('enlarge_glass')}"
+        aria-pressed="${view.glass}" title="${t(saved?.length ? 'keep_clear' : 'enlarge_glass')}"
+        ${view.edit ? 'disabled' : ''}>
+        <div data-live></div><div data-hatched></div>${icon('fullscreen')}</button>
       ${(scanner.light && saved) || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
       <div class="columns">${qualitySelects()}</div>
@@ -416,37 +419,44 @@ function showProgress() {
 /** The areas with streaks on the glass, also while they are being marked. */
 function showHatched() {
   const streaks = view.dialog?.streaks ?? server.settings.scanner_settings?.streaks ?? [];
-  $('[data-hatched]').innerHTML = streaks
-    .map((area) => `<div class="hatched" style="${between(area)}"></div>`)
-    .join('');
+  for (const place of $$('[data-hatched]'))
+    place.innerHTML = streaks
+      .map((area) => `<div class="hatched" style="${between(area)}"></div>`)
+      .join('');
 }
 const between = ([from, to]) =>
   `left:${(from / glass().width) * 100}%;width:${((to - from) / glass().width) * 100}%`;
 
 /**
- * Shows what the scanner reads, and as a line up to where. It is one element for the whole scan that
- * moves to the place where it is needed.
+ * Show what the scanner reads, and as a line up to where. They stay for the whole scan and move to
+ * the places where they are needed, there are two while the glass is enlarged.
  */
-const live = document.createElement('div');
-live.className = 'live';
-live.innerHTML = '<canvas></canvas><i hidden></i>';
+const lives = Array.from({ length: 2 }, () => {
+  const live = document.createElement('div');
+  live.className = 'live';
+  live.innerHTML = '<canvas></canvas><i hidden></i>';
+  return live;
+});
+const LIVE_DPI = 100;
 const liveState = { version: null, rested: 0, isLoading: false };
 
 function showLive() {
   const { live: version, reading } = server.scanner;
-  const [canvas, line] = live.children;
-  if (!reading) {
-    line.hidden = true;
-    liveState.rested = version ?? 0; // lines of older pictures do not count
-  }
+  if (!reading) liveState.rested = version ?? 0; // lines of older pictures do not count
+  const inDialog = $('#dialog [data-live]');
+  const places = inDialog ? [inDialog] : $$('[data-live]');
+  lives.forEach((live, index) => {
+    const [canvas, line] = live.children;
+    const place = version && places[index];
+    if (!reading) line.hidden = true;
+    if (!version) canvas.width = 0; // forgets the picture
+    if (!place) live.remove();
+    else if (live.parentElement !== place) place.replaceChildren(live);
+  });
   if (!version) {
-    live.remove();
-    canvas.width = 0; // forgets the picture
     liveState.version = null;
     return;
   }
-  const place = $('#dialog [data-live]') ?? $('[data-live]');
-  if (place && live.parentElement !== place) place.replaceChildren(live);
   if (!liveState.isLoading && liveState.version !== version) loadLive();
 }
 
@@ -464,15 +474,29 @@ async function loadLive() {
   if (!server.scanner.live) return;
   if (!picture) return setTimeout(showLive, 500); // the last lines have to be shown in any case
   const { image, version, rows, edge } = picture;
-  const [canvas, line] = live.children;
-  if (canvas.width !== image.width || canvas.height !== rows)
-    Object.assign(canvas, { width: image.width, height: rows });
-  canvas.getContext('2d').drawImage(image, 0, 0);
-  line.hidden = !edge || version <= liveState.rested;
-  line.style.top = `${(edge / rows) * 100}%`;
+  for (const { children } of lives) {
+    const [canvas, line] = children;
+    if (canvas.width !== image.width || canvas.height !== rows)
+      Object.assign(canvas, { width: image.width, height: rows });
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    line.hidden = !edge || version <= liveState.rested;
+    line.style.top = `${(edge / rows) * 100}%`;
+  }
   liveState.version = version;
   if (version < server.scanner.live) showLive();
 }
+
+/** The glass as large as possible, during a scan and after it. */
+const largeGlass = () => `<div class="viewer">
+    <div class="toolbar">${iconButton('glass', 'back', t('back'))}<b>${t('glass')}</b></div>
+    <div class="stage">
+      <div class="glass large ${isRunning() ? 'running' : ''}" data-full="glass"
+        data-pixels="${Math.round((glass().width / 25.4) * LIVE_DPI)}"
+        data-ratio="${glass().width / glass().height}">
+        <div data-live></div><div data-hatched></div></div>
+    </div>
+    <div class="scan-progress">${scanProgress}</div>
+  </div>`;
 
 // --- Overview ---------------------------------------------------------------
 
@@ -1110,13 +1134,16 @@ const MAX_ZOOM = 4; // screen pixels per pixel of the file
  */
 const zoom = { url: null, width: null, x: 0, y: 0 };
 
-const picture = () => (view.edit?.size ? null : $('#main .stage > img')); // not while cropping
+const picture = () =>
+  view.edit?.size ? null : $('#main .stage > :is(img, .glass)'); // not while cropping
+const ratioOf = ({ dataset, naturalWidth, naturalHeight }) =>
+  Number(dataset.ratio) || naturalWidth / naturalHeight; // not a number as long as it loads
 
 /** Load the picture with all its pixels. This happens once zooming starts. */
 function loadFull() {
-  const { dataset, naturalWidth, naturalHeight } = picture();
+  const { dataset } = picture();
   if (zoom.url === dataset.full) return zoom.loading;
-  return startZoom(dataset, naturalWidth / naturalHeight);
+  return startZoom(dataset, ratioOf(picture()));
 }
 
 function startZoom({ full: url, file, size, pixels }, ratio) {
@@ -1167,7 +1194,10 @@ function keepZoom({ dataset }) {
 }
 
 /** The width with which the whole picture fits, and with one screen pixel per pixel of the file. */
-const fitWidth = ({ clientWidth, clientHeight }) => Math.min(clientWidth, clientHeight * zoom.ratio);
+function fitWidth({ clientWidth, clientHeight }) {
+  const outline = zoom.url === 'glass' ? 4 : 0;
+  return Math.min(clientWidth - outline, (clientHeight - outline) * zoom.ratio);
+}
 const realWidth = () => zoom.pixels && zoom.pixels / devicePixelRatio;
 
 /** Put the picture where the zoom says. */
@@ -1204,7 +1234,7 @@ function zoomTo(width, { clientX, clientY }) {
 }
 
 function zoomBy(factor, pointer) {
-  if (!picture().naturalWidth) return;
+  if (!ratioOf(picture())) return;
   loadFull();
   const fit = fitWidth(picture().parentElement);
   const width = (zoom.width ?? fit) * factor;
@@ -1230,7 +1260,7 @@ $('#main').addEventListener(
 
 $('#main').addEventListener('dblclick', async (event) => {
   clearTimeout(tap.timer);
-  if (!isOnPicture(event) || !picture().naturalWidth) return;
+  if (!isOnPicture(event) || !ratioOf(picture())) return;
   if (zoom.width) return zoomTo(null, event);
   const { full: url } = picture().dataset;
   picture().parentElement.classList.add('loading');
@@ -1650,6 +1680,15 @@ function renderMain() {
     return showFreshened();
   }
   if (!photo) Object.assign(view, { photo: null, file: null, edit: null });
+  if (view.glass && !view.edit) {
+    document.body.classList.remove('details-open');
+    update(main, largeGlass());
+    showHatched();
+    showProgress();
+    if (!picture()) return; // it comes as soon as the mouse button is up
+    loadFull(); // it has a size only with the zoom
+    return placePicture();
+  }
   if (photo && view.file && !findFile(photo, view.file)) view.file = null;
   const showDetails = Boolean(photo && view.details && !view.edit);
   document.body.classList.toggle('details-open', showDetails);
@@ -2045,6 +2084,7 @@ function followAddress() {
   if ($('#search')) $('#search').value = view.search;
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
   open(name || null, file ?? null);
+  view.glass = query.has('glass');
 }
 
 function updateAddress() {
@@ -2053,10 +2093,14 @@ function updateAddress() {
   const query = new URLSearchParams();
   if (view.search.trim()) query.set('search', view.search.trim());
   if (view.missing.size) query.set('without', [...view.missing].join());
+  if (view.glass) query.set('glass', '');
   const search = query.size ? `?${query}` : '';
   if (hash === location.hash && search === location.search) return;
   // The back button leads from a photo to the overview, not through all photos seen before.
-  const change = Boolean(hash) === Boolean(location.hash) ? 'replaceState' : 'pushState';
+  const isSame =
+    Boolean(hash) === Boolean(location.hash) &&
+    view.glass === new URLSearchParams(location.search).has('glass');
+  const change = isSame ? 'replaceState' : 'pushState';
   history[change](null, '', location.pathname + search + hash);
 }
 
@@ -2094,7 +2138,7 @@ function chooseSlot(slot) {
 
 function open(name, file = null) {
   chooseSlot(null);
-  Object.assign(view, { photo: name, file, edit: null, picker: null });
+  Object.assign(view, { photo: name, file, edit: null, picker: null, glass: false });
 }
 
 /** Go to the next photo that is found, also if the open one does not match any more. */
@@ -2290,6 +2334,10 @@ const actions = {
   separate: () => api('POST', `${photoPath(view.photo)}/separate`, { file: view.file }),
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
 
+  glass() {
+    view.glass = !view.glass;
+    Object.assign(zoom, { url: null, width: null }); // opens as a whole
+  },
   home: () => open(null),
   step: (offset) => step(Number(offset)),
   show(file) {
@@ -2554,6 +2602,7 @@ document.addEventListener('keydown', (event) => {
     if (names.length > 1 && !event.target.matches('[type=range]'))
       Object.assign(keys, { ArrowLeft: ['freshen-step', -1], ArrowRight: ['freshen-step', 1] });
   } else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
+  else if (view.glass) keys = { Escape: 'glass' };
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
