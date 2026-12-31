@@ -599,7 +599,7 @@ class Service:
         self._question: Question | None = None
         self._candidates: list[str] = []  # photos that an automatic scan may belong to
         self._lock = threading.RLock()
-        self._telling = threading.Lock()  # nothing else is waited for while it is held
+        self._telling = threading.RLock()  # nothing else is waited for while it is held
         # Whoever holds the other one may wait for the drive, but a scan has to be stopped at once.
         # So this one is for its state, and nobody waits for anything else while it is held.
         self._scan_lock = threading.RLock()
