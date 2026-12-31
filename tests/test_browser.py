@@ -15,7 +15,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 from photo_scanner import images
 from photo_scanner.backs import Reading
 from photo_scanner.scanner import ScannerError
-from photo_scanner.service import Request
+from photo_scanner.service import Request, RequestError
 from tests import test_service as drawn
 from tests.conftest import WHITE_PAPER, draw_snow, only_if
 from tests.test_folders import put
@@ -274,6 +274,126 @@ def test_no_tag_is_lost_if_the_app_answers_late(app, page, monkeypatch):
     app.update_photo = update
     app.update_photo("foto-0001", tags=["Other"])  # in another window
     expect(chips).to_have_text(["Other"])
+
+
+@pytest.fixture
+def renaming(app, page, monkeypatch):
+    """A photo gets a new name, and the app answers late. Returns what lets it go on."""
+    for number, name in enumerate(("Garden", "House", "Lake"), 1):
+        put(app, name, number)
+    app.emit_photos()
+    tile(page, "Garden").click()
+    page.keyboard.press("i")
+    begun, go_on, fails, update = threading.Event(), threading.Event(), [], app.update_photo
+
+    def late(name: str, new_title: str | None = None, *args: object) -> str:
+        if new_title:
+            begun.set()
+            assert go_on.wait(20)
+            if fails:
+                raise RequestError("name_exists", name=new_title)
+        return update(name, new_title, *args)
+
+    def answer(*, is_renamed: bool = True) -> None:
+        fails.extend([] if is_renamed else ["no"])
+        go_on.set()
+
+    monkeypatch.setattr(app, "update_photo", late)
+    page.locator(".details").get_by_role("textbox", name="Name", exact=True).fill("Rome")
+    page.keyboard.press("Tab")
+    assert begun.wait(10)
+    return answer
+
+
+def pixels(app, name: str) -> list[int]:
+    return images.read(app.library.folder / f"{name}.tif")[..., 0].ravel().tolist()
+
+
+@pytest.mark.parametrize("is_renamed", [True, False])
+def test_what_is_typed_during_a_new_name_belongs_to_the_photo(app, page, renaming, is_renamed):
+    path = app.library.folder / "Garden.tif"
+    images.write(path, np.arange(12, dtype=np.uint8).reshape(3, 4, 1).repeat(3, 2), None, "tiff")
+    app.library.look_again()
+    app.emit_photos()
+    details = page.locator(".details")
+    details.get_by_label("Taken").fill("1974")
+    tags = details.get_by_role("textbox", name="Tags")
+    tags.click()
+    page.keyboard.type("Oma")
+    page.keyboard.press("Enter")
+    details.get_by_role("textbox", name="Note").fill("At the lake")
+    page.get_by_role("button", name="Turn photo right").click()
+    page.wait_for_timeout(700)  # until it would have been sent
+    page.get_by_role("button", name="Next photo").click()
+    expect(page.locator(".toolbar b")).to_have_text("House.tif")
+    details.get_by_label("Taken").fill("1980")
+    page.keyboard.press("Tab")
+    renaming(is_renamed=is_renamed)
+    name = "Rome" if is_renamed else "Garden"
+
+    def shown() -> dict:
+        shown = photos(app).values()
+        return {one["name"]: (one["taken"], one["note"], one["tags"]) for one in shown}
+
+    nothing = ("", "", [])
+    wanted = {name: ("1974", "At the lake", ["Oma"]), "House": ("1980", "", []), "Lake": nothing}
+    until(lambda: shown() == wanted, "something is lost or at the wrong photo")
+    turned = np.rot90(np.arange(12).reshape(3, 4), -1).ravel().tolist()
+    until(lambda: pixels(app, name) == turned, "it is not turned")
+    wait(app)
+    expect(page.locator(".toolbar b")).to_have_text("House.tif")
+    page.get_by_role("button", name="Previous photo" if not is_renamed else "Next photo").click()
+    if is_renamed:  # Lake is between them
+        page.get_by_role("button", name="Next photo").click()
+    expect(page.locator(".toolbar b")).to_have_text(f"{name}.tif")
+    expect(details.locator(".chip")).to_have_text(["Oma"])
+
+
+def test_the_photo_stays_open_with_what_is_being_typed(app, page, renaming):
+    details = page.locator(".details")
+    taken = details.get_by_label("Taken")
+    taken.fill("Oma 19")
+    page.keyboard.press("Tab")  # is refused later
+    note = details.get_by_role("textbox", name="Note")
+    note.click()
+    page.keyboard.type("At the ")
+    renaming()
+    until(lambda: "Rome" in photos(app), "it has no new name")
+    page.wait_for_timeout(300)
+    expect(note).to_be_focused()
+    page.keyboard.type("lake")
+    page.keyboard.press("Tab")
+    until(lambda: photos(app)["Rome"]["note"] == "At the lake", "the note is lost")
+    expect(page.locator(".toolbar b")).to_have_text("Rome.tif")
+    expect(taken).to_have_value("Oma 19")
+    expect(details.get_by_role("alert")).to_contain_text("For example 1965")
+    assert photos(app)["House"]["note"] == photos(app)["Lake"]["note"] == ""
+
+
+def test_a_new_name_whose_answer_is_lost(app, page):
+    for number, name in enumerate(("Garden", "House"), 1):
+        put(app, name, number)
+    app.emit_photos()
+    tile(page, "Garden").click()
+    page.keyboard.press("i")
+    lost = []
+
+    def lose(route) -> None:
+        if route.request.method != "PATCH" or lost:
+            return route.continue_()
+        lost.append(route.fetch())  # the app has done it
+        return route.abort()
+
+    page.route("**/api/photos/**", lose)
+    details = page.locator(".details")
+    details.get_by_role("textbox", name="Name", exact=True).fill("Rome")
+    page.keyboard.press("Tab")
+    details.get_by_label("Taken").fill("1974")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(2000)  # the requests only go on while this waits
+    until(lambda: photos(app).get("Rome", {}).get("taken") == "1974", "the date is lost")
+    expect(page.locator(".toolbar b")).to_have_text("Rome.tif")
+    expect(page.locator("#snackbar").get_by_text("no longer")).to_have_count(0)
 
 
 @pytest.mark.parametrize("name", ["Name", "Taken", "Note"])

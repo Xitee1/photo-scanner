@@ -170,6 +170,7 @@ const savePhoto = (name, change, onError) => {
     .finally(() => {
       known.open -= 1;
       unsaved.splice(unsaved.indexOf(entry), 1);
+      if (turns.size) sendTurns();
     });
 };
 
@@ -185,31 +186,96 @@ function showEntered() {
   }
 }
 
+/**
+ * Photos that get another name, by the one until now. Whatever is not sent yet belongs to the same
+ * photo, so it waits for the answer. ``isOpen`` is false if nobody knows whether it has worked.
+ */
+const renames = new Map();
+const RENAME_TRIES = 20; // until the photos tell whether it has worked
+
+/** The new names are often there before the answer. */
+function followRenames(photos) {
+  for (const [from, { to, version, isOpen }] of renames) {
+    const photo = photos.find(({ name }) => name === to);
+    const isGone = !photos.some(({ name }) => name === from);
+    if (photo && isGone && (isOpen || photo.version === version)) followRename(from, to);
+  }
+}
+
+/** Everything here that has the old name of a photo gets the new one. */
+function followRename(from, to) {
+  renames.delete(from);
+  if (from === to) return;
+  const followFile = (file) => file && titleOf(to) + file.slice(titleOf(from).length);
+  for (const entry of unsaved) if (entry.name === from) entry.name = to;
+  if (entered.has(from)) entered.set(to, entered.get(from));
+  entered.delete(from);
+  for (const [key, entry] of [...turns]) {
+    if (entry.name !== from) continue;
+    turns.delete(key);
+    Object.assign(entry, { name: to, file: followFile(entry.file) });
+    turns.set(turnKey(to, entry.file), entry);
+  }
+  const photo = server.photos.find(({ name }) => name === from);
+  if (photo) {
+    Object.assign(photo, { name: to, sidecar: followFile(photo.sidecar) });
+    for (const entry of [photo.master, ...photo.scans, ...photo.notes])
+      if (entry) entry.file = followFile(entry.file);
+  }
+  if (view.photo === from) Object.assign(view, { photo: to, file: followFile(view.file) });
+  if (view.seen === from) view.seen = to;
+  if (view.anchor === from) view.anchor = to;
+  if (view.selection.delete(from)) view.selection.add(to);
+  if (view.edit?.names) view.edit.names = view.edit.names.map((name) => (name === from ? to : name));
+}
+
 const DRIVE_TROUBLE = ['drive_full', 'not_changed', 'unsettled'];
 
 /** Nothing that was typed gets lost while the app or the drive cannot be reached. */
 async function sendChange(entry, onError) {
-  const { name, change } = entry;
+  const { change } = entry;
+  if (change.name) {
+    // A turn that is on its way must not come after the new name.
+    while ([...turns.values()].some((one) => one.name === entry.name && one.isSending))
+      await new Promise((go) => setTimeout(go, 50));
+  }
+  let tries = 0;
   for (;;) {
     await whenConnected();
+    const { name } = entry; // it may have got another one
+    if (change.name && !renames.get(name)?.isOpen) {
+      const { version } = server.photos.find((photo) => photo.name === name) ?? {};
+      const to = inside(name.split('/').slice(0, -1).join('/'), change.name);
+      renames.set(name, { to, version, isOpen: true });
+    }
     let isRefused = false;
     let pause = 500; // that the connection is lost is noticed a moment later
     const refused = (reason, key) => {
+      // The photos tell soon whether it has got its new name, although no answer has come.
+      const isUnsure = renames.has(name) && (!change.name || entry.isRepeated);
+      if (key === 'unknown_photo' && isUnsure && (tries += 1) < RENAME_TRIES) return;
       if (DRIVE_TROUBLE.includes(key) && !change.name) {
         if (!entry.reason) showMessage(reason);
         entry.reason = `${t('not_yet')} ${reason}`;
-        if (view.photo === name && 'taken' in change) refuse('taken', change.taken)(entry.reason);
+        if (view.photo === entry.name && 'taken' in change)
+          refuse('taken', change.taken)(entry.reason);
         pause = 5000;
         return render();
       }
       isRefused = true;
-      (onError ?? showMessage)(reason);
+      if (key === 'unsettled' && renames.has(name)) renames.get(name).isOpen = false;
+      else renames.delete(name); // it has its old name
+      if (onError) onError(reason, entry.name);
+      else showMessage(reason);
     };
     const saved = await api('PATCH', photoPath(name), change, refused);
+    if (saved && change.name) followRename(name, saved.name);
+    else if (saved) renames.delete(name); // it still has this name
     if (saved !== undefined || isRefused) {
-      if (entry.reason && view.photo === name && !isRefused) delete view.wrong.taken;
+      if (entry.reason && view.photo === entry.name && !isRefused) delete view.wrong.taken;
       return saved;
     }
+    entry.isRepeated = true;
     await new Promise((go) => setTimeout(go, pause));
   }
 }
@@ -291,6 +357,7 @@ function receive({ type, ...data }) {
     view.folder ??= data.folder;
     if (data.folder !== view.folder) return; // it was left meanwhile
     if (data.nearest !== data.folder) return leaveGoneFolder(data.nearest);
+    followRenames(data.photos);
     const before = currentPhoto();
     const known = new Set(server.photos.map(({ name }) => name));
     const hadPending = server.pending.length > 0;
@@ -968,6 +1035,8 @@ async function sendTurns() {
     const photo = server.photos.find((other) => other.name === name);
     if (!photo) turns.delete(key);
     if (!photo || sent || isSending || photo.busy) continue;
+    // The name may change, and nothing can be entered while the picture is being turned.
+    if (unsaved.some((change) => change.name === name)) continue;
     if (open % 360 === 0) {
       turns.delete(key);
       continue;
@@ -975,7 +1044,7 @@ async function sendTurns() {
     Object.assign(entry, { isSending: true, sent: open, open: 0 });
     const done = await api('POST', `${photoPath(name)}/turn`, { degrees: open, file });
     entry.isSending = false;
-    if (done === undefined) turns.delete(key);
+    if (done === undefined) turns.delete(turnKey(entry.name, entry.file));
   }
   render();
 }
@@ -2625,8 +2694,8 @@ function setTags(tags) {
   const saved = savePhoto(name, { tags }); // shown at once, saved one after the other
   render();
   saved.then((result) => {
-    const photo = server.photos.find((other) => other.name === name);
-    if (result === undefined && photo?.tags === tags) photo.tags = before;
+    const photo = server.photos.find((other) => other.tags === tags); // it may have another name
+    if (result === undefined && photo) photo.tags = before;
     render();
   });
 }
@@ -2710,7 +2779,6 @@ function showMain(main) {
     update(main, `<div class="photo">${freshener()}</div>`);
     return showFreshened();
   }
-  if (!photo && view.isRenaming) return; // the new name comes in a moment
   if (!photo && loaded) Object.assign(view, { photo: null, file: null, edit: null });
   if (view.glass && !view.edit) {
     document.body.classList.remove('details-open');
@@ -3659,7 +3727,8 @@ const actions = {
     const typed = $('.details [name="note"]').value.trim();
     const note = [typed, text].filter(Boolean).join('\n');
     const done = await savePhoto(name, { note });
-    if (done !== undefined) await dismissText(name, file);
+    if (done !== undefined)
+      await dismissText(done.name, titleOf(done.name) + file.slice(titleOf(name).length));
   },
   'dismiss-text': (file) => dismissText(view.photo, file),
   'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
@@ -3889,15 +3958,10 @@ document.addEventListener('change', async ({ target }) => {
     const { photo } = view;
     delete view.wrong[name];
     if (name === 'name' && !hasName(name, value)) return render();
-    view.isRenaming = name === 'name';
-    const change = { [name]: value.trim() };
-    const result = await savePhoto(photo, change, (reason) => {
+    await savePhoto(photo, { [name]: value.trim() }, (reason, photo) => {
       if (view.photo === photo && CHECKED.includes(name)) refuse(name, value)(reason);
       else showMessage(reason);
     });
-    view.isRenaming = false;
-    if (result && result.name !== photo && view.photo === photo)
-      open(result.name, view.file?.replace(titleOf(photo), titleOf(result.name)) ?? null);
     $('#main').source = null;
   }
   render();
