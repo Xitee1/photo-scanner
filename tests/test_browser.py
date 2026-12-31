@@ -792,6 +792,9 @@ def test_the_arrows_keep_the_order_while_dates_are_entered(app, page, album):
     step("Previous", "Rome", "foto-0058")  # although it has a date now
     put(app, "foto-0061")
     app.delete_photos(["foto-0057"])
+    app.show_photos()
+    app.emit({"type": "message", "key": "described"})  # comes after the photos
+    expect(page.locator("#snackbar")).to_contain_text("Saved")
     step("Previous", "foto-0056")
     step("Next", "foto-0058", "Rome", "foto-0060", "foto-0061")
     expect(page.get_by_role("button", name="Next photo")).to_have_count(0)
