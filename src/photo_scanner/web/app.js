@@ -1102,7 +1102,11 @@ function openPath() {
       })
     : '';
   const tools = `${review}${add}${trash}${view.folder ? folderMenu() : ''}`;
-  return pathRow(view.folder ?? '', 'folder', tools) + progress;
+  const { length: total } = server.photos;
+  const n = isFiltered() ? server.photos.filter(isFound).length : total;
+  const text = n < total ? 'count_found' : total === 1 ? 'count_one' : 'count';
+  const count = total ? `<span class="count caption">${t(text, { n, total })}</span>` : '';
+  return pathRow(view.folder ?? '', 'folder', count + tools) + progress;
 }
 
 const folderMenu = () => `<div class="menu-place">

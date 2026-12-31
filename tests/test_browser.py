@@ -408,6 +408,19 @@ def test_a_question_deletes_only_what_it_is_about(app, page):
     assert len(photos(app)["foto-0001"]["notes"]) == 1
 
 
+def test_deletes_the_selected_photos_with_the_keyboard(app, page, album):
+    expect(page.locator(".count")).to_have_text("60 photos")
+    for n in (0, 1):
+        page.get_by_role("button", name="Select", exact=True).nth(n).click()
+    page.keyboard.press("Delete")
+    question = page.get_by_role("alertdialog")
+    expect(question).to_contain_text("Delete 2 photos?")
+    question.get_by_role("button", name="Delete").click()
+    expect(page.locator(".count")).to_have_text("58 photos")
+    page.locator("#search").fill("foto-001")
+    expect(page.locator(".count")).to_have_text("10 of 58 photos")
+
+
 def test_describes_all_photos_at_once(app, page, album):
     app.update_photo("foto-0002", taken="1965")
     page.keyboard.press("Control+a")

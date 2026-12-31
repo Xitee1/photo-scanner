@@ -1069,6 +1069,11 @@ input[type='range'] {
   width: 20px;
   height: 20px;
 }
+.count {
+  flex: none;
+  padding: 0 8px;
+  line-height: 40px;
+}
 /* Raw scans */
 .path.review {
   flex-wrap: wrap;
