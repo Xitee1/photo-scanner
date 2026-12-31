@@ -1,16 +1,17 @@
 """What is different on a network drive, without needing one."""
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
-from photo_scanner import changes
+from photo_scanner import changes, images, service
 from photo_scanner.library import Library
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.conftest import until
-from tests.test_service import draw_photo, scan, state, wait
+from tests.test_service import draw_photo, scan, state, troubles, wait
 
 app = drawn.app  # the fixture
 SECOND = 10**9
@@ -156,3 +157,84 @@ def test_connection_to_the_drive_is_lost(app, monkeypatch):
     app.look_at_library()
     until(lambda: app.is_open)
     assert not app.wrong and len(app.photos_state("")["photos"]) == 1
+
+
+def full(monkeypatch, app: Service) -> list[str]:
+    """The disk of the computer is full as long as there is something in the list."""
+    failing, put = ["all"], app._shelf.put
+
+    def put_or_fail(scan: object) -> None:
+        if failing:
+            raise OSError(28, "No space left on device")
+        put(scan)
+
+    monkeypatch.setattr(app._shelf, "put", put_or_fail)
+    return failing
+
+
+def test_warns_as_soon_as_a_scan_is_only_in_the_memory(app, monkeypatch):
+    gate, write = threading.Event(), images.write
+    monkeypatch.setattr(images, "write", lambda *args: gate.wait(30) and write(*args))
+    full(monkeypatch, app)
+    passes = []
+    monkeypatch.setattr(
+        service.finding,
+        "passes",
+        lambda found, gap: passes.append(found) or [[one] for one in found],
+    )
+    drawn.lay_together(app, (draw_photo(), 40, 60, 0), (draw_photo(seed=7), 140, 200, 0))
+    app.request(Request("photo"))
+    until(lambda: app._unsaved and app.scanner_state()["phase"] == "idle")
+    assert not app._late() and troubles(app) == ["not_safe"]  # it is still being saved
+    assert not app.scanner_state()["ready"]  # so nobody places the next print
+    gate.set()
+    wait(app)
+    assert len(passes[0]) == 2 and len(app.library.photos()) == 1  # the other one was left out
+    assert troubles(app) == []
+
+
+def test_warning_ends_when_there_is_space_again(app, monkeypatch):
+    failing, write = full(monkeypatch, app), images.write
+
+    def away(*args: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(images, "write", away)
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    assert "not_safe" in troubles(app)
+    failing.clear()
+    app.try_again()
+    wait(app)
+    assert troubles(app) == ["not_saved"]  # but it is on the computer now
+    monkeypatch.setattr(images, "write", write)
+    app.try_again()
+    wait(app)
+    assert troubles(app) == [] and len(app.library.photos()) == 1
+
+
+@pytest.mark.parametrize("end", ["no picture", "half a picture", "no record", "broken record"])
+def test_app_ended_while_a_scan_was_kept(app, monkeypatch, end):
+    def away(*args: object) -> None:
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "write", away)
+        app.scanner.lay(draw_photo(), 0)
+        scan(app, "photo")
+    shelf = app._shelf._folder
+    (picture,), (record,) = shelf.glob("*.npy"), shelf.glob("*.json")
+    if end == "no picture":
+        picture.unlink()
+    elif end == "half a picture":
+        picture.write_bytes(picture.read_bytes()[:5000])
+    elif end == "no record":
+        record.unlink()
+    else:
+        record.write_text("{")
+    for expected in (["scan_broken"], []):  # it is only told once
+        again = Service(lambda event: None)
+        drawn.connect(again, drawn.LINEAR)
+        assert again.open_library() and troubles(again) == expected and not again._late()
+    assert not [path for path in shelf.iterdir() if path.is_file()]
+    assert list((shelf / "broken").iterdir())

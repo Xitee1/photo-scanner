@@ -196,7 +196,7 @@ def test_nothing_is_lost(app, monkeypatch, tmp_path, name, how):
         wait(one)  # nothing goes on without power
         used = steps.go_right()
         shelf = tmp_path / f"config {number}" / "unsaved"
-        is_kept = any(shelf.glob("[!.]*.json"))
+        is_kept = any(shelf.glob("[!.]*.npy"))  # its record was written before
         if how == "cut twice":  # also while it cleans up, everywhere in the course of the test
             steps.go_wrong("cut", 1 + number * 5 % 13)
             with contextlib.suppress(Cut):

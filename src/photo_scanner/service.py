@@ -86,7 +86,7 @@ RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 # What the scan before the next one has met with, it stays visible until then
-LASTING = {"too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
+LASTING = {"scan_broken", "too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
 WAITING = {"not_saved", "not_safe", "scan_waits"}  # as long as there are such scans
 # Parts of what the drivers say, and what helps then
 FAULTS = {
@@ -1191,7 +1191,7 @@ class Service:
 
     def _tell(self, error: RequestError) -> None:
         """Say why something was not possible."""
-        if error.key in LASTING:
+        if error.key in LASTING | WAITING:
             self._warn(error.key, **error.params)
         else:
             self._message(error.key, **error.params)
@@ -1206,9 +1206,10 @@ class Service:
     def _end_warnings(self) -> None:
         """Nobody has to worry about scans any more once all of them are saved."""
         with self._lock:
-            if not self._late():
-                still = [trouble for trouble in self._troubles if trouble["key"] not in WAITING]
-                self._troubles = still
+            scans = [*self._unsaved.values(), *self._unassigned.values()]
+            over = {"not_safe"} if all(scan.is_kept for scan in scans) else set()
+            over |= WAITING if not self._late() else set()
+            self._troubles = [one for one in self._troubles if one["key"] not in over]
 
     def _ask(self, keys: list[str], request: Request, seen: Seen) -> None:
         """End the scan here, until somebody says that it shall go on."""
@@ -1392,9 +1393,7 @@ class Service:
         if not self.scanner.is_ready or (request.seen and not self._is_seen_here(request)):
             raise RequestError("not_connected")
         with self._lock:
-            scans = [*self._unsaved.values(), *self._unassigned.values()]
-            if not all(scan.is_kept for scan in scans):
-                raise RequestError("not_safe")  # another one would be in danger as well
+            self._check_safe()
             if request.kind != "setup":
                 self.look_at_library()
                 if self.wrong:
@@ -1433,6 +1432,13 @@ class Service:
                 self.emit(self.scanner_state())
                 raise
             self.request(request, is_waiting=True)
+
+    def _check_safe(self) -> None:
+        """No new scan as long as there is one only in the memory, it would be in danger as well."""
+        with self._lock:
+            scans = [*self._unsaved.values(), *self._unassigned.values()]
+            if not all(scan.is_kept for scan in scans):
+                raise RequestError("not_safe")
 
     def _with_folder(self, request: Request) -> Request:
         """A photo must not land in another folder than the one that is shown."""
@@ -1644,6 +1650,7 @@ class Service:
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
             self._recognising.submit(lambda: recent.extend(self._recent_photos(request.folder)))
         for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
+            self._check_safe()
             progress = self._progress(areas, index)
             samples = self._scan(area, dpi, options.color, options.depth, progress)
             for photo in sorted(group, key=lambda p: p.left):
@@ -1668,6 +1675,7 @@ class Service:
                 if photo in cut_off:
                     entry["cut_off"] = True
                 self._take(request, part, entry, options, recent, run)
+        self._check_safe()  # otherwise the next print would be placed
 
     @staticmethod
     def _first_look(image: np.ndarray) -> int:
@@ -1896,7 +1904,8 @@ class Service:
             request.replaces,
             others=list(request.others),
         )
-        self._keep(scan)  # before anything can fail
+        if not self._keep(scan):  # before anything can fail
+            self._warn("not_safe")
         pictures = self.previews.make(image, tuple(entry["dpi"]))
         with self._lock:
             if scan.kind != "note":
@@ -2051,6 +2060,7 @@ class Service:
             for scan in [*self._unassigned.values(), *self._unsaved.values()]:
                 if not scan.is_noted:
                     self._keep(scan)
+            self._end_warnings()
             self._shelf.tidy()
             self._check_open()
             self.library.changes.settle()
@@ -2251,6 +2261,10 @@ class Service:
                 self._resume_scan(scan)
             except Exception as error:  # the others can still be saved
                 self._wait_with(scan, error)
+        if self._shelf.broken:
+            self._shelf.broken.clear()
+            if "interrupted" not in [trouble["key"] for trouble in self._troubles]:
+                self._warn("scan_broken")  # the other one says the same
 
     def _resume_scan(self, scan: Unsaved) -> None:
         self._check_open()

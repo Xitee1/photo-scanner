@@ -4,6 +4,7 @@ They wait on the disk of the computer, because the folder with the photos may be
 memory, and nothing gets lost if the app is ended before they have got their files.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -49,6 +50,7 @@ class Shelf:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
         self.left: set[int] = set()  # are saved, but could not be removed here yet
+        self.broken: list[str] = []  # names of files that were not complete, they are put aside
 
     def put(self, scan: Unsaved) -> None:
         """Also to change what is known about it."""
@@ -56,6 +58,9 @@ class Shelf:
         make_folder(self._folder)
         details = {k: v for k, v in vars(scan).items() if k not in PASSING}
         path = self._folder / f"{scan.version}.npy"
+        record = path.with_suffix(".json")
+        # Comes first, so there never is a picture that nobody knows anything about.
+        write_safely(record, json.dumps(details))
         if not scan.is_kept:
             try:
                 with path.open("wb") as file:
@@ -65,9 +70,8 @@ class Shelf:
                 own(path)
             except OSError:  # it would only take the space that others need
                 path.unlink(missing_ok=True)
+                record.unlink(missing_ok=True)
                 raise
-        # Comes last, so the picture belonging to it is complete.
-        write_safely(self._folder / f"{scan.version}.json", json.dumps(details))
         scan.is_noted = True
         if not scan.is_kept:  # the memory gets free
             scan.image, scan.is_kept = np.load(path, mmap_mode="r"), True
@@ -102,5 +106,20 @@ class Shelf:
                     others = details.get("others", [])  # those of earlier versions were lists
                     details["others"] = [one for one in others if isinstance(one, str)]
                     yield Unsaved(image=image, **details | {"is_kept": True, "is_noted": True})
-            except (OSError, ValueError, TypeError, KeyError) as error:
+            except (ValueError, TypeError, KeyError, EOFError, FileNotFoundError) as error:
+                self._put_aside(path, path.with_suffix(".npy"), reason=error)
+            except OSError as error:  # it may be readable the next time
                 log.warning("cannot read %s: %s", path, error)
+        for path in self._folder.glob("[!.]*.npy"):
+            if not path.with_suffix(".json").exists():
+                self._put_aside(path, reason="nothing is known about it")
+
+    def _put_aside(self, *paths: Path, reason: object) -> None:
+        """The app has ended while a scan was written. Somebody may still want to look at it."""
+        log.warning("%s is not complete: %s", paths[0], reason)
+        self.broken.append(paths[0].name)
+        with contextlib.suppress(OSError):
+            make_folder(self._folder / "broken")
+            for path in paths:
+                if path.exists():
+                    path.rename(self._folder / "broken" / path.name)

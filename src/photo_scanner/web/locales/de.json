@@ -312,6 +312,7 @@
   "message_not_saved": "Der Ordner lässt sich gerade nicht beschreiben. Der Scan ist auf dem Rechner gesichert und wird gespeichert, sobald es wieder geht.",
   "message_not_safe": "Der Scan ließ sich nirgends speichern. Beende die App nicht und schaffe Platz, sonst geht er verloren.",
   "message_scan_waits": "„{folder}“ gibt es nicht mehr. Der Scan ist auf dem Rechner gesichert und wird gespeichert, sobald es den Ordner wieder gibt.",
+  "message_scan_broken": "Die App wurde beendet, während ein Scan gesichert wurde. Fehlt das zuletzt gescannte Foto, scanne es noch einmal.",
   "message_low_memory": "Gerade ist zu wenig Arbeitsspeicher frei. Der Master wird berechnet, sobald genug frei ist.",
   "message_too_large": "Für den Master von {name} sind etwa {need} GB Arbeitsspeicher nötig, die App bekommt aber nur {most} GB.",
   "message_only_scan": "Das ist der einzige Scan von {name}.",

@@ -312,6 +312,7 @@
   "message_not_saved": "The folder cannot be written right now. The scan is safe on the computer and will be saved as soon as this is possible again.",
   "message_not_safe": "The scan could not be saved anywhere. Do not end the app and make some space, otherwise it is lost.",
   "message_scan_waits": "“{folder}” no longer exists. The scan is safe on the computer and will be saved as soon as the folder is there again.",
+  "message_scan_broken": "The app ended while a scan was being kept. If the photo that you scanned last is missing, scan it again.",
   "message_low_memory": "There is too little free memory right now. The master will be calculated as soon as there is enough.",
   "message_too_large": "The master of {name} needs about {need} GB of memory, but the app only gets {most} GB.",
   "message_only_scan": "This is the only scan of {name}.",
