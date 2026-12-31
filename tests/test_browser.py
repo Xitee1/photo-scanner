@@ -566,6 +566,7 @@ def test_what_is_typed_without_a_connection_is_saved_later(app, page):
     for seed in (1, 2):
         put(app, f"foto-000{seed}", seed)
     page.reload()
+    sort_by(page, "Name")
     tile(page, "foto-0001").click()
     page.keyboard.press("i")
     is_down = True
@@ -598,8 +599,8 @@ def test_what_is_typed_without_a_connection_is_saved_later(app, page):
 @pytest.fixture
 def album(app, page):
     """A folder with many finished photos. They have a size like all from the app, otherwise the
-    rows change whenever another preview is there. They were scanned together, so they are sorted by
-    their names."""
+    rows change whenever another preview is there. They were scanned together, so the last name
+    comes first."""
     for n in range(1, 61):
         name = f"foto-{n:04}"
         entry = {"file": f"{name}-1.tif", "scanned": "2026-12-01 10:00:00", "position_mm": [n, 1]}
@@ -654,7 +655,7 @@ def sort_by(page, name: str) -> None:
 def test_sorts_the_photos(app, page, mixed):
     button, reverse = page.locator(".sort > .button"), page.get_by_role("button", name="Reverse")
     expect(button).to_have_text("Last scanned")
-    expect_order(page, 4, 5, 1, 2, 3)
+    expect_order(page, 4, 5, 1, 3, 2)
     reverse.click()
     expect_order(page, 2, 3, 1, 5, 4)
     sort_by(page, "Date taken")
@@ -676,20 +677,20 @@ def test_everything_follows_the_order(app, page, mixed):
     page.locator("#search").fill("")
     title = page.locator(".toolbar b")
     tile(page, "foto-0004").click()
-    for n in (5, 1, 2):
+    for n in (5, 1, 3):
         page.keyboard.press("ArrowRight")
         expect(title).to_have_text(f"foto-{n:04}.tif")
     page.keyboard.press("ArrowLeft")
     expect(title).to_have_text("foto-0001.tif")
     page.keyboard.press("Delete")
     page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
-    expect(title).to_have_text("foto-0002.tif")
+    expect(title).to_have_text("foto-0003.tif")
     page.keyboard.press("Escape")
-    expect_order(page, 4, 5, 2, 3)
+    expect_order(page, 4, 5, 3, 2)
     page.get_by_role("button", name="Select", exact=True).nth(0).click()
     page.get_by_role("button", name="Select", exact=True).nth(2).click(modifiers=["Shift"])
     expect(page.locator(".item.selected .name")).to_have_text(
-        ["foto-0004", "foto-0005", "foto-0002"]
+        ["foto-0004", "foto-0005", "foto-0003"]
     )
 
 
@@ -709,17 +710,17 @@ def in_view(photo) -> bool:
 def test_goes_back_to_the_same_place(page, album):
     album.evaluate("area => area.scrollTo(0, 700)")
     until(lambda: top(album) == 700, "it does not scroll")
-    tile(page, "foto-0030").evaluate("tile => tile.click()")
+    tile(page, "foto-0031").evaluate("tile => tile.click()")
     page.keyboard.press("Escape")
-    expect(tile(page, "foto-0030")).to_be_visible()
+    expect(tile(page, "foto-0031")).to_be_visible()
     assert top(album) == pytest.approx(700, abs=1)
-    tile(page, "foto-0030").evaluate("tile => tile.click()")
-    for n in range(31, 61):  # go on from photo to photo
+    tile(page, "foto-0031").evaluate("tile => tile.click()")
+    for n in range(30, 0, -1):  # go on from photo to photo
         page.keyboard.press("ArrowRight")
         expect(page.locator(".toolbar b")).to_have_text(f"foto-{n:04}.tif")
     page.go_back()
-    expect(tile(page, "foto-0060")).to_be_visible()
-    assert in_view(tile(page, "foto-0060"))
+    expect(tile(page, "foto-0001")).to_be_visible()
+    assert in_view(tile(page, "foto-0001"))
 
 
 def test_goes_back_to_the_same_place_among_folders(app, page):
@@ -854,8 +855,8 @@ def test_a_picture_from_elsewhere_is_shown_as_a_whole(app, page):
 
 def test_tiles_show_the_date(app, page, album):
     height = page.locator(".item").first.bounding_box()["height"]
-    app.update_photo("foto-0001", taken="1960–1965")
-    app.update_photo("foto-0002", taken="04.1996")
+    app.update_photo("foto-0060", taken="1960–1965")
+    app.update_photo("foto-0059", taken="04.1996")
     expect(page.locator(".item").nth(0)).to_contain_text("1960–1965")
     expect(page.locator(".item").nth(1)).to_contain_text("April 1996")
     assert page.locator(".item").first.bounding_box()["height"] == height
@@ -876,7 +877,7 @@ def test_a_filter_takes_photos_out_of_the_selection(app, page, album):
     for n in (0, 1):
         page.get_by_role("button", name="Select", exact=True).nth(n).click()
     expect(page.locator(".selection")).to_contain_text("2 selected")
-    app.update_photo("foto-0001", taken="1965")
+    app.update_photo("foto-0060", taken="1965")
     expect(page.locator(".selection")).to_contain_text("1 selected")
 
 
@@ -1225,16 +1226,16 @@ def test_empties_only_what_the_trash_has_shown(app, page):
 
 
 def test_goes_on_after_deleting(app, page, album):
-    tile(page, "foto-0002").click()
+    tile(page, "foto-0059").click()
     page.keyboard.press("Delete")
     expect(page.get_by_role("alertdialog")).to_contain_text("goes to the trash")
     page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
-    expect(page.locator(".toolbar b")).to_have_text("foto-0003.tif")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0058.tif")
     page.get_by_role("button", name="Previous photo").click()
-    expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0060.tif")
     expect(page.get_by_role("button", name="Previous photo")).to_have_count(0)
     page.keyboard.press("ArrowLeft")
-    expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0060.tif")
 
 
 # --- One photo --------------------------------------------------------------------------
@@ -1353,6 +1354,7 @@ def test_photos_are_ticked_off_one_after_the_other(app, page):
     app.emit_photos()
     items, signs = page.locator(".item"), page.locator(".item .badges .done")
     title, done = page.locator(".toolbar b"), page.get_by_role("button", name="Done", exact=True)
+    sort_by(page, "Name")
     page.get_by_role("button", name="Not done").click()
     expect(items).to_have_count(4)
     tile(page, "foto-0001").click()

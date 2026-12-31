@@ -1817,7 +1817,8 @@ function inOrder(photos) {
   return photos.toSorted((a, b) => {
     if (key === 'name') return sign * compareNames(a.name, b.name);
     const [one, other] = [a[key], b[key]];
-    if (one === other) return compareNames(a.name, b.name);
+    // Those that were scanned together have their numbers in the order of the scan.
+    if (one === other) return (key === 'scanned' ? sign : 1) * compareNames(a.name, b.name);
     if (!one || !other) return one ? -1 : 1;
     return one < other ? -sign : sign;
   });
@@ -1838,9 +1839,12 @@ function addToOrder(known) {
 /** Scans that belong to no photo yet are where a new one would be. */
 function withPending(photos) {
   const { prefix, digits } = server.settings;
-  const name = inside(view.folder, `${prefix}-${'9'.repeat(digits)}`);
-  const pending = server.pending.filter(isFirst);
-  return inOrder([...photos, ...pending.map((entry) => ({ taken: '', ...entry, name }))]);
+  const last = inside(view.folder, `${prefix}-${'9'.repeat(digits)}`);
+  const pending = server.pending.filter(isFirst).map((entry, n) => ({
+    ...{ taken: '', ...entry },
+    name: last + String(n).padStart(4, '0'),
+  }));
+  return inOrder([...photos, ...pending]);
 }
 
 /** The photos that can be stepped through, as they are in the overview. */
