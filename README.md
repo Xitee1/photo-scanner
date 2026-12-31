@@ -85,16 +85,17 @@ services:
       PUID: 1000 # owner of the files
       PGID: 1000
       TZ: Europe/Berlin
-      PHOTOS_LABEL: ~/Pictures # shown in the app
+      PHOTOS_LABEL: ~/Pictures/Photo-Scans # shown in the app
     volumes:
-      - ~/Pictures:/photos
+      - ~/Pictures/Photo-Scans:/photos
       - ./config:/config
       - /dev/bus/usb:/dev/bus/usb
     device_cgroup_rules:
       - "c 189:* rmw"
 ```
 
-Replace `~/Pictures` with the folder for your photos and start it:
+Replace `~/Pictures/Photo-Scans` with the folder for your scans and start it. The app shows every
+picture in this folder, so give it one of its own:
 
 ```sh
 docker compose up -d

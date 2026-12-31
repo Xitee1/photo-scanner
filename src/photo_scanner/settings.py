@@ -112,7 +112,7 @@ class ScannerSettings(BaseModel):
 
 
 class Settings(BaseModel):
-    folder: str = "Foto-Scans"
+    folder: str = ""  # below the one for the photos, empty for this one itself
     prefix: str = Field("foto", min_length=1)
     digits: int = Field(4, ge=3, le=5)
     file_format: FileFormat = "tiff-zlib"

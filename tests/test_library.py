@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 
-from photo_scanner import images
+from photo_scanner import images, settings
 from photo_scanner.library import Library
+from photo_scanner.service import Service
+from photo_scanner.settings import Settings
 
 
 @pytest.fixture
@@ -65,3 +67,22 @@ def test_files_are_lossless(tmp_path, file_format, suffix, channels):
     images.write(path, image, (2400, 1200), file_format)
     assert np.array_equal(images.read(path), image)
     assert images.read_dpi(path) == pytest.approx((2400, 1200), rel=1e-3)
+
+
+def test_saves_directly_in_the_mounted_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / ".config")
+    (tmp_path / "below").mkdir()
+    for name in ("a.tif", "below/b.tif"):
+        images.write(tmp_path / name, np.zeros((9, 9, 3), np.uint8), None, "tiff")
+    app = Service(lambda event: None)
+    assert app.library.folder == tmp_path
+    assert list(app.library.photos()) == ["a"]
+    app.delete_photos(["a"])
+    assert not app.library.photos() and list((tmp_path / ".trash").glob("*/a.tif"))
+    app.update_settings(app.settings.model_copy(update={"folder": "below"}))
+    assert list(app.library.photos()) == ["b"]
+    app.update_settings(Settings(folder=" "))
+    assert Service(lambda event: None).library.folder == tmp_path
+    (tmp_path / ".config" / "settings.yaml").write_text("folder: below\n")
+    assert Service(lambda event: None).library.folder == tmp_path / "below"

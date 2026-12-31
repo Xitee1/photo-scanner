@@ -8,6 +8,7 @@ One photo consists of these files:
     foto-0004.tif.xmp     sidecar with the note, rotation, crop and details of the scans
 """
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,7 +42,9 @@ class Library:
         self.suffix = suffix  # of new files
         self.unsaved: set[Path] = set()  # belong to a photo already, but are not written yet
         folder.mkdir(parents=True, exist_ok=True)
-        own(folder)
+        if folder.stat().st_uid == 0:  # also if Docker has made it
+            with contextlib.suppress(OSError):  # not every file system knows owners
+                own(folder)
         self.trash = Trash(folder)
 
     def photos(self) -> dict[str, Photo]:

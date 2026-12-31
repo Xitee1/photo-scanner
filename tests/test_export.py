@@ -84,7 +84,7 @@ def test_downloads_several_photos(client, service):
     service.library.write_sidecar("foto-0004", {"scans": [{"file": "foto-0004-1.tif"}]})
     names = ["Käfer", "foto-0002", "foto-0004"]
     archive = client.get("/api/download", params={"name": names})
-    assert "filename*=UTF-8''Foto-Scans.zip" in archive.headers["content-disposition"]
+    assert "filename*=UTF-8''photos.zip" in archive.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(archive.content)) as file:
         assert file.testzip() is None
         assert file.namelist() == ["Käfer.jpg", "foto-0002.jpg", "foto-0004.jpg"]

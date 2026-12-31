@@ -300,7 +300,7 @@ def _get_download(name: Annotated[list[str], Query()]) -> Response:
         if not file:
             raise HTTPException(404)
         return Response(file[1], media_type="image/jpeg", headers=_attachment(file[0]))
-    title = service.library.folder.name
+    title = Path(service.settings.folder).name or Path(FOLDER_LABEL).name or "photos"
     content = zip_file(files)
     return StreamingResponse(content, 200, _attachment(f"{title}.zip"), "application/zip")
 
