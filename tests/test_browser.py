@@ -10,9 +10,11 @@ import pytest
 import uvicorn
 from playwright.sync_api import Page, expect, sync_playwright
 
+from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import only_if
-from tests.test_service import draw_photo, wait
+from tests.test_folders import put
+from tests.test_service import draw_photo, lay_together, wait
 
 CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
@@ -87,6 +89,124 @@ def test_a_scan_becomes_a_photo(app, page):
     scan(page, app)
     tile(page, "foto-0001").click()
     expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+
+
+# --- Overview ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def album(app, page):
+    """A folder with many finished photos."""
+    for n in range(1, 61):
+        put(app, f"foto-{n:04}", 4 * n)
+    app.emit_photos()
+    expect(page.locator(".item")).to_have_count(60)
+    return page.locator("[data-scroll=grid]")
+
+
+def top(album) -> float:
+    return album.evaluate("area => area.scrollTop")
+
+
+def in_view(photo) -> bool:
+    return photo.evaluate("""tile => {
+        const [one, area] = [tile, tile.closest('[data-scroll]')]
+            .map((element) => element?.getBoundingClientRect());
+        if (!area) return false;  // it is being replaced
+        return one.top >= area.top && one.bottom <= area.bottom;
+    }""")
+
+
+def test_goes_back_to_the_same_place(page, album):
+    album.evaluate("area => area.scrollTo(0, 700)")
+    until(lambda: top(album) == 700, "it does not scroll")
+    tile(page, "foto-0030").evaluate("tile => tile.click()")
+    page.keyboard.press("Escape")
+    expect(tile(page, "foto-0030")).to_be_visible()
+    assert top(album) == pytest.approx(700, abs=1)
+    tile(page, "foto-0030").evaluate("tile => tile.click()")
+    for n in range(31, 61):  # go on from photo to photo
+        page.keyboard.press("ArrowRight")
+        expect(page.locator(".toolbar b")).to_have_text(f"foto-{n:04}.tif")
+    page.go_back()
+    expect(tile(page, "foto-0060")).to_be_visible()
+    assert in_view(tile(page, "foto-0060"))
+
+
+def test_new_scans_are_in_view(app, page, album):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    expect(tile(page, "foto-0061")).to_be_visible()
+    until(lambda: in_view(tile(page, "foto-0061")), "the new photo is not in view")
+    app.scanner.lay(draw_photo(seed=2), 0)
+
+    def look_at_others() -> None:
+        app.scanner.on_line = lambda: None
+        looked.wait(20)
+
+    looked = threading.Event()
+    app.scanner.on_line = look_at_others
+    page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
+    album.evaluate("area => area.scrollTo(0, 300)")
+    until(lambda: top(album) == 300, "it does not scroll")
+    looked.set()
+    expect(tile(page, "foto-0062")).to_have_count(1, timeout=30_000)
+    wait(app)
+    assert top(album) == 300
+
+
+def test_tiles_stay_while_others_change(app, page, album):
+    first = page.locator(".item").first
+    first.locator("img").evaluate("image => (image.isTheSame = true)")
+    app.update_photo("foto-0002", note="Oma")
+    expect(page.get_by_title("Oma")).to_be_visible()
+    page.locator("#zoom").fill("300")
+    page.get_by_role("button", name="Select", exact=True).nth(2).click()
+    assert first.locator("img").evaluate("image => image.isTheSame")
+
+
+def test_rows_are_filled_to_the_edge(page, album):
+    rows = album.evaluate("""area => Object.values(Object.groupBy(
+        [...area.querySelectorAll('.thumb')].map((e) => e.getBoundingClientRect()), ({ top }) => top
+    )).map((row) => [row.at(-1).right, new Set(row.map(({ height }) => height)).size])""")
+    right = album.evaluate("area => area.querySelector('.grid').getBoundingClientRect().right")
+    assert len(rows) > 5
+    for edge, heights in rows[:-1]:
+        assert edge == pytest.approx(right, abs=1) and heights == 1
+
+
+def test_a_filter_takes_photos_out_of_the_selection(app, page, album):
+    page.get_by_role("button", name="No date").click()
+    for n in (0, 1):
+        page.get_by_role("button", name="Select", exact=True).nth(n).click()
+    expect(page.locator(".selection")).to_contain_text("2 selected")
+    app.update_photo("foto-0001", taken="1965")
+    expect(page.locator(".selection")).to_contain_text("1 selected")
+
+
+def test_a_cut_off_photo_tells_why_it_is_to_be_checked(app, page):
+    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
+    scan(page, app)
+    page.get_by_role("button", name="To check (1)").click()
+    expect(page.locator(".to-check")).to_have_text("Cut off")
+    page.get_by_role("button", name="Edges are fine").click()
+    expect(page.locator(".item")).to_have_count(0)
+
+
+def test_an_open_photo_shows_only_its_own_scans(app, page, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    go_on = threading.Event()
+    recognise = app._recognise
+    monkeypatch.setattr(app, "_recognise", lambda *args: (go_on.wait(20), recognise(*args)))
+    app.scanner.lay(draw_photo(seed=2), 0)
+    app.request(Request("auto"))
+    until(lambda: app.photos_state()["pending"], "nothing is waiting")
+    page.wait_for_timeout(300)
+    expect(page.locator(".strip .tile")).to_have_count(4)  # master, scan, and two to add more
+    go_on.set()
+    wait(app)
 
 
 # --- Notes ------------------------------------------------------------------------------

@@ -1108,7 +1108,7 @@ def test_confirms_the_direction(app, monkeypatch):
     scan(app, "photo")
     before = state(app)["master"]
     assert before["check_turn"]
-    app.confirm_turn("foto-0001")
+    app.confirm("foto-0001", "turn")
     assert not app.is_working
     assert state(app)["master"] == before | {"check_turn": False}
     app.edit("foto-0001", 0, 2.5, before["crop_mm"])
@@ -1137,7 +1137,7 @@ def test_other_programs_notice_changed_entries(app, monkeypatch):
     assert is_noticed(app.update_photo, "foto-0001", None, None, "1965")
     assert not is_noticed(app.update_photo, "foto-0001", None, "Oma", "1965", [])
     assert is_noticed(app.describe, ["foto-0001"], "", "", ["Album"])
-    assert not is_noticed(app.confirm_turn, "foto-0001")
+    assert not is_noticed(app.confirm, "foto-0001", "turn")
 
 
 def set_time(path: Path, nanoseconds: int) -> os.stat_result:
@@ -1353,6 +1353,36 @@ def test_outlines_of_the_photos_that_were_found(app):
     app.scanner.on_line = app.stop
     scan(app, "photo")
     assert app.scanner_state()["outlines"] == []
+
+
+def test_a_photo_that_was_cut_off_is_marked(app):
+    whole = draw_photo(80, 60)
+    lay_together(app, (whole, 34, 100, 0))
+    scan(app, "auto")
+    assert state(app)["check"] == ["cut_off"]
+    width = state(app)["master"]["size_mm"][0]
+    lay_together(app, (whole, 100, 100, 0))
+    scan(app, "auto")
+    [photo] = photos(app).values()
+    assert photo["check"] == []
+    assert [entry["file"] for entry in photo["scans"]] == ["foto-0001-2.tif"]
+    assert photo["master"]["size_mm"][0] > width + 4
+    [replaced] = [event for event in app.events if event["key"] == "cut_off_replaced"]
+    app.undo(replaced["undo"])  # somebody wants to have both
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 2}
+
+
+def test_a_photo_that_was_cut_off_may_stay(app):
+    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
+    scan(app, "photo")
+    before = images.read(app.library.folder / "foto-0001.tif")
+    app.confirm("foto-0001", "cut_off")
+    assert state(app)["check"] == []
+    app.turn("foto-0001", 180)
+    wait(app)
+    assert state(app)["check"] == []
+    assert np.array_equal(images.read(app.library.folder / "foto-0001.tif"), np.rot90(before, 2))
 
 
 def test_tells_if_photos_are_too_close(app):

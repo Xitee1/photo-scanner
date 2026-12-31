@@ -8,7 +8,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 import uvicorn
@@ -523,9 +523,9 @@ def _post_split(name: str, body: SplitBody) -> None:
     service.split(name, body.file)
 
 
-@app.put("/api/photos/{name:path}/turn/confirmed", status_code=204)
-def _put_confirmed(name: str) -> None:
-    service.confirm_turn(name)
+@app.put("/api/photos/{name:path}/confirmed/{reason}", status_code=204)
+def _put_confirmed(name: str, reason: Literal["turn", "cut_off"]) -> None:
+    service.confirm(name, reason)
 
 
 @app.post("/api/photos/{name:path}/separate", status_code=202)

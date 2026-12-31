@@ -835,6 +835,7 @@ input[type='range'] {
 }
 .contents {
   overflow: auto;
+  scrollbar-gutter: stable; /* or the rows would have to be filled again */
   padding: 8px 20px 16px;
   display: flex;
   flex-direction: column;
@@ -1071,8 +1072,11 @@ input[type='range'] {
 .grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px 8px;
+  gap: 12px 8px;
   align-content: flex-start;
+}
+.grid:empty {
+  display: none;
 }
 .empty {
   margin: auto;
@@ -1080,11 +1084,14 @@ input[type='range'] {
   color: var(--on-surface-variant);
 }
 .item {
-  width: calc(var(--zoom) * var(--aspect, 1.4));
+  flex: none;
+  scroll-margin: 16px;
 }
 .thumb {
+  container-type: size;
   position: relative;
-  height: var(--zoom);
+  overflow: hidden;
+  height: var(--height);
   background: var(--surface-high);
 }
 .thumb .open {
@@ -1151,8 +1158,15 @@ input[type='range'] {
   gap: 4px;
   font-size: 12px;
   font-weight: 500;
-  filter: drop-shadow(0 0 2px #000c);
   pointer-events: none;
+}
+.badges > span {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  background: #303036b3;
 }
 .badges .icon {
   width: 18px;
@@ -1164,6 +1178,69 @@ input[type='range'] {
   align-items: center;
   padding: 4px 2px 0;
   height: 20px;
+}
+.item > .caption {
+  height: 16px;
+  padding: 4px 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Why somebody should look at a photo. Beside the button, a click opens it. */
+.to-check {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding-left: 6px;
+  background: #303036e6;
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+}
+.to-check > .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: #ffb870;
+}
+.to-check span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.to-check .icon-button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: inherit;
+  pointer-events: auto;
+}
+@container (max-width: 150px) {
+  .to-check {
+    letter-spacing: 0;
+  }
+  .to-check > .icon {
+    display: none;
+  }
+  .to-check .icon-button {
+    position: absolute;
+    right: 0;
+    border-radius: 0;
+    background: #303036;
+    opacity: 0;
+  }
+  .thumb:hover .to-check .icon-button,
+  .to-check .icon-button:focus-visible {
+    opacity: 1;
+  }
+}
+.to-check .icon-button .icon {
+  width: 18px;
+  height: 18px;
 }
 .name span {
   overflow: hidden;
@@ -1222,7 +1299,7 @@ input[type='range'] {
 .tile .busy {
   inset: 0;
   transform: none;
-  padding: 0 20%;
+  padding: 0 min(20%, 24px);
   border-radius: 0;
   background: #0000008c;
   display: grid;
@@ -1255,10 +1332,10 @@ img.missing {
 }
 @keyframes busy {
   from {
-    margin-left: -40%;
+    translate: -100%;
   }
   to {
-    margin-left: 100%;
+    translate: 250%;
   }
 }
 

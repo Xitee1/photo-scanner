@@ -14,6 +14,7 @@ from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import cv2
@@ -48,6 +49,7 @@ HIDDEN = ("file", "capture", "streaks")  # details of a scan that the browser do
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
+LOOK = ("size_mm",)  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
 ASSIGNED_KEPT = 50  # scans whose photos are remembered for those that follow them
@@ -157,6 +159,23 @@ def _suggested(sidecar: Sidecar) -> list[str]:
     return [
         day for day in dict.fromkeys(read) if day not in dismissed and not taken.startswith(day)
     ]
+
+
+def _to_check(sidecar: Sidecar) -> list[str]:
+    """What somebody should have a look at."""
+    scans = sidecar.get("scans", [])
+    reasons = {
+        "cut_off": any(entry.get("cut_off") and entry.get("used", True) for entry in scans),
+        "turn": sidecar.get("master", {}).get("check_turn", False),
+        "scan": any(entry.get("used") is False for entry in scans),
+        "date": bool(_suggested(sidecar)),
+    }
+    return [reason for reason, is_open in reasons.items() if is_open]
+
+
+def _accept_edges(sidecar: Sidecar) -> None:
+    for entry in sidecar.get("scans", []):
+        entry.pop("cut_off", None)
 
 
 def _texts(sidecar: Sidecar) -> tuple:
@@ -639,7 +658,10 @@ class Service:
                 "nearest": self.library.nearest(folder),  # another one if this one is gone
                 "folders": self.library.folders(folder),
                 "photos": [self._photo_state(photo) for photo in photos.values()],
-                "pending": [str(scan.version) for scan in pending],  # belong to no photo yet
+                "pending": [  # belong to no photo yet
+                    {"scan": str(scan.version), **{key: scan.entry.get(key) for key in LOOK}}
+                    for scan in pending
+                ],
                 "last": self._last_photos(folder),  # those of the last scan
                 "noted": self._photo_for_note(folder),
                 "trash": len(self.library.trash.keys(folder)),
@@ -717,6 +739,7 @@ class Service:
             "taken": sidecar.get("taken", ""),
             "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
             "suggested": _suggested(sidecar),
+            "check": ["unreadable"] if is_unreadable else _to_check(sidecar),
             "tags": sidecar.get("tags", []),
             "keep_scans": sidecar.get("keep_scans", False),
             "raws": self._raws_state(photo, sidecar),
@@ -1042,7 +1065,8 @@ class Service:
         self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
         if request.kind != "note" and any(one.is_unclear for one in prints):
             self._message("too_close")
-        if request.kind != "note" and any(one.sides for one in prints):
+        cut_off = {one.area for one in prints if one.sides and request.kind != "note"}
+        if cut_off:
             self._message("at_the_edge")
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
@@ -1076,11 +1100,15 @@ class Service:
                     "depth": min(options.depth, part.itemsize * 8),
                     "position_mm": [round(place.left, 2), round(place.top, 2)],
                 }
+                if request.kind != "note":
+                    entry["size_mm"] = [round(place.width, 1), round(place.height, 1)]
                 if place.bottom - photo.bottom < margin > photo.top - place.top:
                     whole = Area(place.left, area.top, place.width, area.height)
                     entry |= _streaks_of(_cut(samples, area, whole, dpi), whole, dpi, linear)
                 if entry["color"] == "color" and self.profile.capabilities.matrix:
                     entry["matrix"] = self.profile.capabilities.matrix
+                if photo in cut_off:
+                    entry["cut_off"] = True
                 self._take(request, part, entry, options, recent)
 
     def _choose(self, request: Request, preview: np.ndarray, wanted: dict[Area, Area]) -> Area:
@@ -1492,8 +1520,9 @@ class Service:
                     place = self._free_place(path)
                 change.add(temporary, place)
                 sidecar.setdefault("scans", []).append({"file": place.name, **entry})
-                if scan.kind == "scan" and not scan.is_new:
-                    sidecar["scans"][-1]["added"] = True
+                if not scan.is_new:
+                    how = "by_hand" if scan.kind == "scan" else "recognised"
+                    sidecar["scans"][-1]["added"] = how
                 if scan.is_new:
                     options = {
                         "cut_border": scan.options["cut_border"],
@@ -1764,9 +1793,9 @@ class Service:
                 if master.get("edited"):
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
             elif not (alignment := self._align(first, (path, small))) or (
-                entry.get("added") and not self._is_same(first[1], geometry, small)
+                entry.get("added") == "by_hand" and not self._is_same(first[1], geometry, small)
             ):
-                if not entry.get("added"):  # or it becomes a photo of its own
+                if entry.get("added") != "by_hand":  # or it becomes a photo of its own
                     self._message("scan_does_not_match", file=self.library.name(path))
                 return path.name
             check()
@@ -1913,12 +1942,13 @@ class Service:
                 save = self._make_master(name, files, check)
                 with self._lock:
                     check()
-                    strangers = save()
+                    judge = save()
                     self._made[name] = change
                     self._before.pop(name, None)
                     self._is_made(name)
-                    for file in strangers:
-                        self._leave(name, file)
+                    # If this is not possible, the scans stay where they are.
+                    with contextlib.suppress(OSError, RequestError):
+                        judge()
                 return
             except Exception as error:
                 for temporary in files.values():
@@ -1934,10 +1964,10 @@ class Service:
 
     def _make_master(
         self, name: str, files: dict[Path, Path], check: Callable[[], None]
-    ) -> Callable[[], list[str]]:
+    ) -> Callable[[], Callable[[], None]]:
         """Write the new files next to their places. Returns what puts them there.
 
-        This tells which new scans show another photo.
+        This returns what is to do after it, because of the scans that are new.
 
         ``files`` gets the new files by their places. ``check`` stops everything if it is in vain.
         """
@@ -1973,7 +2003,7 @@ class Service:
             },
         )
 
-        def save() -> list[str]:
+        def save() -> Callable[[], None]:
             master["bytes"] = files[master_path].stat().st_size
             # Everything else may have changed since, and new scans may have come.
             before = self.library.photo(name)
@@ -1981,7 +2011,7 @@ class Service:
             is_own = before.master and _is_own(before.master, now)
             known = {entry["file"] for entry in sidecar["scans"]}
             new = [entry for entry in now.get("scans", []) if entry["file"] not in known]
-            added = [entry for entry in sidecar["scans"] if entry.pop("added", False)]
+            added = {entry["file"]: entry.pop("added", None) for entry in sidecar["scans"]}
             now |= {"master": master, "scans": [*sidecar["scans"], *new]}
             with self._change() as change:
                 if before.master and is_own:
@@ -2000,7 +2030,7 @@ class Service:
             self._keep_plain(name, master_path, plain)
             self._emptied.pop(name, None)
             self._message("saved", file=self.library.name(master_path))
-            return [entry["file"] for entry in added if entry["used"] is False]
+            return lambda: self._judge(name, sidecar, added)
 
         return save
 
@@ -2344,10 +2374,13 @@ class Service:
         self.emit_photos()
 
     @_alone
-    def confirm_turn(self, name: str) -> None:
-        """The direction that was detected is right, the master stays as it is."""
+    def confirm(self, name: str, reason: Literal["turn", "cut_off"]) -> None:
+        """What was to be checked is right, the master stays as it is."""
         sidecar = self.library.read_sidecar(self._photo(name))
-        sidecar.setdefault("master", {})["check_turn"] = False
+        if reason == "turn":
+            sidecar.setdefault("master", {})["check_turn"] = False
+        else:
+            _accept_edges(sidecar)
         self.library.write_sidecar(name, sidecar)
         self.emit_photos()
 
@@ -2362,6 +2395,7 @@ class Service:
         automatic = master.get("automatic", {})
         edited = {"angle": angle, "crop_mm": crop} != automatic
         master.update(turn=turn % 360, check_turn=False, angle=angle, crop_mm=crop, edited=edited)
+        _accept_edges(sidecar)
         with self._change(masters=[name]) as change:
             self._put_sidecar(change, photo, sidecar)
         self._ask_rebuild(name)
@@ -3145,6 +3179,27 @@ class Service:
             self._ask_rebuild(one)
         self.emit_photos()
         return new_name
+
+    def _judge(self, name: str, sidecar: Sidecar, added: dict[str, str | None]) -> None:
+        """What new scans mean for a photo. ``added`` tells how every scan has come."""
+        for entry in sidecar["scans"]:
+            if added[entry["file"]] == "by_hand" and not entry["used"]:
+                self._leave(name, entry["file"])
+        used = [entry for entry in sidecar["scans"] if entry["used"]]
+        is_whole = any(added[one["file"]] and not one.get("cut_off") for one in used)
+        if is_whole and not sidecar["master"].get("edited"):
+            for entry in used:
+                if entry.get("cut_off"):
+                    self._replace_cut_off(name, entry["file"])
+
+    def _replace_cut_off(self, name: str, file: str) -> None:
+        """The photo was placed again, now as a whole."""
+        photo = self._photo(name, calculating=True)
+        path = self.library.path(name, file)
+        if path not in photo.scans.values() or len(photo.scans) < 2:
+            return
+        key = self._delete_scan(photo, self.library.read_sidecar(photo), path)
+        self._message("cut_off_replaced", key, name=name)
 
     def _leave(self, name: str, file: str) -> None:
         """A scan that was added by hand shows another photo, so it becomes one."""

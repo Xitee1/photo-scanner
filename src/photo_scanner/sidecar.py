@@ -8,7 +8,7 @@ import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from lxml import etree
 from pydantic import TypeAdapter, ValidationError
@@ -96,7 +96,8 @@ class ScanEntry(TypedDict, total=False):
     position_mm: list[float]
     turn: int  # quarter turns clockwise since the scan, they lose nothing
     used: bool
-    added: bool  # by hand and not compared yet, it may show another photo
+    added: Literal["by_hand", "recognised"]  # to a photo, until its master is made again
+    cut_off: bool  # it lay over the edge of the glass, until somebody says that this is fine
     angle_on_glass: float
     size_mm: list[float]
     dates: list[str]  # that were read on a note

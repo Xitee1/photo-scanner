@@ -39,6 +39,8 @@ const view = {
   search: '',
   missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
   check: false, // only photos that have something to check
+  top: 0, // how far the overview is scrolled
+  seen: null, // the photo that was open last, the overview goes on there
 };
 let loaded = false; // the photos of the folder have arrived
 
@@ -138,6 +140,9 @@ async function connect() {
   };
 }
 
+/** What the scanner tells without the progress of a scan. */
+const steady = ({ live, done, reading, outlines, ...others }) => JSON.stringify(others);
+
 function receive({ type, ...data }) {
   if (type === 'message') {
     showMessage(messageText(data), data.undo);
@@ -148,6 +153,7 @@ function receive({ type, ...data }) {
     render();
   } else if (type === 'scanner') {
     const { phase } = server.scanner;
+    const before = steady(server.scanner);
     if (isRunning() && data.phase === 'returning') {
       if (data.failed) playTone('failed');
       // The next print must not become a note of the photo before.
@@ -156,19 +162,24 @@ function receive({ type, ...data }) {
     }
     if (phase === 'returning' && data.phase === 'idle' && data.ready) playTone('ready');
     server.scanner = data;
+    showProgress();
+    showLive();
+    if (before === steady(data)) return; // it comes several times a second
+    if (data.phase === 'searching' && phase !== 'searching') arrival.isWanted = true;
     followSetup();
     renderSide();
     renderMain();
     renderDialog();
-    showLive();
   } else if (type === 'folder') {
     followFolder(data);
   } else if (type === 'tidying') {
     server.tidying = data.done < data.total ? data : null;
     renderMain();
   } else if (type === 'preview') {
-    for (const image of $$(`img[data-preview="${CSS.escape(data.file)}"]`)) {
+    const selector = `img[data-preview="${CSS.escape(data.file)}"]`;
+    for (const image of new Set([...$$(selector), ...grid.querySelectorAll(selector)])) {
       if (image.classList.contains('missing')) image.src = image.src; // asks again
+      else if (!image.naturalWidth) image.dataset.isReady = true; // the refusal is on the way
       delete image.dataset.isLoading;
     }
     sharpen();
@@ -178,12 +189,15 @@ function receive({ type, ...data }) {
     if (data.nearest !== data.folder) return leaveGoneFolder(data.nearest);
     const before = currentPhoto();
     const known = new Set(server.photos.map(({ name }) => name));
+    const hadPending = server.pending.length > 0;
     sortFolders(data.folders);
     Object.assign(server, data);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
     if (before) showNewFile(before);
+    searchChanged();
     if (!loaded) followAddress();
+    else noteArrival(known, hadPending);
     loaded = true;
     if (view.trash) loadTrash();
     render();
@@ -249,14 +263,16 @@ addEventListener('pointerup', () =>
   }),
 );
 
+function isPressed() {
+  if (performance.now() >= press.until) return false;
+  if (!press.postponed) setTimeout(render, 650);
+  press.postponed = true;
+  return true;
+}
+
 /** Replace the content only if it changed, so images do not flicker. */
 function update(element, html) {
-  if (element.source === html) return false;
-  if (performance.now() < press.until) {
-    if (!press.postponed) setTimeout(render, 650);
-    press.postponed = true;
-    return false;
-  }
+  if (element.source === html || isPressed()) return false;
   press.postponed = false;
   element.source = html;
   const focused = rememberFocus(element);
@@ -266,11 +282,12 @@ function update(element, html) {
     e.scrollLeft,
   ]);
   element.innerHTML = html;
+  $('[data-grid]', element)?.replaceWith(grid);
   for (const [name, top, left] of scrolled) {
     const area = $(`[data-scroll="${CSS.escape(name)}"]`, element);
     if (area) Object.assign(area, { scrollTop: top, scrollLeft: left });
   }
-  focused?.();
+  focused?.(element);
   return true;
 }
 
@@ -280,7 +297,7 @@ function rememberFocus(element) {
   if (!element.contains(active)) return null;
   const { name, value, selectionStart, selectionEnd, dataset } = active;
   if (active.matches('input,textarea'))
-    return () => {
+    return (element) => {
       const input = $(`[name="${name}"]`, element);
       if (!input) return;
       input.value = value;
@@ -288,7 +305,7 @@ function rememberFocus(element) {
       input.setSelectionRange(selectionStart, selectionEnd);
     };
   if (!active.matches(':focus-visible')) return null; // the mouse was used
-  return () =>
+  return (element) =>
     [...element.querySelectorAll(`[data-action="${dataset.action}"]`)]
       .find((other) => other.dataset.value === dataset.value)
       ?.focus();
@@ -664,16 +681,27 @@ const isExpecting = ({ name }) => server.scanner.expected?.includes(name);
 const isBusy = (photo) =>
   photo.busy || (!photo.master && !photo.scans.length && isExpecting(photo));
 
+/** Width compared to the height. */
+const shapeOf = ({ size_mm: [width, height] = [1.4, 1] } = {}) =>
+  Math.min(4, Math.max(0.3, width / height));
+
+/** Why somebody should look at a photo, and a button if this can be answered here. */
+const CONFIRMED = { turn: 'turn_is_right', cut_off: 'edges_are_fine' };
+function checkStrip(photo) {
+  const [reason] = isBusy(photo) ? [] : photo.check;
+  if (!reason) return '';
+  const confirm = CONFIRMED[reason]
+    ? iconButton(`confirm-${reason}`, 'check', t(CONFIRMED[reason]), `data-value="${escape(photo.name)}"`)
+    : '';
+  return `<div class="to-check">${icon('warning')}<span>${t(`check_${reason}`)}</span>${confirm}</div>`;
+}
+
 function gridItem(photo) {
   const { name, master, scans, notes } = photo;
-  const busy = isBusy(photo);
   const shown = master ?? scans[0];
-  const [width, height] = master?.size_mm ?? [];
   const selected = view.selection.has(name);
   const id = `data-value="${escape(name)}"`;
-  return `<div class="item ${selected ? 'selected' : ''}"
-      style="${width ? `--aspect:${width / height}` : ''}">
-    <div class="thumb">
+  const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
         aria-label="${escape(t('open', { name: titleOf(name) }))}">
         ${shown ? previewImage(shown, 'loading="lazy"') : ''}</button>
@@ -682,40 +710,175 @@ function gridItem(photo) {
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
-        ${scans.length > 1 ? `${scans.length}${icon('stack')}` : ''}</div>
-      ${busy ? busyBox(t('busy')) : ''}
+        ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
+      ${isBusy(photo) ? busyBox(t('busy')) : ''}${checkStrip(photo)}
     </div>
-    <div class="name caption"><span title="${escape(photo.note)}">${escape(titleOf(name))}</span>
-      ${photo.unreadable ? `<span class="warning" title="${t('unreadable')}">${icon('warning')}</span>` : ''}
-      ${
-        master?.check_turn && !busy
-          ? `<span class="warning" title="${t('check_turn')}">${icon('warning')}</span>
-            <button class="icon-button" data-action="confirm-turn" ${id} title="${t('turn_is_right')}"
-              aria-label="${t('turn_is_right')}">${icon('check')}</button>`
-          : ''
-      }
-    </div>
-  </div>`;
+    ${caption(escape(titleOf(name)), photo)}`;
+  return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(shown) };
 }
 
-const pendingImage = (scan) => `<img alt="" src="api/pending/${scan}/preview.jpg" />`;
+const caption = (title, { note = '' } = {}) =>
+  `<div class="name caption"><span title="${escape(note)}">${title}</span></div>`;
+
+const pendingImage = (entry) =>
+  `<img alt="" src="api/pending/${entry.scan}/preview.jpg" />`;
 
 /** Stands for a scan until it is clear which photo it is. */
-const pendingItem = (scan) =>
-  `<div class="item"><div class="thumb">${pendingImage(scan)}${busyBox(t('busy'))}</div></div>`;
+const pendingItem = (entry) => ({
+  key: `/${entry.scan}`,
+  style: '',
+  html: `<div class="thumb">${pendingImage(entry)}${busyBox(t('busy'))}</div>${caption('')}`,
+  shape: shapeOf(entry),
+});
+
+// --- Tiles ------------------------------------------------------------------
+
+/**
+ * The tiles stay in the page as long as they show the same, so nothing flickers and a running scan
+ * does not slow the browser down. They fill the rows from edge to edge.
+ */
+const grid = document.createElement('div');
+grid.className = 'grid';
+const tiles = new Map(); // by their keys, in the order in which they are shown
+const GAP = 8;
+
+function fillGrid(items) {
+  const isSame = ({ key, style, html, shape }) => {
+    const tile = tiles.get(key);
+    return tile?.html === html && tile.style === style && tile.shape === shape;
+  };
+  const keys = [...tiles.keys()];
+  const isUnchanged =
+    items.length === keys.length && items.every((item, n) => item.key === keys[n] && isSame(item));
+  if (isUnchanged || isPressed()) return;
+  const before = new Map(tiles);
+  tiles.clear();
+  items.forEach((item, index) => {
+    const { key, style, html } = item;
+    const { node = document.createElement('div'), html: old } = before.get(key) ?? {};
+    before.delete(key);
+    node.className = `item ${style}`;
+    if (old !== html) {
+      const focused = rememberFocus(node);
+      node.innerHTML = html;
+      focused?.(node);
+    }
+    if (grid.children[index] !== node) grid.insertBefore(node, grid.children[index] ?? null);
+    tiles.set(key, { ...item, node });
+  });
+  for (const { node } of before.values()) node.remove();
+  layOut();
+}
+
+/** Every row gets the height with which its photos fill it, as close as possible to the wanted. */
+function layOut() {
+  const { clientWidth: width } = grid;
+  if (!width) return;
+  const wanted = Number(zoomLevel());
+  const heightOf = (row) =>
+    (width - GAP * (row.length - 1)) / row.reduce((sum, { shape }) => sum + shape, 0);
+  const place = (row, height) => {
+    for (const { node, shape } of row) {
+      node.style.width = `${Math.floor(shape * height * 100) / 100}px`;
+      node.style.setProperty('--height', `${height}px`);
+    }
+  };
+  let row = [];
+  for (const tile of tiles.values()) {
+    const longer = [...row, tile];
+    if (heightOf(longer) > wanted) {
+      row = longer;
+      continue;
+    }
+    // It fits better with this one or without it.
+    const isBetterWithout = row.length && heightOf(row) / wanted < wanted / heightOf(longer);
+    if (!isBetterWithout) {
+      place(longer, heightOf(longer));
+      row = [];
+    } else {
+      place(row, heightOf(row));
+      row = [tile];
+    }
+  }
+  if (row.length) place(row, Math.min(wanted, heightOf(row))); // the last one is not filled
+}
+new ResizeObserver(layOut).observe(grid);
+
+/** A new scan is scrolled into view, unless somebody looks at something else meanwhile. */
+const arrival = { key: null, isWanted: true, movedUntil: 0 };
+
+function noteArrival(known, hadPending) {
+  // A photo that takes the place of a pending scan is where that was.
+  const isNew = ({ name, busy }) => busy && !hadPending && !known.has(name);
+  const last = server.pending.at(-1);
+  const key = last ? `/${last.scan}` : server.photos.findLast(isNew)?.name;
+  if (key && !tiles.has(key)) arrival.key = key;
+}
+
+function scrollTo(area, tile, isSmooth = false) {
+  const distance = Math.abs(tile.node.offsetTop - area.scrollTop - area.clientHeight / 2);
+  const isFar = distance > 2 * area.clientHeight || matchMedia('(prefers-reduced-motion)').matches;
+  arrival.movedUntil = performance.now() + 700;
+  const behavior = isSmooth && !isFar ? 'smooth' : 'instant';
+  tile.node.scrollIntoView({ block: 'nearest', behavior });
+}
+
+document.addEventListener(
+  'scroll',
+  ({ target }) => {
+    if (target.dataset?.scroll !== 'grid') return;
+    view.top = target.scrollTop;
+    if (performance.now() < arrival.movedUntil) return;
+    arrival.isWanted = target.scrollTop + target.clientHeight > target.scrollHeight - 80;
+  },
+  true,
+);
+
+function showOverview(main) {
+  const before = $('[data-scroll=grid]', main);
+  const { html, items } = overview();
+  update(main, html);
+  if (main.source !== html) return; // the mouse button is down
+  fillGrid(items);
+  const area = $('[data-scroll=grid]', main);
+  if (!area) return;
+  if (!before) {
+    arrival.movedUntil = performance.now() + 100;
+    area.scrollTop = view.top;
+  }
+  const seen = tiles.get(view.seen);
+  if (seen) scrollTo(area, seen);
+  view.seen = null;
+  const fresh = tiles.get(arrival.key);
+  if (!fresh) return;
+  arrival.key = null;
+  if (arrival.isWanted && !view.selection.size) scrollTo(area, fresh, true);
+}
+
+/** Another choice of photos begins at the top. */
+function scrollToTop() {
+  view.top = 0;
+  const area = $('[data-scroll=grid]');
+  if (area) area.scrollTop = 0;
+}
 
 function overview() {
-  if (!loaded) return `<div class="overview">${openPath()}<div class="loading">${busyBox()}</div></div>`;
+  if (!loaded) {
+    const html = `<div class="overview">${openPath()}<div class="loading">${busyBox()}</div></div>`;
+    return { html, items: [] };
+  }
   if (view.review) return reviewed();
   const folders = server.folders.filter(isFolderFound);
-  const items = [...server.photos.filter(isFound).map(gridItem), ...server.pending.map(pendingItem)];
+  const pending = isFiltered() ? [] : server.pending;
+  const items = [...server.photos.filter(isFound).map(gridItem), ...pending.map(pendingItem)];
   const isEmpty = !server.folders.length && !server.photos.length;
-  return `<div class="overview ${view.selection.size ? 'selecting' : ''}">${openPath()}
+  const html = `<div class="overview ${view.selection.size ? 'selecting' : ''}">${openPath()}
     <div class="contents" data-scroll="grid">
       ${folders.length ? `<div class="folders">${folders.map((folder) => folderTile(folder)).join('')}</div>` : ''}
-      ${items.length ? `<div class="grid">${items.join('')}</div>` : ''}
+      <div data-grid></div>
       ${items.length || folders.length ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
     </div></div>`;
+  return { html, items };
 }
 
 // --- Folders ----------------------------------------------------------------
@@ -832,6 +995,7 @@ function show(folder) {
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
   view.selection.clear();
+  Object.assign(view, { top: 0, seen: null });
   if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
 }
 
@@ -909,27 +1073,24 @@ function reviewed() {
     n: chosen.length,
     size: megabytes(bytes),
   });
-  return `<div class="overview selecting"><div class="path review">
+  const html = `<div class="overview selecting"><div class="path review">
       ${iconButton('review', 'close', t('cancel'))}
       <b dir="auto">${escape(folderName(view.folder))}</b>
       <span>${t('selected', { n: chosen.length })}</span>${chips.join('')}<span class="spacer"></span>
       ${button('ask-delete-raws', label, 'filled danger', { attributes: chosen.length ? '' : 'disabled' })}
     </div>
-    <div class="contents" data-scroll="grid">
-      <div class="grid">${(groups[only] ?? photos).map(reviewItem).join('')}</div></div></div>`;
+    <div class="contents" data-scroll="grid"><div data-grid></div></div></div>`;
+  return { html, items: (groups[only] ?? photos).map(reviewItem) };
 }
 
 function reviewItem(photo) {
   const { name, master, scans, raws, keep_scans: isKept } = photo;
   const isReady = raws === 'ready';
   const isChosen = isReady && view.selection.has(name);
-  const [width, height] = master?.size_mm ?? [];
   const id = `data-value="${escape(name)}"`;
   const locked = isReady ? '' : 'disabled';
   const title = escape(titleOf(name));
-  return `<div class="item ${isChosen ? 'selected' : ''} ${isReady ? '' : 'locked'}"
-      style="${width ? `--aspect:${width / height}` : ''}">
-    <div class="thumb">
+  const html = `<div class="thumb">
       <button class="open" data-action="pick" ${id} aria-label="${title}" ${locked}>
         ${previewImage(master ?? scans[0], 'loading="lazy"')}</button>
       ${
@@ -944,8 +1105,9 @@ function reviewItem(photo) {
       isReady || isKept ? '' : `<span class="reason">${t(`raws_${raws}`)}</span>`
     }<span class="spacer"></span>
       ${iconButton('keep-photo', isKept ? 'pinned' : 'pin', t('keep_scans'), `${id} aria-pressed="${isKept}"`)}
-    </div>
-  </div>`;
+    </div>`;
+  const style = `${isChosen ? 'selected' : ''} ${isReady ? '' : 'locked'}`;
+  return { key: name, style, html, shape: shapeOf(master ?? scans[0]) };
 }
 
 // --- Trash ------------------------------------------------------------------
@@ -1021,14 +1183,14 @@ function askErase(entries, title, action, label) {
 
 // --- Search -----------------------------------------------------------------
 
-/** The direction is not certain, a date is suggested or a scan could not be used. */
-const hasToCheck = ({ master, scans, suggested, unreadable }) =>
-  unreadable || master?.check_turn || suggested.length || scans.some((scan) => scan.used === false);
+const hasToCheck = ({ check }) => check.length > 0;
+const isFiltered = () => view.missing.size > 0 || view.check || view.search.trim() !== '';
 
 /** A photo is found if it has all words of the search and lacks what is missing. */
 function isFound(photo) {
   if ([...view.missing].some((what) => photo[what].length)) return false;
   if (view.check && !hasToCheck(photo)) return false;
+  if (!view.search.trim()) return true;
   const { name, note, tags, taken } = photo;
   const text = [titleOf(name), note, ...tags, dateText(taken), dateDigits(taken)]
     .join('\n')
@@ -1043,9 +1205,10 @@ function isFound(photo) {
     );
 }
 
-/** A folder has only its name, so it lacks nothing. */
+/** A folder has only its name, so it lacks nothing and there is nothing to check. */
 const isFolderFound = (folder) =>
   !view.missing.size &&
+  !view.check &&
   view.search
     .toLowerCase()
     .split(/\s+/)
@@ -1060,7 +1223,8 @@ function clearSearch() {
 
 /** Photos that are not shown any more must not be changed or deleted with the others. */
 function searchChanged() {
-  for (const photo of server.photos) if (!isFound(photo)) view.selection.delete(photo.name);
+  const found = new Set(server.photos.filter(isFound).map(({ name }) => name));
+  for (const name of view.selection) if (!found.has(name)) view.selection.delete(name);
 }
 
 // --- One photo --------------------------------------------------------------
@@ -1092,11 +1256,11 @@ function viewer(photo) {
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && (isNote || scans.length > 1);
   const canSeparate = file && !isNote;
-  const isUnsure = master?.check_turn && !file;
-  const confirm = isUnsure
-    ? button('confirm-turn', t('turn_is_right'), 'text', {
+  const [reason] = file ? [] : photo.check.filter((name) => CONFIRMED[name]);
+  const confirm = reason
+    ? button(`confirm-${reason}`, t(CONFIRMED[reason]), 'text', {
         iconName: 'check',
-        attributes: `data-value="${escape(photo.name)}" title="${t('check_turn')}" ${locked}`,
+        attributes: `data-value="${escape(photo.name)}" title="${t(`check_${reason}_why`)}" ${locked}`,
       })
     : '';
   const tools = `${confirm}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
@@ -1124,10 +1288,6 @@ function viewer(photo) {
       deg === null ? '' : t('angle_tooltip', { deg }),
     );
   });
-  const pendingTiles = server.pending.map(
-    (scan) => `<div class="tile"><div>${pendingImage(scan)}${busyBox()}</div>
-      <span class="caption">${t('busy')}</span></div>`,
-  );
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
       ${kind === 'scan' && whyNoScan(photo) ? `disabled title="${whyNoScan(photo)}"` : ''}
@@ -1161,7 +1321,7 @@ function viewer(photo) {
     </div>
     <div class="strip" data-scroll="strip">
       ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
-      ${scanTiles.join('')}${pendingTiles.join('')}
+      ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
       ${addTile('note', 'note', t('scan_note'))}
@@ -1195,15 +1355,20 @@ async function sharpen() {
   if (!zoom.full || image.src !== zoom.full.src) image.src = url;
 }
 
-for (const [type, isMissing] of [
-  ['error', true],
-  ['load', false],
-])
-  document.addEventListener(
-    type,
-    ({ target }) => target.dataset?.preview && target.classList.toggle('missing', isMissing),
-    true,
-  );
+/** Until its preview is made, a picture is missing. The tiles may not be in the page meanwhile. */
+for (const type of ['error', 'load'])
+  for (const place of [document, grid])
+    place.addEventListener(
+      type,
+      ({ target }) => {
+        if (!target.dataset?.preview) return;
+        target.classList.toggle('missing', type === 'error');
+        if (type !== 'error' || !target.dataset.isReady) return;
+        delete target.dataset.isReady;
+        target.src = target.src;
+      },
+      true,
+    );
 
 /** Shows how to place the photo again, turned, or the note. */
 const freePlace = (kind, photo) => `<div class="bed"><div class="lay ${kind}">${
@@ -2195,7 +2360,7 @@ function renderMain() {
   const showDetails = Boolean(photo && view.details && !view.edit);
   document.body.classList.toggle('details-open', showDetails);
   if (!photo) {
-    update(main, overview());
+    showOverview(main);
   } else if (view.edit) {
     if (update(main, `<div class="photo">${editor()}</div>`)) drawCanvas();
   } else {
@@ -2684,6 +2849,7 @@ function chooseSlot(slot) {
 
 function open(name, file = null) {
   chooseSlot(null);
+  if (view.photo) view.seen = view.photo;
   Object.assign(view, { photo: name, file, edit: null, picker: null, glass: false, trash: null });
   leaveReview();
 }
@@ -2867,11 +3033,14 @@ const actions = {
   'toggle-check'() {
     view.check = !view.check;
     searchChanged();
+    scrollToTop();
   },
-  'confirm-turn': (name) => api('PUT', `${photoPath(name)}/turn/confirmed`),
+  'confirm-turn': (name) => api('PUT', `${photoPath(name)}/confirmed/turn`),
+  'confirm-cut_off': (name) => api('PUT', `${photoPath(name)}/confirmed/cut_off`),
   'toggle-missing'(what) {
     if (!view.missing.delete(what)) view.missing.add(what);
     searchChanged();
+    scrollToTop();
   },
   escape: () => (view.selection.size ? view.selection.clear() : clearSearch()),
   download: () => download([view.photo]),
@@ -3194,10 +3363,11 @@ document.addEventListener('input', ({ target }) => {
     if (target.value) moveStreak(Number(area), Number(side), Number(target.value));
   } else if (target.id === 'zoom') {
     localStorage.setItem('zoom', target.value);
-    document.documentElement.style.setProperty('--zoom', `${target.value}px`);
+    layOut();
   } else if (target.id === 'search') {
     view.search = target.value;
     searchChanged();
+    scrollToTop();
     render();
   } else if (target.name === 'tag') {
     finishTags(target);
@@ -3317,7 +3487,6 @@ addEventListener('resize', () => {
 
 document.documentElement.lang = language;
 document.title = t('title');
-document.documentElement.style.setProperty('--zoom', `${zoomLevel()}px`);
 view.folder = addressFolder();
 setTheme(
   localStorage.getItem('theme') ??
