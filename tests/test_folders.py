@@ -431,7 +431,7 @@ def test_every_window_gets_its_folder(app, web):
     ):
         assert photos_of(first)["folders"] == ["A", "B"]
         assert [photo["name"] for photo in photos_of(other)["photos"]] == ["A/foto-0001"]
-        first.send_text("B")
+        first.send_json({"folder": "B"})
         while photos_of(first)["folder"] != "B":
             pass
         assert web.patch("/api/photos/A%2Ffoto-0001", json={"note": "Oma"}).status_code == 200

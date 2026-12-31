@@ -7,7 +7,7 @@ from itertools import count
 import pytest
 
 from photo_scanner.backs import Reading
-from photo_scanner.service import Request, RequestError, Service
+from photo_scanner.service import Opened, Request, RequestError, Service
 from tests import test_service
 from tests.conftest import until
 from tests.test_changes import Cut, Steps
@@ -168,7 +168,7 @@ def test_note_goes_to_the_chosen_scan(app, recognising):
     first = scan_and_wait(app)
     second = scan_and_wait(app, seed=2)
     assert first == second or len(app._unassigned) == 2
-    app.choose_for_note(None, "", first)
+    app.follow_window(Opened("window", "", None, first), True)
     app.request(Request("note"))
     until(lambda: len(app._unassigned) == 3 and app.scanner_state()["phase"] == "idle")
     recognising.set()
@@ -177,6 +177,27 @@ def test_note_goes_to_the_chosen_scan(app, recognising):
         "foto-0001": 1,
         "foto-0002": 0,
     }
+
+
+def test_the_open_photo_gets_the_next_note(app):
+    """Whatever is scanned meanwhile, until its window is closed or another one is used."""
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 0)
+        scan(app, "photo")
+        if seed == 1:
+            app.follow_window(Opened("one", "", "foto-0001", None), True)
+    assert app.photos_state()["noted"] == "foto-0001"
+    app.update_photo("foto-0001", "Garden")
+    app.follow_window(Opened("other", "", None, None), False)  # nobody looks at it
+    scan(app, "note")
+    assert [len(one["notes"]) for one in photos(app).values()] == [1, 0]
+    app.follow_window(Opened("other", "", None, None), True)
+    assert app.photos_state()["noted"] == "foto-0002"
+    app.follow_window(Opened("one", "", "Garden", None), True)
+    app.forget_window("other")
+    assert app.photos_state()["noted"] == "Garden"
+    app.forget_window("one")
+    assert app.photos_state()["noted"] == "foto-0002"
 
 
 @pytest.mark.parametrize("by_hand", [False, True])

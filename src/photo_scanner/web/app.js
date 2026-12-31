@@ -17,6 +17,7 @@ const server = {
   waiting: [], // photos for them, so that they can be opened as well
   last: [], // photos of the last scan
   noted: null, // the photo that gets the next note
+  noted_scan: null, // or the capture of its scan if it has no name yet
   trash: 0, // number of deletions in the folder that can be undone
   tidying: null, // how far deleting raw scans is
 };
@@ -38,7 +39,7 @@ const view = {
   anchor: null, // the photo that was chosen last, a range begins there
   review: null, // the raw scans of the selected photos will be deleted
   kind: 'photo',
-  noted: undefined, // the open photo as the server knows it
+  told: null, // what is open as the server knows it
   dialog: null,
   wrong: {}, // what was typed into fields and refused, with the reasons, by their names
   picker: null, // the open calendar for the date
@@ -744,7 +745,11 @@ async function connect() {
   }
   const { folder } = view;
   socket = openSocket('events', folder === null ? {} : { folder });
-  socket.onopen = () => setConnected(true);
+  socket.onopen = () => {
+    view.told = null;
+    setConnected(true);
+    tellOpen();
+  };
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
     startCounting();
@@ -1436,7 +1441,8 @@ function whyNoScan(photo) {
 function notedPhotos() {
   const chosen = view.photo ?? server.noted;
   const waiting = server.pending.filter(isFirst);
-  const isOpen = (entry) => nameOfWaiting(entry) === view.photo;
+  const isOpen = (entry) =>
+    view.photo ? nameOfWaiting(entry) === view.photo : entry.capture === server.noted_scan;
   const pending = waiting.find(isOpen) ?? (chosen ? null : waiting.at(-1));
   if (pending)
     return `<div class="noted" role="group" aria-label="${t('note_for')}" title="${t('note_for')}">
@@ -1458,20 +1464,20 @@ function notedPhotos() {
     title="${t('note_for')}">${items.join('')}</div>`;
 }
 
-/** The button on the scanner uses the open photo as well. */
-function tellNoted() {
-  const { photo } = view;
-  if (!isDestination()) view.noted = undefined;
-  if (!loaded || !isDestination()) return;
-  if (photo === view.noted || (!photo && view.noted === undefined)) return;
-  view.noted = photo;
-  const chosen = isWaiting(photo) ? { photo: null, scan: captureOf(photo) } : { photo };
-  api('PUT', 'scans/note', { ...chosen, folder: view.folder });
+/** The app shows this folder, and a note belongs to the open photo with the scanner's button too. */
+function tellOpen() {
+  const { folder, photo } = view;
+  if (folder === null || socket?.readyState !== WebSocket.OPEN) return;
+  const open = isWaiting(photo) ? { scan: captureOf(photo) } : { photo };
+  const told = JSON.stringify({ folder, ...open });
+  if (told === view.told) return;
+  view.told = told;
+  socket.send(JSON.stringify({ folder, ...open, is_used: document.hasFocus() }));
 }
 // Another window may have another photo open.
 addEventListener('focus', () => {
-  if (view.photo) view.noted = undefined;
-  tellNoted();
+  view.told = null;
+  tellOpen();
 });
 
 /** The folder with the photos is another one than the last time. */
@@ -2204,11 +2210,11 @@ function show(folder, isBack = false) {
   stopWaiting = waitForDrive();
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
-  Object.assign(server, { folders: [], photos: [], pending: [], waiting: [], last: [], noted: null, trash: 0 });
+  Object.assign(server, { folders: [], photos: [], pending: [], waiting: [], last: [], noted: null, noted_scan: null, trash: 0 });
   startCounting();
   view.selection.clear();
   Object.assign(view, { top: (isBack && tops.get(folder)) || 0, seen: null });
-  if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
+  tellOpen();
 }
 
 /** Go to a folder. New scans go there from now on, one that is running keeps its folder. */
@@ -4355,7 +4361,7 @@ function render() {
   showLive();
   focusPicker();
   if (loaded) updateAddress();
-  tellNoted();
+  tellOpen();
   followUpdate();
   showTasks();
 }
@@ -4601,6 +4607,7 @@ const actions = {
     if (photo) Object.assign(request, { kind: 'scan', photo });
     if (view.kind === 'note') Object.assign(request, { kind: 'note', photo: photo ?? server.noted });
     if (isWaiting(photo)) Object.assign(request, { photo: null, scan: captureOf(photo) });
+    else if (request.kind === 'note' && !request.photo) request.scan = server.noted_scan;
     view.isAsking = true;
     render();
     const stop = waitForDrive();

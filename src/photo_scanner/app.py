@@ -38,8 +38,8 @@ from photo_scanner.export import zip_file
 from photo_scanner.imports import Arriving, not_kept
 from photo_scanner.library import folder_of, renamed, title_of
 from photo_scanner.previews import LARGE, SMALL
+from photo_scanner.service import Opened, Service
 from photo_scanner.service import Request as ScanRequest
-from photo_scanner.service import Service
 from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks, start_log
 from photo_scanner.usual import is_remote
 
@@ -59,9 +59,16 @@ log = logging.getLogger(__name__)
 
 
 class NoteBody(BaseModel):
-    photo: str | None
+    photo: str
+
+
+class WindowBody(BaseModel):
+    """What a browser window shows."""
+
+    folder: str
+    photo: str | None = None
     scan: str | None = None  # the capture of one whose photo has no name yet
-    folder: str | None = None
+    is_used: bool = True
 
 
 class ScanBody(BaseModel):
@@ -383,6 +390,13 @@ async def _events(socket: WebSocket, folder: str | None = None) -> None:
         service.failing.pop(folder, None)  # tell every window
         await asyncio.to_thread(service.show_photos, folder)
 
+    async def follow(text: str) -> None:
+        shown = WindowBody.model_validate_json(text)
+        if shown.folder != events.queues[queue]:
+            await show(shown.folder)
+        opened = Opened(queue, shown.folder, shown.photo, shown.scan)
+        await asyncio.to_thread(service.follow_window, opened, shown.is_used)
+
     async def messages() -> AsyncIterator[dict]:
         yield {**service.settings_state(), "label": FOLDER_LABEL}
         yield service.scanner_state()
@@ -392,11 +406,12 @@ async def _events(socket: WebSocket, folder: str | None = None) -> None:
     service.scanner.set_app_is_open(True)
     try:
         await show(service.destination if folder is None else folder)
-        await _send_all(socket, messages(), show)
+        await _send_all(socket, messages(), follow)
     finally:
         events.queues.pop(queue, None)
         service.viewed = set(events.queues.values())
         service.scanner.set_app_is_open(bool(events.queues))
+        await asyncio.to_thread(service.forget_window, queue)
 
 
 async def _send_all(
@@ -530,7 +545,7 @@ def _delete_question(question: str) -> None:
 
 @app.put("/api/scans/note", status_code=204)
 def _put_note(body: NoteBody) -> None:
-    service.choose_for_note(body.photo, body.folder, body.scan)
+    service.choose_for_note(body.photo)
 
 
 @app.put("/api/scans/waiting", status_code=202)

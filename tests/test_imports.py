@@ -211,6 +211,7 @@ def test_pictures_are_added_combined_separated_and_deleted_like_scans(app):
     ready(app)
     names = [photo["name"] for photo in app.photos_state()["photos"]]
     assert names == ["foto-0001", "foto-0002", "foto-0003"]
+    assert app.photos_state()["last"] == names[1:]  # both can be chosen for the next note
     originals = [(folder / f"foto-000{n}-1.jpg").read_bytes() for n in (2, 3)]
     assert originals[0] == originals[1] == file_of(both, view)
 

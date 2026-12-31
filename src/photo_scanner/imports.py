@@ -354,7 +354,7 @@ class Imports:
             if upload.kind != "photo" and len(views) > 1:
                 best = self._choose(upload, image, views)
                 chosen = [(number, view) for number, view in chosen if view is best]
-            taken = self._time()
+            taken, run = self._time(), []
             for number, view in chosen:
                 entry = {
                     "scanned": taken,
@@ -371,9 +371,10 @@ class Imports:
                 if setup and view.has_size:
                     entry["camera_setup"] = setup.measured
                 if upload.is_begun and service.has_capture(upload.place, entry["capture"]):
+                    run.append(entry["capture"])
                     continue
                 shown = camera.straightened(image, entry["view"], entry["pixels"])
-                service.take_import(upload, shown, entry, path)
+                service.take_import(upload, shown, entry, path, run)
             self._note(self._made, upload, (len(chosen), len(views) - len(chosen)))
 
     def _choose(self, upload: Upload, image: np.ndarray, views: list[camera.View]) -> camera.View:

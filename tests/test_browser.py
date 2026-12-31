@@ -1054,6 +1054,28 @@ def test_what_is_typed_stays_when_a_photo_gets_its_name(app, page, recognising, 
     expect(page.locator(".toolbar b")).to_have_text(shown)
 
 
+def test_the_open_photo_gets_the_note_of_the_button(app, page):
+    app.scanner.lay(draw_photo(), 0)
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    app.scanner.lay(draw_photo(seed=2), 0)
+    app.request(Request("photo"))
+    until(lambda: len(photos(app)) == 2, "there is no other photo")
+    wait(app)
+    page.locator("#side").get_by_role("radio", name="Note").click()
+    expect(page.locator(".noted")).to_contain_text("foto-0001")
+    app.request(Request("note"))  # like the button on the scanner
+    until(lambda: photos(app)["foto-0001"]["notes"], "it went to the other photo")
+    wait(app)
+    page.keyboard.press("Escape")
+    page.locator("#side").get_by_role("radio", name="Note").click()
+    expect(page.locator(".noted")).to_contain_text("foto-0002")
+    until(lambda: app.photos_state()["noted"] == "foto-0002", "the app does not know it")
+    page.reload()  # its window was another one
+    tile(page, "foto-0001").click()
+    until(lambda: app.photos_state()["noted"] == "foto-0001", "the app does not know it")
+
+
 def test_a_date_is_cleared_while_a_photo_gets_its_name(app, page, recognising):
     app.scanner.lay(draw_photo(), 0)
     page.locator("#side").get_by_role("button", name="Scan", exact=True).last.click()

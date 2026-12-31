@@ -176,6 +176,16 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Opened:
+    """What is open in the browser window that was used last."""
+
+    window: object
+    folder: str
+    photo: str | None
+    capture: str | None  # of its scan as long as the photo has no name
+
+
+@dataclass(frozen=True)
 class Question:
     """A scan that has ended after the search, until somebody says that it shall go on."""
 
@@ -715,7 +725,7 @@ class Service:
         if self._running.exists():
             self._troubles.append({"key": "interrupted", "params": {}})
         self._noted: dict[str, str] = {}  # photos that were chosen for the next note, by folders
-        self._noted_scans: dict[str, str] = {}  # captures of scans whose photos were chosen
+        self._opened: Opened | None = None
         self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
         self._stopping = False
@@ -1109,6 +1119,9 @@ class Service:
             for name, path in self._emptied.items()
         }
         self._noted = {follow(place): follow(name) for place, name in self._noted.items()}
+        if one := self._opened:
+            photo = one.photo and follow(one.photo)
+            self._opened = replace(one, folder=follow(one.folder), photo=photo)
         self._entered = {key: (follow(name), day) for key, (name, day) in self._entered.items()}
         self._assigned = {version: follow(name) for version, name in self._assigned.items()}
         self._left = {key: tuple(map(follow, names)) for key, names in self._left.items()}
@@ -1283,6 +1296,7 @@ class Service:
                 ],
                 "last": self._last_photos(view),  # those of the last scan
                 "noted": self._photo_for_note(view),
+                "noted_scan": self._chosen(view)[1],  # if that photo has no name yet
                 "trash": album.trash,
                 "empty": bool(folder) and album.is_there and album.is_empty,
             }
@@ -1610,31 +1624,51 @@ class Service:
         infos = [album.files[path.name] for path in paths if path and path.name in album.files]
         return min(map(_time_of, infos), default="")
 
-    def choose_for_note(
-        self, name: str | None, folder: str | None = None, capture: str | None = None
-    ) -> None:
-        """The photo that the next note belongs to, None for the one that was scanned last.
-
-        Instead of a photo without a name it is the ``capture`` of its scan.
-        """
+    def choose_for_note(self, name: str | None, folder: str | None = None) -> None:
+        """The photo that the next note belongs to until another one is scanned, None for the one
+        that was scanned last."""
         with self._lock:
             if name and not self.library.find(name):
                 raise RequestError("unknown_photo", name=name)
-            place = self.destination if folder is None else folder
-            self._noted_scans.pop(folder_of(name) if name else place, None)
             if name:
                 self._noted[folder_of(name)] = name
             else:
-                self._noted.pop(place, None)
-            if capture and self._waiting_scan(capture):
-                self._noted_scans[place] = capture
+                self._noted.pop(self.destination if folder is None else folder, None)
         self.emit_photos()
+
+    def follow_window(self, opened: Opened, is_used: bool) -> None:
+        """The next note belongs to the photo that is open, whatever else is scanned meanwhile. Only
+        the window counts that was used last."""
+        with self._lock:
+            known = self._opened
+            if known == opened or (known and known.window != opened.window and not is_used):
+                return
+            self._opened = opened
+            if opened.photo or opened.capture:
+                self._noted.pop(opened.folder, None)
+        self.emit_photos()
+
+    def forget_window(self, window: object) -> None:
+        with self._lock:
+            if not self._opened or self._opened.window != window:
+                return
+            self._opened = None
+        self.emit_photos()
+
+    def _chosen(self, view: View) -> tuple[str | None, str | None]:
+        """The photo that is open or was chosen for the next note, or the capture of its scan."""
+        if (one := self._opened) and one.folder == view.folder:
+            if one.capture and self._waiting_scan(one.capture):
+                return None, one.capture
+            if one.photo in view.photos:
+                return one.photo, None
+        noted = self._noted.get(view.folder)
+        return (noted if noted in view.photos else None), None
 
     def _photo_for_note(self, view: View) -> str | None:
         """None if it is a scan that has no photo yet."""
-        if self._noted.get(view.folder) in view.photos:
-            return self._noted[view.folder]
-        return None if self._new_front(view) else self._last_photo(view)
+        name, capture = self._chosen(view)
+        return name or (None if capture or self._new_front(view) else self._last_photo(view))
 
     def _new_front(self, view: View) -> Unsaved | None:
         """The last scan of a photo, if it is not clear yet which photo it is."""
@@ -1676,17 +1710,16 @@ class Service:
         """Notes and the buttons of the scanner mean the photo that was scanned last."""
         if request.kind not in ("note", "scan"):
             return request
-        capture = request.capture
+        capture, noted = request.capture, None
         if not request.photo and not capture and request.kind == "note":
-            capture = self._noted_scans.get(self.destination)
+            noted, capture = self._chosen(self._view(self.destination))
         if capture:
             if front := self._waiting_scan(capture):
                 return replace(request, after=front.version, others=(capture,))
             request = replace(request, photo=self._photo_with(capture, self.destination))
         if not request.photo:
             view = self._view(self.destination)
-            noted = self._noted.get(view.folder) if request.kind == "note" else None
-            if noted in view.photos:
+            if noted:
                 request = replace(request, photo=noted)
             elif front := self._new_front(view):
                 own_capture = _capture(front.entry)
@@ -2313,13 +2346,16 @@ class Service:
     def room(self, need: int, patience: float) -> contextlib.AbstractContextManager:
         return self._masters.room(need, patience)
 
-    def take_import(self, upload: Upload, image: np.ndarray, entry: ScanEntry, path: Path) -> None:
-        """One of the photos in an upload goes the way of a scan from here."""
+    def take_import(
+        self, upload: Upload, image: np.ndarray, entry: ScanEntry, path: Path, run: list[str]
+    ) -> None:
+        """One of the photos in an upload goes the way of a scan from here. ``run`` gets the
+        captures of all of them."""
         options = ScanSettings(**upload.options)
         if upload.kind != "note":
             entry["upright"] = self._first_look(image) if options.turn else 0
         request = Request(upload.kind, upload.photo, folder=upload.place, others=(*upload.others,))
-        self._take(request, image, entry, options, [], [], path, upload.library)
+        self._take(request, image, entry, options, [], run, path, upload.library)
 
     def tell_import_waits(self) -> None:
         self._warn("import_waits")
@@ -2542,7 +2578,6 @@ class Service:
         with self._lock:
             if scan.kind != "note":
                 self._noted.pop(scan.place, None)  # the next note belongs to this photo
-                self._noted_scans.pop(scan.place, None)
                 run.append(_capture(scan.entry))
                 self._last_run[scan.place] = run
             self._unassigned[scan.version] = scan
@@ -2601,9 +2636,8 @@ class Service:
         self.previews.hide(pending)
         del self._unassigned[scan.version]
         self._reserve(scan)
-        if self._noted_scans.get(scan.place) == _capture(scan.entry):
-            self._noted[scan.place] = scan.photo
-            del self._noted_scans[scan.place]
+        if self._opened and self._opened.capture == _capture(scan.entry):
+            self._opened = replace(self._opened, photo=scan.photo, capture=None)
         self._assigned[scan.version] = scan.photo
         while len(self._assigned) > ASSIGNED_KEPT:
             del self._assigned[next(iter(self._assigned))]
@@ -3712,6 +3746,8 @@ class Service:
         if self._noted.get(folder_of(name)) == name:
             del self._noted[folder_of(name)]
             self._noted.setdefault(folder_of(new_name), new_name)
+        if self._opened and self._opened.photo == name:
+            self._opened = replace(self._opened, photo=new_name)
         for key, (photo_name, day) in self._entered.items():
             if photo_name == name:
                 self._entered[key] = new_name, day
