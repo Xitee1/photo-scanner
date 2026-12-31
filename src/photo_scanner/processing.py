@@ -376,6 +376,155 @@ def _picture_edge(profile: np.ndarray, paper: _Line, px: float) -> np.ndarray:
     return result
 
 
+def _edge_votes(profile: np.ndarray, paper: _Line, px: float, white_rim: bool) -> np.ndarray:
+    """Score short pieces of a picture edge, suppressing texture and gradual shading."""
+    length, depth, channels = profile.shape
+    # Keep one sample per mm along the edge. Average before sampling, also across the grain.
+    rows = max(8, round(length / px))
+    strip = cv2.resize(profile, (depth, rows), interpolation=cv2.INTER_AREA)
+    strip = cv2.GaussianBlur(strip, (0, 1), 0.14 * px).reshape(rows, depth, channels)
+    centres = (np.arange(rows) + 0.5) * length / rows - 0.5
+    rim = np.rint(paper.at(centres)).astype(int).clip(0, round(3 * px))
+    i = np.arange(rows)
+    near = round(0.26 * px)
+    # Subtract the slope measured on a wider scale. A bright wall can be almost the
+    # same grey as the paper, but one of the colour channels often shows its edge.
+    light = np.pad(strip, ((0, 0), (3 * near, 3 * near), (0, 0)), mode="edge")
+    change = light[:, 2 * near : -4 * near] - light[:, 4 * near : -2 * near]
+    wide = light[:, : -6 * near] - light[:, 6 * near :]
+    contrast = (np.abs(change) - np.abs(wide) / 3).max(axis=2)
+    contrast = np.minimum(contrast, 4 * np.abs(np.gradient(strip, axis=1)).max(axis=2))
+    distance = np.arange(depth) - rim[:, None]
+    # Estimate the paper colour a little inside the edge. A cast shadow can
+    # begin more than a millimetre before the paper, particularly on waved prints.
+    samples = [strip[i, (rim + round(mm * px)).clip(0, depth - 1)] for mm in (0.65, 1.4, 2.1)]
+    tone = np.median(np.vstack(samples), axis=0)
+    start = np.median(samples[0], axis=0)
+    if start.mean() - tone.mean() > 0.12:
+        tone = start
+    delta = strip - tone
+    paper_like = np.abs(delta).max(axis=2) < 0.08
+    if tone.mean() > 0.55:
+        paper_like &= np.ptp(delta, axis=2) < 0.036
+    before = np.roll(paper_like, 2 * near, axis=1) & np.roll(paper_like, 3 * near, axis=1)
+    seen = np.cumsum(paper_like & (distance > 0), axis=1) > 0.55 * px
+    different = np.cumsum(seen & ~paper_like, axis=1) > 1.2 * px
+    usable = before & ~np.roll(different, 2 * near, axis=1)
+    usable &= (distance > 0.95 * px) & (distance < WIDEST_MM * px)
+    # A thin white border can be indistinguishable from the lid. In this case
+    # sample the narrow strip directly in front of a strong picture edge.
+    if white_rim:
+        bright = strip.mean(axis=2) > 0.75
+        white = np.roll(bright, near, axis=1) & np.roll(bright, 2 * near, axis=1)
+        near_outline = np.arange(depth) / px
+        usable |= white & (contrast > 0.05) & (near_outline > 1.25) & (near_outline < 3.5)
+    response = np.maximum(contrast - 0.0007, 0)
+    return np.where(usable, response / (response + UNLIKE_PAPER), 0)
+
+
+def _rectangle(
+    deep: dict[str, tuple],
+    signs: dict[str, int],
+    opposite: dict[str, str],
+    size: tuple[int, int],
+    px: float,
+) -> tuple[dict[str, _Line], bool]:
+    """Project the four strips at a shared angle. Short visible pieces can agree on a line."""
+    slopes = np.tan(np.radians(np.arange(-3, 3.01, 0.1)))
+    votes = {}
+    white_rim = all(
+        np.median(profile[:, round(1.3 * px)]) > 0.94 for profile, _, _ in deep.values()
+    )
+    for side, (profile, edge, _) in deep.items():
+        scores = _edge_votes(profile, edge, px, white_rim)
+        length, depth = scores.shape
+        projected = []
+        for slope in signs[side] * slopes:
+            shear = slope * len(profile) / length
+            matrix = np.array([[1, shear, shear * (0.5 - length / 2)], [0, 1, 0]])
+            lines = cv2.warpAffine(
+                scores, matrix, (depth, length), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+            )
+            projected.append(lines.mean(axis=0))
+        votes[side] = np.array(projected)
+
+    # A long dark side fixes the angle more precisely than a short, faint one.
+    best = sum(v.max(axis=1) ** 2 for v in votes.values())
+    angle = int(best.argmax())
+    peaks = {s: v[angle] for s, v in votes.items()}
+    strengths = sorted(float(row.max()) for row in peaks.values())
+    if strengths[-1] < 0.5 or strengths[1] < 0.17 or strengths[0] < 0.10:
+        return {}, strengths[2] > 0.25
+
+    # Seek the strongest four lines. Border widths and common print proportions
+    # only settle close calls. They must not move an edge that is clearly visible.
+    width, height = size
+    result: dict[str, _Line] = {}
+    borders: dict[str, float] = {}
+    uncertain = False
+    plain = 0
+    for side, row in sorted(peaks.items(), key=lambda item: -item[1].max()):
+        profile, paper, shifted = deep[side]
+        middle = (len(profile) - 1) / 2
+        offset = paper.at(middle)
+        positions = np.arange(len(row))
+        other = opposite[side]
+        score = row.copy()
+        if other in borders:
+            near = np.abs(positions - offset - borders[other]) < px
+            score *= 1 + near * 0.35
+        slope = signs[side] * slopes[angle]
+        if len(result) == 3:
+            distances = {
+                s: line.at((height if s in ("left", "right") else width) / 2)
+                for s, line in result.items()
+            }
+            along = height if side in ("left", "right") else width
+            distances[side] = shifted(_Line(slope, -slope * middle, 0)).at(along / 2) + positions
+            w = width - distances["left"] - distances["right"]
+            h = height - distances["top"] - distances["bottom"]
+            ratio = np.maximum(w, h) / np.maximum(np.minimum(w, h), 1)
+            close = np.min(np.abs(ratio[:, None] - np.array([1, 4 / 3, 7 / 5, 3 / 2])), axis=1)
+            score *= 1 + 0.08 * (close < 0.02)
+
+        pos = int(score.argmax())
+        # If both lines could be the picture, retain the intervening strip.
+        rivals = (score > 0.88 * score[pos]) & (np.abs(positions - pos) > px)
+        if rivals.any():
+            uncertain = True
+            pos = min(pos, int(np.flatnonzero(rivals)[0]))
+        band = positions[max(0, pos - 3) : pos + 4]
+        x = float(np.average(band, weights=row[band]))
+        borders[side] = x - offset
+        line = _Line(slope, x - slope * middle, float(row[pos]))
+        result[side] = shifted(line)
+        # A printed rule or mount can form a second rectangle. If there is still
+        # plain paper just inside it on most sides, keep it and ask for a check.
+        rows = np.arange(0, len(profile), round(px))
+        inside = line.at(rows)[:, None] + np.arange(px, 4 * px, 2)
+        columns = np.rint(inside).astype(int).clip(0, profile.shape[1] - 1)
+        light = profile[rows[:, None], columns].mean(axis=(1, 2))
+        plain += int(light.mean() > 0.55 and light.std() < 0.02)
+
+    # A wide side deserves stronger evidence than a narrow one. A white sky
+    # with a straight horizon may otherwise look like extra paper.
+    usual = sorted(borders.values())[1]
+    if sum(b > usual + UNEVEN_MM * px for b in borders.values()) > 1:
+        return {}, True
+    for side, border in borders.items():
+        if border <= usual + UNEVEN_MM * px:
+            continue
+        levels = [_level(*deep[s][:2], b, px) for s, b in borders.items() if b > px]
+        if levels and max(levels) - min(levels) > 0.12:
+            return {}, True
+        profile, paper, _ = deep[side]
+        depth = np.arange(len(peaks[side])) - paper.at((len(profile) - 1) / 2)
+        earlier = peaks[side][np.abs(depth - usual) < px]
+        if result[side].support < 0.5 or (earlier.size and np.ptp(earlier) > 0.14):
+            return {}, True
+    return result, uncertain or plain >= 3
+
+
 def _level(profile: np.ndarray, paper: _Line, border: float, px: float) -> float:
     """How bright the paper is between its edge and where the picture may begin."""
     rows = np.arange(len(profile))
@@ -578,11 +727,13 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
         rows = slice(round(along + 0.08 * length), round(along + 0.92 * length))
         begin = max(0, round(box[side] - px))
         profile = view[rows, begin : begin + round(16 * px)]
-        position = np.arange(len(profile), dtype=float)
-        edge = _fit_line(position, _paper_edge(profile, lid, px), 0.4 * px)
+        stride = max(1, round(px / 4))
+        position = np.arange(0, len(profile), stride, dtype=float)
+        edge = _fit_line(position, _paper_edge(profile[::stride], lid, px), 0.4 * px)
         if not edge or edge.support < 0.3:  # it may be writing on the border
             edge = _Line(0.0, box[side] - begin, 0.0)
-        inner = _fit_line(position, _picture_edge(profile, edge, px), 0.3 * px)
+        sampled = replace(edge, slope=edge.slope * stride)
+        inner = _fit_line(position, _picture_edge(profile[::stride], sampled, px), 0.3 * px)
         outer = max(0, box[side] - begin)
         x, y = outline.T
         depth = {"left": x, "right": width - x, "top": y, "bottom": height - y}[side]
@@ -602,12 +753,19 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
         if inner and inner.support > 0.4 and abs(inner.slope - edge.slope) < 0.05:
             picture[side] = shifted(inner)
 
-    is_unsure = photo.is_open
-    sides, inset = paper, 0.5
+    signs = {"left": -1, "right": 1, "top": 1, "bottom": -1}
     opposite = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
+    # A strip that starts inside the picture cannot tell us the colour of the paper.
+    frame, unclear = {}, False
+    if min(box.values()) > 0.3 * px:
+        frame, unclear = _rectangle(deep, signs, opposite, (width, height), px)
+    if frame:
+        picture = frame
+    is_unsure = photo.is_open or (cut_border and unclear and (bool(frame) or len(picture) < 3))
+    sides, inset = paper, 0.5
     borders = [picture[side].offset - paper[side].offset for side in picture]
     wide, limit = set(), UNEVEN_MM * px
-    if len(picture) >= 2:
+    if not frame and len(picture) >= 2:
         usual = sorted(borders)[(len(borders) - 1) // 2]
         tints = [
             _tint(*deep[side][:2], RIM_MM * px, border - 0.5 * px)
@@ -633,11 +791,11 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     borders = [picture[side].offset - paper[side].offset for side in picture if side not in wide]
     is_framed = len(picture) >= 3
     # Snow at an edge looks like the border. Two sides are enough if the others look like one too.
-    if len(picture) == 2 and opposite[next(iter(picture))] not in picture:
+    if len(picture) == 2 and not wide and opposite[next(iter(picture))] not in picture:
         levels = [_level(*profiles[side], min(borders), px) for side in views]
         is_even = max(borders) - min(borders) < 0.8 * px and min(borders) > 1.5 * px
         is_framed = is_even and min(levels) > 0.55 and max(levels) - min(levels) < 0.06
-    if is_framed:
+    if is_framed and not frame:
         usual = min(borders)
         level = min(_level(*profiles[side], usual, px) for side in picture)
         for side in set(opposite) - set(picture):  # assume the border is even
@@ -656,18 +814,23 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
             if cut_border and border > usual + limit:  # or it is a white sky
                 picture[side] = replace(paper[side], offset=paper[side].offset + usual)
                 is_unsure = True
+    if is_framed:
         tilt_from = picture
         if cut_border:
-            sides, inset = picture, 0.25
+            sides, inset = picture, 0.18 if frame else 0.25
     else:
         tilt_from = paper
         if cut_border:
-            sides = hard_edge
+            sides, inset = hard_edge, 0.3
+            is_unsure |= len(picture) >= 2
+            for side, line in hard_edge.items():
+                middle_at = (height if side in ("left", "right") else width) / 2
+                if not picture and unclear and line.at(middle_at) - box[side] > UNSEEN_MM * px:
+                    sides[side] = _Line(0, box[side], 0)
             is_unsure |= len(hard_edge) < len(paper)
             for side in set(paper) - set(hard_edge):
                 offset = paper[side].offset - UNSEEN_MM * px
                 sides[side] = replace(paper[side], offset=offset)
-    signs = {"left": -1, "right": 1, "top": 1, "bottom": -1}
     supported = [s for s in signs if tilt_from[s].support > 0.4] or list(signs)
     rest = float(
         np.median([signs[s] * math.degrees(math.atan(tilt_from[s].slope)) for s in supported])
@@ -681,10 +844,16 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
         x0, y0 = corners.min(axis=0)
         x1, y1 = corners.max(axis=0)
     else:
-        x0 = max(corners[0, 0], corners[3, 0]) + inset
-        x1 = min(corners[1, 0], corners[2, 0]) - inset
-        y0 = max(corners[0, 1], corners[1, 1]) + inset
-        y1 = min(corners[2, 1], corners[3, 1]) - inset
+        # Both ends of each edge, positive towards the centre of the print.
+        ends = np.array([corners[[0, 3], 0], corners[:2, 1], -corners[[1, 2], 0], -corners[2:, 1]])
+        if not is_framed and np.ptp(ends, axis=1).max() > 0.5:
+            # A partial shadow can tilt one edge. Use its middle, at most half a
+            # millimetre from the outside end. Leave out one pixel of transition.
+            limits = np.minimum(ends.mean(axis=1), ends.min(axis=1) + 0.5) + 1 / px
+            is_unsure = True
+        else:
+            limits = ends.max(axis=1) + inset
+        x0, y0, x1, y1 = limits * (1, 1, -1, -1)
     x0, y0 = max(0.0, x0), max(0.0, y0)
     x1, y1 = min(scan.width, x1), min(scan.height, y1)
     if x1 - x0 < MIN_PHOTO_MM / 2 or y1 - y0 < MIN_PHOTO_MM / 2:
