@@ -136,7 +136,7 @@ def test_a_refused_text_stays_with_the_reason(app, page):
         expect(taken).to_have_value(typed)
     taken.fill("summer 1974")
     taken.press("Tab")
-    expect(taken).to_have_value("June 1974 – August 1974")
+    expect(taken).to_have_value("Jun 1974 – Aug 1974")
     expect(page.locator(".details").get_by_role("alert")).to_have_count(0)
     assert photos(app)["foto-0001"]["taken"] == "1974-06/1974-08"
     name = page.locator(".details").get_by_role("textbox", name="Name")

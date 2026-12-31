@@ -1345,7 +1345,7 @@ function isFound(photo) {
   if (view.check && !hasToCheck(photo)) return false;
   if (!view.search.trim()) return true;
   const { name, note, tags, taken } = photo;
-  const text = [titleOf(name), note, ...tags, dateText(taken), dateDigits(taken)]
+  const text = [titleOf(name), note, ...tags, dateText(taken), dateText(taken, 'long'), dateDigits(taken)]
     .join('\n')
     .toLowerCase();
   const [first, last = first] = taken.split('/').map((day) => day.slice(0, 4));
@@ -2160,15 +2160,14 @@ const monthName = (month, style = 'long') =>
   new Date(2000, month - 1, 1).toLocaleDateString(locale, { month: style });
 
 /** A date the way people write it. The server understands it as well. */
-function dateText(date) {
-  const texts = date
-    .split('/')
-    .filter(Boolean)
-    .map((day) => {
+function dateText(date, wanted) {
+  const days = date.split('/').filter(Boolean);
+  const style = wanted ?? (days.length > 1 ? 'short' : 'long'); // a period has to fit into its field
+  const texts = days.map((day) => {
       const [year, month, number] = day.split('-').map(Number);
       if (!month) return String(year);
       const start = number ? (language === 'de' ? `${number}. ` : `${number} `) : '';
-      return `${start}${monthName(month)} ${year}`;
+      return `${start}${monthName(month, style)} ${year}`;
     });
   return texts.join(texts.every((text) => text.length === 4) ? '–' : ' – ');
 }
@@ -2193,7 +2192,7 @@ const lastDay = (date) => date + '-12-31'.slice(3 * (date.split('-').length - 1)
 /** ``isStamped`` marks a date that comes from the back of the photo, ``suggested`` may be one. */
 const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) => `<div class="field date">
     <label><span>${t('taken')}${isStamped ? `<i title="${t('stamped')}" aria-label="${t('stamped')}">${icon('stamp')}</i>` : ''}</span>
-      <input name="taken" value="${escape(view.wrong.taken?.text ?? value)}" placeholder=" "
+      <input name="taken" value="${escape(view.wrong.taken?.text ?? value)}" title="${escape(value)}" placeholder=" "
         autocomplete="off" /></label>
     ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}"`)}
     ${iconButton('picker', 'calendar', t('choose_date'), `data-value="${place}"
