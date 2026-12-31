@@ -11,7 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
-from photo_scanner.settings import make_folder, write_text
+from photo_scanner.changes import write_safely
+from photo_scanner.settings import make_folder
 
 _ID = "id"
 _MOUNTS = Path("/proc/self/mountinfo")  # see proc_pid_mountinfo(5)
@@ -59,7 +60,7 @@ class Usual:
             own = uuid4().hex
             path = self._base / self._hidden / _ID
             make_folder(path.parent)
-            write_text(path, own)
+            write_safely(path, own)
         self.known = own
         self.remember(own)
 

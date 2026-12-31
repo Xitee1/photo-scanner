@@ -1,5 +1,7 @@
 """The power goes off, or the network drive, before every single step of every change."""
 
+import contextlib
+import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -8,7 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import images, settings
+from photo_scanner import changes, images, service, settings, trash
+from photo_scanner.changes import Unsettled
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.test_service import LINEAR, connect
@@ -46,9 +49,9 @@ def take(app: Service, request: Request, value: int) -> None:
     picture = np.full((9, 10, 3), value, np.uint8)
     entry = {"scanned": "2027", "position_mm": [5, 5], "dpi": [300, 300], "depth": 8}
     options = app._options(request.kind)
-    app._take(replace(request, folder=""), picture, entry, options, [])
-    for jobs in (app._recognising, app._saving):
-        jobs.submit(lambda: None).result()
+    request = app._find_last(replace(request, folder=""))
+    app._take(request, picture, entry, options, [], [])
+    wait(app)
 
 
 def undone(
@@ -110,72 +113,108 @@ def album(app: Service) -> dict:
     return shown
 
 
-@pytest.mark.parametrize("name", CHANGES)
-@pytest.mark.parametrize("error", [Cut, OSError])
-def test_nothing_is_lost(app, monkeypatch, tmp_path, name, error):
-    monkeypatch.setattr(Service, "_ask_rebuild", lambda self, name: None)
-    monkeypatch.setattr(Service, "_message", _remember)
-    steps, stop = [], 10**9
-    here = str(tmp_path)
+class Steps:
+    """Every step that changes something on the disk, and one of them goes wrong."""
 
-    def stopping(step: Callable) -> Callable:
+    def __init__(self, monkeypatch, here: Path) -> None:
+        self.here, self.number, self.stop, self.how = str(here), 0, 0, ""
+        self.lock = threading.Lock()
+        for name in STEPS:
+            monkeypatch.setattr(Path, name, self._wrap(getattr(Path, name)))
+        rename = self._wrap(changes.rename)
+        for module in (changes, trash, service):
+            monkeypatch.setattr(module, "rename", rename)
+
+    def _wrap(self, step: Callable) -> Callable:
         def run(path: Path, *args: object, **options: object) -> object:
-            is_reading = "r" in (*args[:1], options.get("mode"))
-            if str(path).startswith(here) and not is_reading and "previews" not in str(path):
-                steps.append(path)
-                if len(steps) >= stop:
-                    raise error("no further")
+            mode = str([*args, options.get("mode", "r")][0]) if step.__name__ == "open" else "w"
+            is_reading = mode.startswith("r")
+            if not str(path).startswith(self.here) or is_reading or "previews" in str(path):
+                return step(path, *args, **options)
+            with self.lock:
+                self.number += 1
+                number = self.number
+            if self.how == "lost answer" and number == self.stop:
+                step(path, *args, **options)
+                raise OSError("the answer is missing")
+            if self.how in ("cut", "error") and number >= self.stop:  # nothing works from now on
+                raise Cut if self.how == "cut" else OSError("the drive is gone")
             return step(path, *args, **options)
 
         return run
 
-    for step in STEPS:
-        monkeypatch.setattr(Path, step, stopping(getattr(Path, step)))
-    number, results = 0, []
+    def go_wrong(self, how: str, stop: int) -> None:
+        self.number, self.how, self.stop = 0, how, stop
+
+    def go_right(self) -> int:
+        """Returns how many steps there were."""
+        self.how = ""
+        return self.number
+
+
+def wait(app: Service) -> None:
+    for jobs in (app._recognising, app._saving):
+        jobs.submit(lambda: None).result()
+
+
+def start() -> Service:
+    app = Service(lambda event: None)
+    app.events = []
+    app.settings.file_format = "tiff"  # so all scans have the same size, which tells nothing then
+    connect(app, LINEAR)
+    app.scanner.glass = None  # a large picture for every step
+    return app
+
+
+@pytest.mark.parametrize("name", CHANGES)
+@pytest.mark.parametrize("how", ["cut", "cut twice", "error", "lost answer"])
+def test_nothing_is_lost(app, monkeypatch, tmp_path, name, how):
+    monkeypatch.setattr(Service, "_ask_rebuild", lambda self, name: None)
+    monkeypatch.setattr(Service, "_message", _remember)
+    steps, number, results = Steps(monkeypatch, tmp_path), 0, []
     while True:
         number, folder = number + 1, tmp_path / f"photos {number}"
         monkeypatch.setattr(settings, "PHOTOS_DIR", folder)
         monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / f"config {number}")
-        one = Service(lambda event: None)
-        one.events = []
-        connect(one, LINEAR)
+        one = start()
         for photo, first in (("a", 10), ("b", 20)):
             put(one, photo, first)
+        one.open_library()
         change = CHANGES[name](one)
         before, shown = pictures(one), album(one)
-        steps.clear()
-        stop, told = number, None
+        steps.go_wrong(how.split()[0] if "cut" in how else how, number)
+        told = None  # the app has not said anything
         try:
             change()
             told = True
-        except (OSError, RequestError):
-            told = False
+        except (OSError, RequestError) as error:
+            is_unsure = isinstance(error, Unsettled) or getattr(error, "key", "") == "unsettled"
+            told = None if is_unsure else False
         except Cut:
-            told = None
-        for jobs in (one._recognising, one._saving):  # nothing goes on without power
-            jobs.submit(lambda: None).result()
-        used, stop = len(steps), 10**9  # the power is there again
+            pass
+        wait(one)  # nothing goes on without power
+        used = steps.go_right()
         shelf = tmp_path / f"config {number}" / "unsaved"
-        is_kept = any(shelf.glob("*.json"))
-        again = one
-        if error is Cut:
-            again = Service(lambda event: None)
-            again.events = []
-            connect(again, LINEAR)
-            again._resume()
-        else:
-            again.try_again()
-        for jobs in (again._recognising, again._saving):
-            jobs.submit(lambda: None).result()
+        is_kept = any(shelf.glob("[!.]*.json"))
+        if how == "cut twice":  # also while it cleans up, everywhere in the course of the test
+            steps.go_wrong("cut", 1 + number * 5 % 13)
+            with contextlib.suppress(Cut):
+                again = start()
+                again.open_library()
+                wait(again)
+            steps.go_right()
+        again = start() if "cut" in how else one
+        again.try_again()
+        wait(again)
         now, is_done = pictures(again), album(again) != shown
-        assert all(value in (10, 20) for value in before - now)  # only masters can be made again
+        assert not before - now  # a master that nobody can make again is in the trash as well
         if name not in ("new photo", "new scan", "replace"):
             assert told is None or is_done == told
-        elif is_kept or error is OSError:
+        elif is_kept or "cut" not in how:
             assert now[200] == 1
-        assert not any(shelf.glob("*.json")) and not again.library.changes.is_stuck
-        assert not list((folder / ".photo-scanner").glob("[bd]*.json"))
-        one.scanner.glass = again.scanner.glass = None  # a large picture for every step
+        assert not any(shelf.glob("[!.]*.json")) and again.library.changes.is_settled
+        left = {path.name for path in (folder / ".photo-scanner").glob("[!.]*.json")}
+        assert left <= {"unfinished.json"}
         results.append(is_done)
         if used < number:
             break

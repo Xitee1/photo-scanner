@@ -16,7 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 from photo_scanner import dates
 from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look
-from photo_scanner.settings import write_text
+from photo_scanner.settings import own
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +82,6 @@ class MasterEntry(TypedDict, total=False):
     size_mm: list[float]
     color: str
     depth: int
-    bytes: int  # another size tells that somebody else has changed the file
 
 
 class ScanEntry(TypedDict, total=False):
@@ -116,6 +115,7 @@ class Sidecar(TypedDict, total=False):
     keep_scans: bool  # they are left out when raw scans are deleted
     tags: list[str]
     master: MasterEntry
+    master_file: list[int]  # bytes and time of the master that the app has written
     scans: list[ScanEntry]
     note_scans: list[ScanEntry]
 
@@ -139,13 +139,21 @@ def _is_own(tag: object) -> bool:
     return isinstance(tag, str) and tag.startswith(f"{{{SCAN}}}")
 
 
-def _parse(path: Path) -> etree._Element:
-    parser = etree.XMLParser(remove_blank_text=True, resolve_entities=False)
+def load(path: Path) -> bytes:
+    """The whole file, for ``read`` and ``write``."""
     try:
-        root = etree.fromstring(path.read_bytes(), parser)
+        return path.read_bytes()
     except FileNotFoundError:
         raise
-    except (OSError, etree.XMLSyntaxError) as error:
+    except OSError as error:
+        raise _unreadable(path, error) from error
+
+
+def _parse(path: Path, content: bytes) -> etree._Element:
+    parser = etree.XMLParser(remove_blank_text=True, resolve_entities=False)
+    try:
+        root = etree.fromstring(content, parser)
+    except etree.XMLSyntaxError as error:
         raise _unreadable(path, error) from error
     if root.tag != _rdf("RDF") and root.find(_rdf("RDF")) is None:
         raise _unreadable(path, "there is no RDF in it")
@@ -227,9 +235,9 @@ def _read_tags(blocks: list[etree._Element], own: list[str]) -> list[str]:
     return clean_tags([*kept, *new, *(tag for tag in subjects if tag not in known)])
 
 
-def read(path: Path) -> Sidecar:
+def read(path: Path, content: bytes | None = None) -> Sidecar:
     """Raises a RequestError if it is broken or another program has not written all of it yet."""
-    blocks = _blocks(_parse(path))
+    blocks = _blocks(_parse(path, load(path) if content is None else content))
     data: dict = {}
     for block in blocks:
         data |= _read_entries(block)
@@ -304,7 +312,7 @@ def packet(data: Sidecar) -> bytes:
 
 def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
     """Write ``data`` and keep what other programs have added to ``old``."""
-    root = _parse(old) if old else etree.fromstring(_EMPTY)
+    root = _parse(old, load(old)) if old else etree.fromstring(_EMPTY)
     about = ""
     entries = _read_dates(_blocks(root))
     if data.get("taken") != _taken(entries):  # otherwise keep the time of another program
@@ -330,10 +338,12 @@ def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
         "keep_scans",
         "tags",
         "master",
+        "master_file",
         "scans",
         "note_scans",
     ):
         if data.get(key):
             _fill(etree.SubElement(block, _to_property(key)), data[key])
     root.find(f"{_rdf('RDF')}" if root.tag != _rdf("RDF") else ".").insert(0, block)
-    write_text(path, etree.tostring(root, pretty_print=True, encoding="unicode"))
+    path.write_text(etree.tostring(root, pretty_print=True, encoding="unicode"), encoding="utf-8")
+    own(path)

@@ -622,15 +622,20 @@ function tellNoted() {
   if (!loaded || !isDestination()) return;
   if (photo === view.noted || (!photo && view.noted === undefined)) return;
   view.noted = photo;
-  api('PUT', 'scans/note', { photo });
+  api('PUT', 'scans/note', { photo, folder: view.folder });
 }
+// Another window may have another photo open.
+addEventListener('focus', () => {
+  if (view.photo) view.noted = undefined;
+  tellNoted();
+});
 
 /** The folder with the photos is another one than the last time. */
 function wrongFolder() {
   const { wrong, needs_restart: needsRestart } = server.scanner;
   const text = t(`message_folder_${wrong}`) + (needsRestart ? ` ${t('restart_app')}` : '');
-  return `<div class="trouble" role="alert">${icon('warning')}<span>${text}</span></div>
-    ${button('use-library', t('use_folder'), 'outlined use-library')}`;
+  return `${troubleBox(text)}
+    ${button('use-library', t('use_folder'), 'outlined resolve')}`;
 }
 
 /** The folder of the running scan or for new ones, if somebody could take it for another one. */
@@ -3445,16 +3450,18 @@ const actions = {
     const title = t('merge_title', { n: names.length, name: whole(titleOf(names[0])) });
     // A date that somebody has typed wins over one from a stamp, and only one can stay.
     const photos = names.map((name) => server.photos.find((photo) => photo.name === name));
-    const typed = photos.filter((photo) => photo?.taken && !photo.stamped);
-    const [kept, ...lost] = [...new Set(typed.map(({ taken }) => dateText(taken)))];
+    const dated = photos.filter((photo) => photo?.taken);
+    dated.sort((a, b) => a.stamped - b.stamped);
+    const [kept, ...lost] = [...new Set(dated.map(({ taken }) => dateText(taken)))];
     const text = lost.length ? t('merge_dates', { kept, lost: lost.join(', ') }) : '';
-    view.dialog = { kind: 'confirm', title, text, action: 'merge', names };
+    const taken = dated[0]?.taken ?? '';
+    view.dialog = { kind: 'confirm', title, text, action: 'merge', names, taken };
   },
   merge() {
-    const { names } = view.dialog;
+    const { names, taken } = view.dialog;
     view.dialog = null;
     view.selection.clear();
-    return api('POST', 'photos/merge', { names });
+    return api('POST', 'photos/merge', { names, taken });
   },
   separate: () => api('POST', `${photoPath(view.photo)}/separate`, { file: view.file }),
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),

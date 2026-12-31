@@ -1,12 +1,11 @@
 """A folder can get another name, and everything that knows it follows."""
 
-import os
-
 import pytest
 
-from photo_scanner import settings
+from photo_scanner import service, settings
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
+from tests.conftest import until
 from tests.test_raws import put
 from tests.test_service import LINEAR, connect, last_undo
 
@@ -41,6 +40,7 @@ def test_everything_follows(app):
     app.viewed = {"Oma", "Oma/1965", ""}
     app.choose_for_note("Oma/a")
     app._unfinished = {"Oma/a"}
+    app._showing.submit(lambda: None).result()
     sent, app.emit = [], lambda event: sent.append(event)
     assert app.rename_folder("Oma", " Oma Käthe ") == "Oma Käthe"
     assert app.library.folders() == ["Oma Käthe"]
@@ -50,6 +50,7 @@ def test_everything_follows(app):
     assert app.viewed == {"Oma Käthe", "Oma Käthe/1965", ""}
     assert app.photos_state("Oma Käthe")["noted"] == "Oma Käthe/a"
     assert app.library.unfinished() == {"Oma Käthe/a"}
+    until(lambda: "photos" in [event["type"] for event in sent])
     kinds = [event["type"] for event in sent]
     assert kinds.index("folder") < kinds.index("photos")  # the browser knows it in time
     app.rename_folder("Oma Käthe/1965", "1966")
@@ -96,7 +97,7 @@ def test_is_finished_after_a_crash(app, monkeypatch):
             app.rename_folder("Oma", "Opa")
     again = Service(lambda event: None)
     connect(again, LINEAR)
-    again._finish_renaming()
+    again.open_library()
     assert again.destination == "Opa/1965" and again._unfinished == {"Opa/a"}
     assert again._folders.with_trash == ["Opa/1965"] and not again._folders.renaming
 
@@ -128,7 +129,7 @@ def test_renaming_is_refused(app, monkeypatch):
     def fail(old: object, new: object) -> None:
         raise OSError(16, "Device or resource busy")
 
-    monkeypatch.setattr(os, "rename", fail)
+    monkeypatch.setattr(service, "rename", fail)
     with pytest.raises(RequestError, match="not_changed"):
         app.rename_folder("Oma", "x")
     assert not settings.load(settings.CONFIG_DIR / "folders.yaml", settings.Folders).renaming

@@ -18,7 +18,7 @@ from photo_scanner.service import Request
 from tests import test_service as drawn
 from tests.conftest import WHITE_PAPER, draw_snow, only_if
 from tests.test_folders import put
-from tests.test_service import draw_photo, lay_together, photos, wait
+from tests.test_service import being_read, draw_photo, lay_together, photos, wait
 
 CHROMIUM = shutil.which("chromium") or shutil.which("google-chrome")
 pytestmark = only_if(CHROMIUM, "Chromium is not installed")
@@ -576,7 +576,7 @@ def test_text_from_the_back_goes_into_the_note(app, page):
     choose_note(page)
     app.scanner.lay(draw_photo(seed=2), 0)
     scan(page, app, "Scan note")
-    note = app.library.folder / "foto-0001-note-1.tif"
+    note = being_read(app, "foto-0001-note-1.tif")
     app._being_read["first"] = note
     app._on_back("first", Reading(["1974-07-14"], False, "At the lake"))
     tile(page, "foto-0001").click()
@@ -595,3 +595,45 @@ def test_text_from_the_back_goes_into_the_note(app, page):
     suggested.get_by_role("button", name="Dismiss").click()
     expect(suggested).to_have_count(0)
     assert photos(app)["foto-0001"]["note"] == "Anna\nAt the lake"
+
+
+def test_drive_with_the_photos_is_missing(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    folder = app.library.folder
+    drive = folder.rename(folder.with_name("drive"))
+    folder.mkdir()
+    app.look_at_library()
+    side = page.locator("#side")
+    expect(side.get_by_role("alert")).to_contain_text("empty")
+    expect(side.get_by_role("button", name="Scan", exact=True).last).to_be_disabled()
+    folder.rmdir()
+    drive.rename(folder)
+    app.look_at_library()
+    expect(side.get_by_role("alert")).to_have_count(0)
+    expect(tile(page, "foto-0001")).to_be_visible()
+    folder.rename(drive)
+    folder.mkdir()
+    app.look_at_library()
+    side.get_by_role("button", name="Use this folder").click()
+    expect(side.get_by_role("alert")).to_have_count(0)
+    app.scanner.lay(draw_photo(seed=2), 2)
+    scan(page, app)
+    expect(tile(page, "foto-0001")).to_be_visible()
+
+
+def test_says_which_dates_are_dropped(app, page):
+    for name, date in (("a", "1965"), ("b", "1974-07"), ("c", "1980")):
+        put(app, name)
+        put(app, f"{name}-1")
+        data = {"taken": date, "scans": [{"file": f"{name}-1.tif", "dpi": [300, 300]}]}
+        app.library.write_sidecar(name, data | ({"stamped": date} if name != "c" else {}))
+    page.reload()
+    expect(tile(page, "a")).to_be_visible()
+    page.keyboard.press("Control+a")
+    page.get_by_role("button", name="Combine into one photo").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("The date 1980 stays. Dropped: 1965, July 1974.")
+    dialog.get_by_role("button", name="Combine").click()
+    until(lambda: list(photos(app)) == ["a"], "they are not combined")
+    assert photos(app)["a"]["taken"] == "1980"

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from watchfiles import awatch
 
 from photo_scanner import guard, images, workers
+from photo_scanner.changes import Unsettled
 from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
 from photo_scanner.library import folder_of, renamed, title_of
@@ -47,6 +48,7 @@ log = logging.getLogger(__name__)
 
 class NoteBody(BaseModel):
     photo: str | None
+    folder: str | None = None
 
 
 class ScanBody(BaseModel):
@@ -113,6 +115,7 @@ class MoveBody(NamesBody):
 
 class MergeBody(NamesBody):
     names: list[str] = Field(min_length=2)
+    taken: str | None = None  # the date that was shown for the photo
 
 
 class EditBody(BaseModel):
@@ -251,7 +254,8 @@ def _get_key(response: Response) -> dict:
 async def _disk_error(_: Request, error: OSError) -> JSONResponse:
     """A folder cannot be reached or a disk is full. Then nothing was changed."""
     log.warning("cannot change the files: %s", error)
-    return JSONResponse({"key": "not_changed", "params": {}}, status_code=409)
+    key = "unsettled" if isinstance(error, Unsettled) else "not_changed"
+    return JSONResponse({"key": key, "params": {}}, status_code=409)
 
 
 @app.websocket("/api/events")
@@ -398,7 +402,7 @@ def _post_scan(body: ScanBody) -> None:
 
 @app.put("/api/scans/note", status_code=204)
 def _put_note(body: NoteBody) -> None:
-    service.choose_for_note(body.photo)
+    service.choose_for_note(body.photo, body.folder)
 
 
 @app.delete("/api/scans", status_code=202)
@@ -528,7 +532,7 @@ def _post_move(body: MoveBody) -> None:
 
 @app.post("/api/photos/merge", status_code=202)
 def _post_merge(body: MergeBody) -> None:
-    service.merge(body.names)
+    service.merge(body.names, body.taken)
 
 
 @app.post("/api/photos/{name:path}/split", status_code=202)

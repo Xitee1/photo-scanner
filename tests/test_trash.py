@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import images, service
+from photo_scanner import changes, images, service
 from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_service
 from tests.conftest import all_files
@@ -244,19 +244,17 @@ def test_erases_only_complete_deletions_of_the_app(app):
 
 def test_deletion_that_was_interrupted_is_taken_back(app, monkeypatch):
     put(app, "a")
-    before, rename = files(app), Path.rename
+    before, rename = files(app), changes.rename
 
-    def end(path: Path, target: Path) -> Path:
+    def end(path: Path, target: Path) -> None:
         if path.name == "a-2.tif":
             raise SystemExit  # as if the app was gone, also nothing goes back
-        if path.parent.parent.name == ".trash" and target.suffix == ".tif":
-            raise SystemExit
-        return rename(path, target)
+        rename(path, target)
 
-    monkeypatch.setattr(Path, "rename", end)
+    monkeypatch.setattr(changes, "rename", end)
     with pytest.raises(SystemExit):
         app.delete_photos(["a"])
-    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(changes, "rename", rename)
     assert files(app) != before
     again = Service(lambda event: None)
     again._clean_trash()
@@ -281,7 +279,7 @@ def test_erasing_goes_on_after_a_restart(app, monkeypatch):
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(last_undo(app))
     Service(lambda event: None)._clean_trash()
-    assert not list((app.library.folder / ".trash").iterdir())
+    assert not (app.library.folder / ".trash").exists()
 
 
 def test_two_windows_restore_the_same(app):

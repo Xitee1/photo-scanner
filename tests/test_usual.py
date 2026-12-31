@@ -68,6 +68,7 @@ def test_drive_is_missing_at_the_start(app):
     mount(again, drive)
     again.look_at_library()
     assert not again.scanner_state()["wrong"]
+    until(lambda: again.is_open)
     assert again.destination == "Oma" and again.trash_state("Oma")
     again.scanner.lay(draw_photo(), 0)
     scan(again, "photo")
@@ -89,7 +90,7 @@ def test_drive_goes_away_while_the_app_runs(app, comes_back):
     again = app
     if comes_back == "after a restart":
         again = start(app)
-        assert again.wrong == "empty" and len(again._late()) == 1
+        assert again.wrong == "empty" and list(again._shelf.scans(str(again.library.folder)))
     mount(again, drives[0])
     again.look_at_library()  # the rest goes on by itself
     until(lambda: not again._late() and len(again.library.photos("Oma")) == 2)
@@ -163,7 +164,7 @@ def test_only_the_settings_are_new(app):
         path.unlink()
     again = Service(lambda event: None)
     known = again.library.usual.known
-    again._begin_with_library()
+    again.open_library()
     assert not again.wrong and not known and again.library.usual.known == app.library.usual.known
 
 

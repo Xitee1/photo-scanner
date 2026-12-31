@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from photo_scanner import changes
 from photo_scanner.service import RequestError, Service
 from tests import test_service as drawn
 from tests.test_raws import put
@@ -136,14 +137,14 @@ def test_moving_is_refused(app, monkeypatch):
     with pytest.raises(RequestError, match="photo_busy"):
         app.move(["a", "b"], "Oma")
     app._moving.clear()
-    rename = Path.rename
+    rename = changes.rename
 
-    def other_disk(path: Path, new: Path) -> Path:
+    def other_disk(path: Path, new: Path) -> None:
         if path.name == "b.tif":
             raise OSError(18, "Invalid cross-device link")
-        return rename(path, new)
+        rename(path, new)
 
-    monkeypatch.setattr(Path, "rename", other_disk)
+    monkeypatch.setattr(changes, "rename", other_disk)
     with pytest.raises(RequestError, match="cannot_move"):
         app.move(["a", "b"], "Oma")
     app.move(["a"], "")  # it is there already

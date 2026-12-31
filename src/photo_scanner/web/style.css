@@ -901,7 +901,7 @@ input[type='range'] {
 .start .caption {
   overflow-wrap: anywhere;
 }
-.use-library {
+.resolve {
   margin-bottom: 8px;
 }
 .destination {

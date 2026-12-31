@@ -5,6 +5,7 @@ the files and a list of what is needed to bring them back. Its id begins with th
 with the photos, like "Oma/Album 1/20261231-235959-123456".
 """
 
+import contextlib
 import logging
 import math
 import os
@@ -16,8 +17,18 @@ from pathlib import Path
 
 import yaml
 
-from photo_scanner.changes import Change
-from photo_scanner.settings import write_text
+from photo_scanner.changes import (
+    Change,
+    forget_staging,
+    is_staging,
+    is_there,
+    is_unchanged,
+    rename,
+    size_and_time,
+    write_safely,
+)
+from photo_scanner.names import group
+from photo_scanner.settings import make_folder, own
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +71,7 @@ def _time_of(key: str) -> datetime | None:
 class Trash:
     def __init__(self, base: Path) -> None:
         self._base = base  # of the folders with photos
+        self._last = datetime.min  # when something was deleted
 
     def _place(self, key: str) -> Path:
         """The folder of a deletion. Links could lead anywhere."""
@@ -71,17 +83,109 @@ class Trash:
 
     def put(self, change: Change, key: str, files: list[Path], details: dict) -> None:
         """Move files of one folder to its trash, ``key`` from ``new_key`` brings them back."""
-        folder = self._place(key)
-        known = {path.name: path.stat() for path in files}
-        known = {name: [info.st_size, info.st_mtime_ns] for name, info in known.items()}
-        change.make_folder(folder)
-        self._put_list(change, key, {**details, "files": known})
+        self._expect(change, key, files, details)
         for path in files:
-            change.move(path, folder / path.name)
+            change.move(path, self._place(key) / path.name)
+
+    def expect(self, change: Change, key: str, files: list[Path]) -> None:
+        """Files that are replaced will arrive here."""
+        self._expect(change, key, files, {"photos": self._photos(files)})
+
+    @staticmethod
+    def _photos(files: list[Path]) -> dict[str, list[str]]:
+        """The names of the files by the titles of their photos, sidecars come last."""
+        sidecars = {path: Path(path.stem).stem for path in files if path.suffix.lower() == ".xmp"}
+        images = [path for path in files if path not in sidecars]
+        groups = group([path.stem for path in images], sidecars.values())
+        photos: dict[str, list[str]] = {}
+        for path in images:
+            photos.setdefault(groups[path.stem][0], []).append(path.name)
+        for path, title in sidecars.items():
+            photos.setdefault(title, []).append(path.name)
+        return photos
+
+    def _expect(self, change: Change, key: str, files: list[Path], details: dict) -> None:
+        change.make_folder(self._place(key))
+        self._put_list(change, key, {**details, "files": self._infos(files)})
+
+    @staticmethod
+    def _infos(files: list[Path]) -> dict[str, list[int]]:
+        return {path.name: list(size_and_time(path)) for path in files}
+
+    def folder_of(self, path: Path) -> str:
+        """The name of the album in which a file is, also if it is in the trash there."""
+        parts = path.parent.relative_to(self._base).parts
+        parts = parts[: parts.index(".trash")] if ".trash" in parts else parts
+        return "/".join(parts)
+
+    def key_of(self, path: Path) -> str | None:
+        """The key of the deletion to which a file belongs."""
+        parts = path.relative_to(self._base).parts
+        if ".trash" not in parts[:-2]:
+            return None
+        return "/".join(part for part in parts[:-1] if part != ".trash")
+
+    def show(self, key: str) -> None:
+        """After something went wrong. All files that are there can be restored."""
+        folder = self._place(key)
+        if not folder.is_dir():
+            return
+        files = [path for path in folder.iterdir() if path.name != _LIST and not is_staging(path)]
+        if not files:
+            return
+        try:
+            details = self.details(key)
+        except (OSError, yaml.YAMLError):
+            details = {"photos": self._photos(files)}
+        write_safely(folder / _LIST, self._text({**details, "files": self._infos(files)}))
+
+    def erase_retired(self, path: Path, name: str, size: int, time: int) -> None:
+        """Erase a file that nobody needs. If it is not exactly the one that was expected, it is
+        shown like everything else that was deleted."""
+        if is_unchanged(path, size, time):
+            path.unlink()
+        else:
+            self.keep(path, name)
+
+    def keep(self, path: Path, name: str) -> None:
+        """Show a file that nobody has expected here, if it is there."""
+        if is_there(path):
+            key = self.new_key(self.folder_of(path))
+            make_folder(self._place(key))
+            rename(path, self._place(key) / name)
+            self.show(key)
 
     def new_key(self, folder: str) -> str:
-        own_key = datetime.now().strftime(_TIME)
-        return f"{folder}/{own_key}" if folder else own_key
+        """No two are the same, also if the clock is set back."""
+        self._last = max(datetime.now(), self._last + timedelta(microseconds=1))
+        return self.free_key(folder, self._last.strftime(_TIME))
+
+    def _put_list(self, change: Change, key: str, details: dict) -> None:
+        folder = self._place(key)
+        temporary = change.stage(folder, ".yaml")
+        temporary.write_text(self._text(details), encoding="utf-8")
+        own(temporary)
+        if change.is_there(folder / _LIST):  # the new one says all that the old one did
+            change.discard(folder / _LIST, is_proven=True)
+        change.move(temporary, folder / _LIST)
+
+    @staticmethod
+    def _text(details: dict) -> str:
+        return yaml.safe_dump(details, sort_keys=False, allow_unicode=True)
+
+    def is_bare(self, folder: str, name: str) -> bool:
+        """Whether something in a folder is only the place for a trash, without anything in it."""
+        if name != ".trash":
+            return False
+        path = self._base / folder / name
+        with contextlib.suppress(OSError):
+            return not path.is_symlink() and next(path.iterdir(), None) is None
+        return False
+
+    def clear_place(self, folder: str) -> None:
+        """Remove the place for the trash if there is nothing in it."""
+        with contextlib.suppress(OSError):
+            (self._base / folder / ".trash").rmdir()
 
     def is_there(self, key: str) -> bool:
         try:
@@ -95,7 +199,7 @@ class Trash:
         while True:
             own_key = time.strftime(_TIME)
             new_key = f"{folder}/{own_key}" if folder else own_key
-            if not os.path.lexists(self._place(new_key)):
+            if not os.path.lexists(self._base / folder / ".trash" / own_key):
                 return new_key
             time += timedelta(microseconds=1)
 
@@ -108,16 +212,6 @@ class Trash:
         self._put_list(change, new_key, details)
         for name in files:
             change.move(self.file(key, name), folder / name)
-
-    def _put_list(self, change: Change, key: str, details: dict) -> None:
-        place = self._place(key) / _LIST
-        temporary = place.with_name(f".{_LIST}.new")
-        write_text(temporary, yaml.safe_dump(details, sort_keys=False, allow_unicode=True))
-        change.replace(temporary, place)
-
-    def _write(self, key: str, details: dict) -> None:
-        text = yaml.safe_dump(details, sort_keys=False, allow_unicode=True)
-        write_text(self._place(key) / _LIST, text)
 
     def add(self, change: Change, key: str, details: dict) -> None:
         """Remember more about a deletion."""
@@ -137,9 +231,9 @@ class Trash:
 
     def remove(self, change: Change, key: str, *files: str) -> None:
         """Forget a deletion because its files are back. ``files`` are those nobody needs."""
-        for path in (*(self.file(key, name) for name in files), self._place(key) / _LIST):
-            change.remove(path)
-        change.left.append(self._place(key))
+        for name in (*files, _LIST):
+            change.discard(self._place(key) / name, is_proven=True)
+        change.left += [self._place(key), self._place(key).parent]
 
     def keys(self, folder: str = "") -> list[str]:
         """The deletions in a folder, the newest first. Nothing else in there counts."""
@@ -178,25 +272,29 @@ class Trash:
 
     def check(self, key: str) -> None:
         """Raises OSError if a file is not there any more as it was deleted."""
-        for name, (size, _) in self.deletion(key).files.items():
-            if not self._is_there(self.file(key, name), size):
+        for name, file in self.deletion(key).files.items():
+            if not is_unchanged(self.file(key, name), *file):
                 raise FileNotFoundError(name)
 
-    @staticmethod
-    def _is_there(path: Path, size: int) -> bool:
-        return path.is_file() and not path.is_symlink() and path.stat().st_size == size
-
-    def erase(self, key: str) -> int:
-        """Delete it forever. Only the files that were put there. Returns how many bytes."""
-        deletion = self.deletion(key)
+    def erase(self, key: str) -> None:
+        """Delete it forever. Only the files that were put there, and if somebody has changed one
+        of them it is still shown."""
+        deletion, folder = self.deletion(key), self._place(key)
         # Goes on after a restart.
-        self._write(key, {**deletion.details, "erased": True})
-        for name in deletion.files:
-            self.file(key, name).unlink(missing_ok=True)
-        (self._place(key) / _LIST).unlink()
-        if not any(self._place(key).iterdir()):
-            self._place(key).rmdir()
-        return deletion.size
+        write_safely(folder / _LIST, self._text({**deletion.details, "erased": True}))
+        for name, file in deletion.files.items():
+            if is_unchanged(self.file(key, name), *file):
+                self.file(key, name).unlink()
+        for path in list(folder.iterdir()):
+            forget_staging(path)
+        (folder / _LIST).unlink()
+        files = [self.file(key, name) for name in deletion.files]
+        if left := [path for path in files if is_there(path)]:
+            details = {"photos": self._photos(left), "files": self._infos(left)}
+            write_safely(folder / _LIST, self._text(details))
+        for empty in (folder, folder.parent):
+            with contextlib.suppress(OSError):  # there is something else in it
+                empty.rmdir()
 
     def tidy(self, key: str) -> None:
         """Erase it if it has been here for too long and is still complete."""
@@ -205,11 +303,25 @@ class Trash:
             files = deletion.files.items()
             if "erased" in deletion.details:
                 self.erase(key)
-            elif not all(self._is_there(self.file(key, name), size) for name, (size, _) in files):
+            elif not all(is_unchanged(self.file(key, name), *file) for name, file in files):
                 log.warning("the deletion %s is not complete and is kept", key)
             elif datetime.now() - deletion.time > timedelta(DAYS):
                 self.erase(key)
-        except FileNotFoundError:
-            pass  # it is nothing of ours
+        except FileNotFoundError:  # it has never begun, or it is nothing of ours
+            with contextlib.suppress(OSError):
+                folder = self._place(key)
+                for path in list(folder.iterdir()):
+                    forget_staging(path)
+                folder.rmdir()
         except (OSError, yaml.YAMLError, ValueError, AttributeError) as error:
             log.warning("cannot tidy the deletion %s: %s", key, error)
+
+    def sweep(self, folder: str) -> None:
+        """Erase new files that never got a place, because the app has ended before that."""
+        with os.scandir(self._base / folder) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if is_staging(path) and entry.is_file(follow_symlinks=False):
+                    age = datetime.now().timestamp() - entry.stat(follow_symlinks=False).st_mtime
+                    if age > timedelta(DAYS).total_seconds():
+                        forget_staging(path)

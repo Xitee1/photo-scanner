@@ -143,7 +143,8 @@ All images are saved without loss. The scans hold what the scanner delivers as s
 changed.
 
 Deleting something in the app moves the files to the hidden folder `.trash` next to them. The trash
-of the open folder shows them for 7 days, so you can restore them or delete them forever.
+of the open folder shows them for 7 days, so you can restore them or delete them forever. A file that
+the app replaces goes there as well if somebody else may have changed it.
 
 The XMP file belongs next to the master, also when you copy photos somewhere else. Entries that other
 programs add to it are kept.

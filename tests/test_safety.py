@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import images, settings
+from photo_scanner import changes, images, settings, sidecar
 from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
@@ -67,7 +67,7 @@ def restart(app: Service) -> Service:
     again.events = []
     connect(again, LINEAR)
     again._masters.start()
-    again._resume()
+    again.open_library()
     wait(again)
     return again
 
@@ -205,14 +205,14 @@ def test_renaming_fails(app, monkeypatch):
     for name in ("House.tif", "House-1.tif", "House-2.tif"):
         picture(app, name, len(name))
     app.update_photo("House", note="Oma")
-    before, rename = files(app), Path.rename
+    before, rename = files(app), changes.rename
 
-    def fail_at_the_second(path: Path, new: Path) -> Path:
+    def fail_at_the_second(path: Path, new: Path) -> None:
         if path.name == "House-2.tif":
             raise FULL
-        return rename(path, new)
+        rename(path, new)
 
-    monkeypatch.setattr(Path, "rename", fail_at_the_second)
+    monkeypatch.setattr(changes, "rename", fail_at_the_second)
     with pytest.raises(OSError):
         app.update_photo("House", "Garden")
     assert files(app) == before
@@ -379,7 +379,7 @@ def test_note_stays_a_note_after_a_crash(app, monkeypatch, late):
     again = Service(lambda event: None)
     connect(again, LINEAR)
     again._masters.start()
-    again._resume()
+    again.open_library()
     wait(again)
     late.set()
     assert [len(one["notes"]) for one in photos(again).values()] == [0, 1]
@@ -526,16 +526,15 @@ def test_separating_fails(app, monkeypatch, failing_at):
     scan(app, "photo")
     save_together(app, "foto-0001", (known, 80, 60, 1), (new, 82, 111, 2))
     before, shown, count = files(app), state(app), []
-    write = settings.write_text
+    write = sidecar.write
 
-    def write_or_fail(path: Path, text: str) -> None:
-        if ".xmp" in path.name:
-            count.append(path)
-            if len(count) == failing_at:
-                raise FULL
-        write(path, text)
+    def write_or_fail(*args: object) -> None:
+        count.append(args)
+        if len(count) == failing_at:
+            raise FULL
+        write(*args)
 
-    monkeypatch.setattr("photo_scanner.sidecar.write_text", write_or_fail)
+    monkeypatch.setattr(sidecar, "write", write_or_fail)
     app.separate("foto-0001", "foto-0001-2.tif")
     wait(app)
     assert files(app) == before and state(app) == shown and app.library.trash.keys() == []
@@ -598,8 +597,9 @@ def test_date_belongs_to_the_note_that_was_read(app):
     for name, value in (("a", 1), ("b", 2)):
         picture(app, f"{name}.tif", value)
         picture(app, f"{name}-note-1.tif", value + 10)
-        app.library.write_sidecar(name, {"note_scans": [{"file": f"{name}-note-1.tif"}]})
-    app._being_read["mark"] = app.library.folder / "a-note-1.tif"
+        entry = {"file": f"{name}-note-1.tif", "capture": name}
+        app.library.write_sidecar(name, {"note_scans": [entry]})
+    app._being_read["mark"] = app.library.folder / "a-note-1.tif", "a"
     app.update_photo("a", "c")
     app.update_photo("b", "a")
     app._on_back("mark", Reading(["1996-04"], True))
@@ -612,7 +612,7 @@ def test_date_belongs_to_the_note_that_was_read(app):
 def test_no_date_for_a_note_that_was_replaced(app):
     picture(app, "a.tif")
     path = picture(app, "a-note-1.tif")
-    app._being_read["mark"] = path
+    app._being_read["mark"] = path, "a"
     app.delete_file("a", path.name)
     picture(app, path.name, 9)
     app._on_back("mark", Reading(["1996-04"], True))
@@ -649,8 +649,8 @@ def two_photos(app: Service) -> None:
 def test_merging_prefers_a_date_that_was_typed(app):
     two_photos(app)
     first = app.library.photo("foto-0001")
-    sidecar = app.library.read_sidecar(first) | {"taken": "1996-04", "stamped": "1996-04"}
-    app.library.write_sidecar("foto-0001", sidecar)
+    data = app.library.read_sidecar(first) | {"taken": "1996-04", "stamped": "1996-04"}
+    app.library.write_sidecar("foto-0001", data)
     app.update_photo("foto-0002", taken="1965")
     path = app.library.folder / "foto-0002.tif.xmp"
     foreign = '<rdf:Description xmlns:other="https://example.org/" other:rating="5"/>'
@@ -664,14 +664,14 @@ def test_merging_prefers_a_date_that_was_typed(app):
 
 def test_merging_fails(app, monkeypatch):
     two_photos(app)
-    before, rename = files(app), Path.rename
+    before, rename = files(app), changes.rename
 
-    def fail_at_the_scan(path: Path, new: Path) -> Path:
+    def fail_at_the_scan(path: Path, new: Path) -> None:
         if path.name == "foto-0002-1.tif":
             raise FULL
-        return rename(path, new)
+        rename(path, new)
 
-    monkeypatch.setattr(Path, "rename", fail_at_the_scan)
+    monkeypatch.setattr(changes, "rename", fail_at_the_scan)
     with pytest.raises(OSError):
         app.merge(["foto-0001", "foto-0002"])
     assert files(app) == before

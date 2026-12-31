@@ -12,10 +12,11 @@ import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images, orientation, processing, service, settings
+from photo_scanner import changes, images, orientation, processing, service, settings
 from photo_scanner.backs import Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
+from photo_scanner.library import folder_of
 from photo_scanner.live import LiveView
 from photo_scanner.scanner import Area, Found, ScannerError, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
@@ -123,6 +124,7 @@ def app(tmp_path, monkeypatch) -> Iterator[Service]:
     app._masters.start()
     connect(app, LINEAR)
     change_photo(app, dpi_x=600, dpi_y=300)
+    app.open_library()
     yield app
     app._masters.close()  # its threads would keep everything in the memory
     if isinstance(app.scanner, DrawnScanner):  # those of the previews never end
@@ -304,7 +306,7 @@ def test_a_scan_in_the_wrong_photo_is_noticed_after_a_restart(app, monkeypatch):
     scan(app, "scan", "foto-0001")
     assert names_and_scans(app) == {"foto-0001": 2}
     monkeypatch.setattr(app, "_ask_rebuild", ask)
-    app._resume()
+    app._resume_masters()
     wait(app)
     assert names_and_scans(app) == {"foto-0001": 1, "foto-0002": 1}
 
@@ -637,7 +639,7 @@ def test_undo_deleting_photos(app):
     assert app._next_name() == "foto-0001"
     app.undo(last_undo(app))
     assert files(app) == before
-    assert not list((app.library.folder / ".trash").iterdir())
+    assert not (app.library.folder / ".trash").exists()
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(last_undo(app))
     with pytest.raises(RequestError, match="cannot_undo"):
@@ -847,7 +849,7 @@ def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
     again = Service(lambda event: None)
     again._masters.start()
     connect(again, LINEAR)
-    again._resume()
+    again.open_library()
     wait(again)
     found = photos(again)
     assert {name: len(photo["scans"]) for name, photo in found.items()} == {
@@ -928,11 +930,11 @@ def test_deleting_fails(sending, monkeypatch):
     app = sending
     before = two_scans(app)
 
-    def rename(self, target) -> None:
+    def rename(old, new) -> None:
         raise PermissionError(13, "read-only")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "rename", rename)
+        patch.setattr(changes, "rename", rename)
         with pytest.raises(RequestError, match="cannot_delete"):
             app.delete_file("foto-0001", "foto-0001-1.tif")
     assert files(app) == before
@@ -1010,9 +1012,19 @@ def test_photo_is_deleted_while_it_is_scanned(app):
     assert files(app)[f"{old}-1.tif"] == before["foto-0001-1.tif"]
 
 
+def being_read(app: Service, name: str) -> tuple[Path, str]:
+    """A note as the app knows it while its text is read."""
+    path = app.library.folder / name
+    for photo in app.library.photos(folder_of(name)).values():
+        for entry in app.library.read_sidecar(photo).get("note_scans", []):
+            if entry["file"] == path.name:
+                return path, service._capture(entry)
+    raise AssertionError("there is no such note")
+
+
 def answer(app: Service, name: str, *days: str, sure: bool = True) -> None:
     """The text on a note is read."""
-    app._being_read[name] = app.library.folder / name
+    app._being_read[name] = being_read(app, name)
     app._on_back(name, Reading(list(days), sure))
 
 
@@ -1075,7 +1087,7 @@ def test_text_from_the_back(app):
     scan(app, "photo")
     scan(app, "note", "foto-0001")
     text = "Holidays at the lake\nwith Grandma"
-    app._being_read["mark"] = app.library.folder / "foto-0001-note-1.tif"
+    app._being_read["mark"] = being_read(app, "foto-0001-note-1.tif")
     app._on_back("mark", Reading([], False, text))
     assert state(app)["notes"][0]["text"] == text
     assert state(app)["note"] == ""  # only a suggestion
@@ -1088,7 +1100,7 @@ def test_photo_is_renamed_while_its_back_is_read(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
     scan(app, "note", "foto-0001")
-    app._being_read = dict.fromkeys((1, 2), app.library.folder / "foto-0001-note-1.tif")
+    app._being_read = dict.fromkeys((1, 2), being_read(app, "foto-0001-note-1.tif"))
     app.update_photo("foto-0001", "Garden")
     app._on_back(1, Reading(["1996-04"], True))
     assert dated(app) == ("1996-04", True, [])

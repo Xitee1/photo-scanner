@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import images
+from photo_scanner import changes, images
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
 from tests.conftest import all_files, until
@@ -235,14 +235,14 @@ def test_scans_only_come_back_to_their_photo(app, rebuilt):
 def test_nothing_is_lost_if_moving_fails(app, monkeypatch):
     for name in ("a", "b"):
         put(app, name)
-    before, rename = files(app), Path.rename
+    before, rename = files(app), changes.rename
 
-    def fail(path: Path, target: Path) -> Path:
+    def fail(path: Path, target: Path) -> None:
         if path.name == "b-1.tif":
             raise OSError("the connection is gone")
-        return rename(path, target)
+        rename(path, target)
 
-    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(changes, "rename", fail)
     delete(app, "a", "b")
     assert files(app) == before and "cannot_delete" in keys(app)
     assert not app._moving and not app.trash_state("")
@@ -256,28 +256,28 @@ def test_nothing_is_lost_if_moving_fails(app, monkeypatch):
 def test_restoring_can_be_tried_again(app, monkeypatch):
     for name in ("a", "b", "c"):
         put(app, name)
-    before, rename = files(app), Path.rename
+    before, rename = files(app), changes.rename
 
-    def fail(path: Path, target: Path) -> Path:
+    def fail(path: Path, target: Path) -> None:
         if path.name == "b-2.tif" and path.parent.parent.name == ".trash":
             raise OSError("the connection is gone")
-        return rename(path, target)
+        rename(path, target)
 
     delete(app, "a", "b", "c")
     raws = last_undo(app)
-    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(changes, "rename", fail)
     with pytest.raises(RequestError, match="cannot_restore"):
         app.undo(raws)
     assert {photo["raws"] for photo in photos(app).values()} == {"gone"}  # all of them or none
-    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(changes, "rename", rename)
     app.undo(raws)
     assert files(app) == before and not app.trash_state("")
     app.delete_photos(["a", "b", "c"])
-    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(changes, "rename", fail)
     with pytest.raises(RequestError, match="cannot_restore"):
         app.undo(last_undo(app))
     assert not photos(app)
-    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(changes, "rename", rename)
     app.undo(last_undo(app))
     assert files(app) == before and not app.trash_state("")
 

@@ -7,7 +7,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,6 +24,13 @@ PAUSE = 5  # seconds until a thread that has failed starts again
 FAILED_SECONDS = 60  # that a failure is shown
 _MMAP_THRESHOLD, _ARENA_MAX = -3, -8  # see malloc.h
 _CGROUP = Path("/sys/fs/cgroup")
+# A NAS needs some time for every answer, but gives many of them at once.
+_POOL = ThreadPoolExecutor(16, thread_name_prefix="folder")
+
+
+def at_once[T, R](work: Callable[[T], R], items: Iterable[T]) -> Iterator[R]:
+    """The results in their order. ``work`` must neither lock the service nor call this again."""
+    return _POOL.map(work, items)
 
 
 def _step_back(nice: int) -> None:

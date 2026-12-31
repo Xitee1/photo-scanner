@@ -43,5 +43,5 @@ def test_scans_that_wait_for_their_files(app, owners, monkeypatch):
     scan(app, "photo")
     kept = list(app._shelf._folder.iterdir())
     assert {path.suffix for path in kept} == {".npy", ".json"}
-    written = [path.name if path.suffix == ".npy" else f".{path.name}.part" for path in kept]
-    assert {owners.get(name) for name in written} == {(1000, 100)}
+    written = [name for name in owners if name.endswith((".npy", ".part.json"))]
+    assert len(written) > 1 and {owners[name] for name in written} == {(1000, 100)}

@@ -138,6 +138,8 @@ class Settings(BaseModel):
     def _valid_prefix(cls, value: str) -> str:
         if FORBIDDEN & set(value) or value.startswith("."):
             raise ValueError("invalid characters")
+        if len(value.encode()) > 200:  # the name of a file has at most 255 bytes
+            raise ValueError("too long")
         return value
 
     @field_validator("folder")

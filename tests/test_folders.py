@@ -358,7 +358,7 @@ def test_unsaved_scan_goes_to_its_folder(app, monkeypatch):
     again = Service(lambda event: None)
     again._masters.start()
     drawn.connect(again, drawn.LINEAR)
-    again._resume()
+    again.open_library()
     wait(again)
     assert again.destination == "B" and photos(again) == {}
     (photo,) = again.photos_state("A")["photos"]
