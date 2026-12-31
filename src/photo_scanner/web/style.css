@@ -692,7 +692,7 @@ input[type='range'] {
   gap: 8px;
   padding: 0 12px;
 }
-@media (max-width: 600px) {
+@media (max-width: 860px) {
   .selection {
     gap: 0;
     padding: 0 4px;
@@ -2289,17 +2289,22 @@ body:has(.edit) #snackbar {
     max-height: 26vh;
   }
 }
-@media (max-width: 680px) {
+/* Narrower than this it scrolls to the side. */
+@media (max-width: 719px) {
+  html {
+    height: 100%;
+    overflow: auto hidden;
+  }
   body {
-    grid-template-columns: 232px minmax(0, 1fr);
+    width: 720px;
+    height: 100%;
   }
-  .columns {
-    grid-template-columns: 1fr;
+  #snackbar,
+  .details-open #snackbar {
+    left: 50%;
   }
-  #top h1,
-  .zoom {
-    display: none;
-  }
+}
+@container (max-width: 480px) {
   .edit .sliders > div:last-child {
     flex-wrap: wrap;
   }
