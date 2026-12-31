@@ -88,6 +88,18 @@ class Trash:
             raise FileNotFoundError(key)
         return yaml.load((self._place(key) / _LIST).read_text(encoding="utf-8"), _Loader)
 
+    def bring_back(self, key: str, places: dict[str, Path]) -> None:
+        """Move files of a deletion to their places, all of them or none."""
+        moved = []
+        try:
+            for name, path in places.items():
+                self.file(key, name).rename(path)
+                moved.append(name)
+        except OSError:
+            for name in moved:
+                places[name].rename(self.file(key, name))
+            raise
+
     def file(self, key: str, name: str) -> Path:
         return self._place(key) / name
 

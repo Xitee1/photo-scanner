@@ -2065,9 +2065,11 @@ class Service:
                 name = inside(folder_of(key), title)
                 new_name = self._free_name(name)
                 # The sidecar was the last one and comes first, it holds the others together.
-                for file in reversed(files):
-                    path = self.library.folder / (new_name + file.removeprefix(title))
-                    trash.file(key, file).rename(path)
+                places = {
+                    file: self.library.folder / (new_name + file.removeprefix(title))
+                    for file in reversed(files)
+                }
+                trash.bring_back(key, places)
                 if new_name != name:
                     sidecar = self.library.read_sidecar(self.library.photo(new_name))
                     if sidecar:
@@ -2292,8 +2294,11 @@ class Service:
             paths = {file: self.library.path(name, new) for file, new in files.items()}
             if any(path.exists() for path in paths.values()):
                 continue
-            for file, path in paths.items():
-                trash.file(key, file).rename(path)
+            try:
+                trash.bring_back(key, paths)
+            except OSError as error:  # it can be tried again
+                log.warning("cannot restore the scans of %s: %s", name, error)
+                continue
             if is_new:  # the photo is gone, so they become one
                 scans = [{**entry, "file": files[entry["file"]]} for entry in raws["scans"]]
                 self.library.write_sidecar(name, {"master": raws["master"], "scans": scans})

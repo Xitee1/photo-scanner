@@ -255,6 +255,38 @@ def test_nothing_is_lost_if_moving_fails(app, monkeypatch):
     assert files(app) == before
 
 
+def test_restoring_can_be_tried_again(app, monkeypatch):
+    for name in ("a", "b", "c"):
+        put(app, name)
+    before, rename = files(app), Path.rename
+
+    def fail(path: Path, target: Path) -> Path:
+        if path.name == "b-2.tif" and path.parent.parent.name == ".trash":
+            raise OSError("the connection is gone")
+        return rename(path, target)
+
+    delete(app, "a", "b", "c")
+    raws = last_undo(app)
+    monkeypatch.setattr(Path, "rename", fail)
+    app.undo(raws)
+    assert {name: photo["raws"] for name, photo in photos(app).items()} == {
+        "a": "ready",
+        "b": "gone",  # nothing is there by half
+        "c": "ready",
+    }
+    monkeypatch.setattr(Path, "rename", rename)
+    app.undo(raws)
+    assert files(app) == before and not app.trash_state("")
+    app.delete_photos(["a", "b", "c"])
+    monkeypatch.setattr(Path, "rename", fail)
+    with pytest.raises(RequestError, match="cannot_restore"):
+        app.undo(last_undo(app))
+    assert list(photos(app)) == ["a"]
+    monkeypatch.setattr(Path, "rename", rename)
+    app.undo(last_undo(app))
+    assert files(app) == before and not app.trash_state("")
+
+
 def test_checks_many_photos_with_one_look_at_the_folder(app, monkeypatch):
     names = [f"foto-{n:04}" for n in range(1, 13)]
     for name in names:
