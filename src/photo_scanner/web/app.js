@@ -1095,13 +1095,7 @@ function openPath() {
       ? `<div class="tidying"><div class="caption">${t('tidying', tidying)}</div>
           <div class="progress"><i style="width:${(tidying.done / tidying.total) * 100}%"></i></div></div>`
       : '';
-  const review = server.photos.some(({ scans }) => scans.length)
-    ? button('review', `<span>${t('delete_raws')}</span>`, 'text', {
-        iconName: 'layersClear',
-        attributes: `title="${t('delete_raws')}" ${tidying ? 'disabled' : ''}`,
-      })
-    : '';
-  const tools = `${review}${add}${trash}${view.folder ? folderMenu() : ''}`;
+  const tools = `${add}${trash}${folderMenu()}`;
   const { length: total } = server.photos;
   const n = isFiltered() ? server.photos.filter(isFound).length : total;
   const text = n < total ? 'count_found' : total === 1 ? 'count_one' : 'count';
@@ -1109,17 +1103,22 @@ function openPath() {
   return pathRow(view.folder ?? '', 'folder', count + tools) + progress;
 }
 
-const folderMenu = () => `<div class="menu-place">
+function folderMenu() {
+  const item = (action, text, reason) => `<button role="menuitem" data-action="${action}"
+    ${reason ? `disabled title="${escape(reason)}"` : ''}>${text}</button>`;
+  const notEmpty = t('message_folder_not_empty', { folder: folderName(view.folder ?? '') });
+  // The first folder keeps its name.
+  const items = [
+    view.folder && item('ask-rename-folder', t('rename_folder')),
+    server.photos.some(({ scans }) => scans.length) &&
+      item('review', t('delete_raws'), server.tidying && t('message_still_working')),
+    view.folder && item('delete-folder', t('delete_folder'), !server.empty && notEmpty),
+  ].filter(Boolean);
+  if (!items.length) return '';
+  return `<div class="menu-place">
     ${iconButton('menu', 'more', t('more'), `aria-haspopup="menu" aria-expanded="${view.menu}"`)}
-    ${
-      view.menu
-        ? `<div class="menu" role="menu">
-            <button role="menuitem" data-action="ask-rename-folder">${t('rename')}</button>
-            <button role="menuitem" data-action="delete-folder" ${server.empty ? '' : 'disabled'}
-              ${server.empty ? '' : `title="${escape(t('message_folder_not_empty', { folder: folderName(view.folder) }))}"`}>
-              ${t('delete')}</button></div>`
-        : ''
-    }</div>`;
+    ${view.menu ? `<div class="menu" role="menu">${items.join('')}</div>` : ''}</div>`;
+}
 
 /** The open folder, or one above it, is called differently now or was deleted here. */
 function followFolder({ old, new: name }) {
