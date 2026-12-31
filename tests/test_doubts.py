@@ -412,6 +412,7 @@ def test_no_scan_while_one_is_not_safe(app, monkeypatch):
             app.request(Request("photo"))
     gate.set()
     wait(app)
+    app.scanner.lay(draw_photo(), 90)
     app.request(Request("photo"))
     wait(app)
     assert len(raws(app)) == 2

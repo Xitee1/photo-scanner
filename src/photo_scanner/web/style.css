@@ -888,6 +888,11 @@ input[type='range'] {
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
 }
+.live .left-out {
+  fill: rgb(255 255 255 / 0.6);
+  stroke: #767680;
+  stroke-dasharray: 6 5;
+}
 .live path {
   stroke: #ba1a1a;
   stroke-width: 10; /* one half lies outside */

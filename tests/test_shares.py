@@ -265,6 +265,7 @@ def test_drive_is_full(app, monkeypatch):
     with pytest.raises(RequestError, match="drive_full"):
         app.delete_photos(["foto-0001"])
     monkeypatch.setattr(images, "write", fail)
+    app.scanner.lay(draw_photo(), 90)
     scan(app, "photo")
     assert troubles(app) == ["scan_needs_space"]
     monkeypatch.undo()

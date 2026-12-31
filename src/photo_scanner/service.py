@@ -11,7 +11,7 @@ import os
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -24,7 +24,17 @@ import cv2
 import numpy as np
 import yaml
 
-from photo_scanner import changes, dates, export, finding, images, orientation, processing, settings
+from photo_scanner import (
+    changes,
+    dates,
+    export,
+    finding,
+    images,
+    orientation,
+    processing,
+    repeats,
+    settings,
+)
 from photo_scanner.backs import Reader, Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.changes import (
@@ -59,7 +69,7 @@ from photo_scanner.library import (
 )
 from photo_scanner.live import LiveView
 from photo_scanner.network import Network, NetworkScanner, NoFlatbed, identify
-from photo_scanner.previews import Pictures, Previews
+from photo_scanner.previews import LARGE, Pictures, Previews
 from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
@@ -87,6 +97,7 @@ CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 # What the scan before the next one has met with, it stays visible until then
 LASTING = {"scan_broken", "too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
+LASTING |= {"already_scanned", "already_scanned_n"}
 HERE = {"not_saved", "scan_needs_space", "scan_waits"}
 WAITING = {*HERE, "not_safe", "scan_elsewhere"}  # as long as there are such scans
 # Parts of what the drivers say, and what helps then
@@ -112,6 +123,7 @@ SCAN_FACTOR, MEMORY_MORE = 2.2, 250_000_000
 # The same while two scans are compared, with the bytes for every pixel at ALIGN_DPI
 COMPARED_FACTOR, COMPARED_MORE, COMPARED_BYTES = 1.7, 320_000_000, 36
 TRIES = 3  # to look at a folder while nothing changes in it
+COMPARING_SECONDS = 8  # to find out what was scanned already, the carriage needs 10 to move back
 PATIENCE = 60  # seconds that recognising a scan waits for memory at most
 SAME_ANGLE, SAME_CROP_MM = 0.1, 0.3  # differences that are not worth another master
 SPOT_MM = 1  # that are measured at most when a colour is picked
@@ -126,6 +138,8 @@ class Seen:
     preview: np.ndarray
     prints: list[finding.Print]
     scanner: str
+    # Photos that are left out because they were scanned lying the same way, by their places
+    left_out: dict[Area, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -607,6 +621,7 @@ class Service:
         # change its sidecar only for a moment, while they hold the lock.
         self._recognising, self._saving, self._notes = map(queue, ("recognise", "save", "notes"))
         self._tidying = queue("tidy")
+        self._comparing = queue("compare")
         self._masters = Heavy(self._make, lambda: self._message("low_memory"), self._make_room)
         self._too_large: set[str] = set()  # photos that need more memory than there is
         self._unsaved: dict[Path, Unsaved] = {}
@@ -1321,12 +1336,13 @@ class Service:
                 over |= HERE if True not in are_from_here else set()
             self._troubles = [one for one in self._troubles if one["key"] not in over]
 
-    def _ask(self, keys: list[str], request: Request, seen: Seen) -> None:
-        """End the scan here, until somebody says that it shall go on."""
-        for key in keys:
-            self._warn(key)
-        self._question = Question(uuid4().hex, keys, replace(request, seen=seen))
-        raise RequestError(keys[-1])
+    def _ask(self, doubts: dict[str, dict], request: Request, seen: Seen) -> None:
+        """End the scan here, until somebody says that it shall go on. ``doubts`` are the keys and
+        parameters of the messages."""
+        for key, params in doubts.items():
+            self._warn(key, **params)
+        self._question = Question(uuid4().hex, list(doubts), replace(request, seen=seen))
+        raise RequestError(key, **params)
 
     def _end_question(self) -> None:
         with self._lock:
@@ -1746,19 +1762,21 @@ class Service:
         preview, prints = seen.preview, seen.prints
         if not prints:
             raise RequestError("nothing_found")
-        self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
+        self._show_outlines(prints)
         cut_off = {one.area for one in prints if one.sides and request.kind != "note"}
         if request.kind != "note" and not request.seen:
-            is_unclear = any(one.is_unclear for one in prints)
-            doubts = {"too_close": is_unclear, "at_the_edge": bool(cut_off)}
-            if keys := [key for key, is_so in doubts.items() if is_so]:
-                self._ask(keys, request, seen)
+            seen = self._check(request, seen)
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
         wanted = {
             photo: finding.with_margin(photo, [o for o in found if o != photo], margin, glass)
             for photo in found
         }
+        if seen.left_out:
+            names = sorted(set(seen.left_out.values()))
+            self._show_outlines(prints, seen.left_out)
+            self._warn("left_out" if len(names) == 1 else "left_out_n", name=names)
+            found = [photo for photo in found if photo not in seen.left_out]
         if request.photo or request.after:
             found = [self._choose(request, preview, wanted)]
         self.live.wait_for(found)
@@ -1798,6 +1816,97 @@ class Service:
                     entry["cut_off"] = True
                 self._take(request, part, entry, options, recent, run)
         self._check_safe()  # otherwise the next print would be placed
+
+    def _show_outlines(self, prints: list[finding.Print], left_out: Container[Area] = ()) -> None:
+        self._outlines = [
+            {"corners": one.corners, "sides": one.sides, "left_out": one.area in left_out}
+            for one in prints
+        ]
+
+    def _check(self, request: Request, seen: Seen) -> Seen:
+        """Ask if there is a doubt about the photos on the glass, or if all were scanned already.
+
+        If only some were, they are left out.
+        """
+        scanned = {} if request.replace else self._find_scanned(request, seen)
+        if self._stopping:
+            raise ScanStopped("stopped")
+        wanted = [one for one in seen.prints if one.area not in scanned]
+        doubts: dict[str, dict] = {}
+        if scanned and (request.photo or request.after or not wanted):  # or only one gets a scan
+            names = sorted(set(scanned.values()))
+            doubts["already_scanned" if len(names) == 1 else "already_scanned_n"] = {"name": names}
+            wanted, scanned = seen.prints, {}
+        if any(one.is_unclear for one in wanted):
+            doubts["too_close"] = {}
+        if any(one.sides for one in wanted):
+            doubts["at_the_edge"] = {}
+        seen = replace(seen, left_out=scanned)
+        if doubts:
+            self._ask(doubts, request, seen)
+        return seen
+
+    def _find_scanned(self, request: Request, seen: Seen) -> dict[Area, str]:
+        """Photos on the glass that were scanned lying the same way, with their names.
+
+        The carriage moves back meanwhile. If this takes longer, the scan goes on without it.
+        """
+        end = time.monotonic() + COMPARING_SECONDS
+        job = self._comparing.submit(self._compare, request, seen, end)
+        try:
+            while not self._stopping:
+                with contextlib.suppress(TimeoutError):
+                    return job.result(min(0.2, max(0, end - time.monotonic())))
+                if time.monotonic() > end:
+                    log.info("comparing the photos on the glass takes too long")
+                    break
+        except Exception as error:  # then they are scanned
+            log.warning("cannot compare the photos on the glass: %r", error)
+        return {}
+
+    def _compare(self, request: Request, seen: Seen, end: float) -> dict[Area, str]:
+        """Compare what lies on the glass with the scans of the last photos, or of the open one."""
+
+        def names() -> list[str]:  # after the scans before are recognised
+            if request.kind != "scan":
+                return self._recent_photos(request.folder)
+            name = request.photo or self._assigned.get(request.after)
+            return [name] if name else []
+
+        left = self._recognising.submit(names).result(max(0, end - time.monotonic()))
+        view, glass = self._view(request.folder), self.profile.glass
+        found: dict[Area, str] = {}
+        taken: set[Path] = set()
+        look = None
+        for photo in filter(None, map(view.photos.get, left)):
+            entries = (self._data_of(photo, view.album) or {}).get("scans", [])
+            for entry in entries:
+                path = next((p for p in photo.scans.values() if p.name == entry["file"]), None)
+                if not path or not (scan := self._small_scan(path, entry)):
+                    continue
+                if not look:
+                    preview = images.to_float(seen.preview)
+                    look = repeats.look(preview, (glass.width, glass.height))
+                for one in seen.prints:
+                    if time.monotonic() > end:
+                        return {}
+                    # A whole photo takes the place of one that was cut off.
+                    is_better = entry.get("cut_off") and not one.sides
+                    if one.area in found or path in taken or is_better:
+                        continue
+                    if repeats.is_same(look, np.array(one.corners), scan):
+                        found[one.area] = photo.name
+                        taken.add(path)
+        return found
+
+    def _small_scan(self, path: Path, entry: ScanEntry) -> repeats.Look | None:
+        """A saved scan as it lay on the glass, from its preview. None if there is none yet."""
+        if "size_mm" not in entry or not (data := self.previews.get(path, LARGE)):
+            return None
+        picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+        quarters, size = entry.get("turn", 0) // 90, entry["size_mm"]
+        lay = np.ascontiguousarray(np.rot90(picture, quarters))
+        return repeats.look(lay, tuple(size[::-1] if quarters % 2 else size))
 
     @staticmethod
     def _first_look(image: np.ndarray) -> int:

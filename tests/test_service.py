@@ -648,6 +648,7 @@ def test_buttons(app):
     assert [event["key"] for event in app.events] == ["no_photo_yet"]
     app._on_button("1")
     wait(app)
+    app.scanner.lay(draw_photo(), 182)
     app._on_button("2")
     wait(app)
     assert names_and_scans(app) == {"foto-0001": 2}
@@ -875,6 +876,7 @@ def test_note_does_not_wait_for_the_master(app, monkeypatch):
     assert state(app)["busy"] and not state(app)["master"]
     answer(app, "foto-0001-note-1.tif", "1996-04")
     app.update_photo("foto-0001", note="Oma", tags=["Family"])
+    app.scanner.lay(draw_photo(), 182)
     app.request(Request("scan", "foto-0001"))
     until(lambda: len(state(app)["scans"]) == 2 and not state(app)["scans"][1]["saving"])
     slow.gate.set()
@@ -964,7 +966,9 @@ def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
     monkeypatch.setattr(images, "write", write)
     if fails:
         gate.set()
-    for request in (Request("scan", "foto-0001"), Request("note", "foto-0001"), Request("photo")):
+    requests = Request("scan", "foto-0001"), Request("note", "foto-0001"), Request("photo")
+    for request, angle in zip(requests, (92, 92, 182), strict=True):
+        app.scanner.lay(draw_photo(), angle)
         app.request(request)
         until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     if fails:
@@ -1369,12 +1373,14 @@ def test_tells_when_the_next_photo_can_be_placed(app):
                 ready.append(event["ready"])
         if phase == "returning" and is_placed:
             is_placed.pop()
+            app.scanner.lay(draw_photo(seed=3), 2)
             app.request(Request("photo"))
 
     app.emit = follow
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
     is_placed.append(True)  # another scan is started while the carriage moves back
+    app.scanner.lay(draw_photo(seed=2), 2)
     scan(app, "photo")
     app.scanner.on_line = app.stop
     scan(app, "photo")
@@ -1387,7 +1393,7 @@ def test_colour_matrix_is_kept_with_the_scans(app):
     masters = {}
     for name, known in (("pale", None), ("true", matrix)):
         connect(app, replace(LINEAR, matrix=known))
-        app.scanner.lay(tinted, 2)
+        app.scanner.lay(tinted, 2 if name == "pale" else 182)
         scan(app, "photo")
         photo = app.photos_state()["photos"][-1]
         assert photo["scans"][0].get("matrix") == known
@@ -1405,6 +1411,7 @@ def test_colour_matrix_is_kept_with_the_scans(app):
     scan(app, "note", "foto-0002")
     assert "matrix" not in photos(app)["foto-0002"]["notes"][0]
     change_photo(app, color="gray")
+    app.scanner.lay(tinted, 92)
     scan(app, "photo")
     assert "matrix" not in app.photos_state()["photos"][-1]["scans"][0]
     (app.library.folder / "foto-0002.tif").unlink()  # the JPG is made from the scan then
@@ -1493,7 +1500,7 @@ def test_same_look_for_several_photos(app):
     app.scanner.add(draw_photo(60, 45, seed=2), 0, 120, 40)
     scan(app, "photo")
     change_photo(app, color="gray")
-    app.scanner.lay(draw_photo(), 2)
+    app.scanner.lay(draw_photo(seed=3), 2)
     scan(app, "photo")
     names = ["foto-0001", "foto-0002", "foto-0003"]
     look = {"brightness": 20, "contrast": 80, "cast": 60, "spot": [70.0, 2.0, 9.5]}
@@ -1552,7 +1559,7 @@ def test_known_photo_with_a_new_one_close_below(app):
     known, new = draw_photo(), draw_photo(seed=7)
     lay_together(app, (known, 80, 60, 1))
     scan(app, "auto")
-    lay_together(app, (known, 80, 60, 1), (new, 81, 60 + 45 + 3, 2))
+    lay_together(app, (known, 80, 60, 181), (new, 81, 60 + 45 + 3, 2))
     scan(app, "auto")
     photos = app.photos_state()["photos"]
     assert [len(photo["scans"]) for photo in photos] == [2, 1]
@@ -1576,6 +1583,7 @@ def test_streaks_of_a_photo_between_others(app):
     for streaks in ({}, {70: 0.94, 95: 1.04}):
         lay_together(app, *places, streaks=streaks)
         scan(app, "photo")
+    go_on(app)  # they still lie there
     photos = list(app.library.photos().values())
     entries = [app.library.read_sidecar(photo)["scans"][0] for photo in photos]
     assert ["streaks" in entry for entry in entries] == [False, True, False] * 2
@@ -1715,6 +1723,7 @@ def test_stops_while_the_drive_does_not_answer(app, monkeypatch, phase, carriage
     wait(app)
     assert len(photos(app)) == (phase == "returning")
     app.scanner.on_line = lambda: None
+    app.scanner.lay(draw_photo(seed=2), 2)
     scan(app, "photo")  # is not stopped as well
     assert len(photos(app)) == 1 + (phase == "returning")
 
@@ -1814,6 +1823,7 @@ def test_tells_if_photos_are_too_close(app):
     assert troubles(app) == ["too_close"] and not photos(app)
     go_on(app)
     assert len(photos(app)) == 1 and not troubles(app)
+    close = (draw_photo(seed=2), 80, 80, 0), (draw_photo(seed=3), 80, 80, 90)
     lay_together(app, *close, (draw_photo(80, 60), 34, 200, 0))
     scan(app, "photo")
     assert troubles(app) == ["too_close", "at_the_edge"]

@@ -1194,11 +1194,11 @@ function showLive() {
   if (!liveState.isLoading && liveState.version !== version) loadLive();
 }
 
-/** Around every photo that was found, and in another colour where it reaches the edge. */
+/** Around every photo that was found, in another colour where it reaches the edge. */
 function outlines(photos) {
   if (!photos.length) return '';
   const { width, height } = glass();
-  const shapes = photos.map(({ corners, sides }) => {
+  const shapes = photos.map(({ corners, sides, left_out: isLeftOut }) => {
     const [x, y] = [0, 1].map((axis) => corners.map((corner) => corner[axis]));
     const [left, right] = [Math.max(0, Math.min(...x)), Math.min(width, Math.max(...x))];
     const [top, bottom] = [Math.max(0, Math.min(...y)), Math.min(height, Math.max(...y))];
@@ -1208,7 +1208,7 @@ function outlines(photos) {
       top: `M${left} 0H${right}`,
       bottom: `M${left} ${height}H${right}`,
     };
-    return `<polygon points="${corners.join(' ')}" />
+    return `<polygon points="${corners.join(' ')}" ${isLeftOut ? 'class="left-out"' : ''} />
       ${sides.map((side) => `<path d="${lines[side]}" />`).join('')}`;
   });
   return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${shapes.join('')}</svg>`;

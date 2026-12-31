@@ -155,6 +155,7 @@ def test_photo_stays_the_same_while_it_is_finished(app, monkeypatch):
     app.emit = emit
     first = photos(app)["foto-0001"]["scans"][0]
     assert len(set(versions)) == 1 == len(set(versions) | set(shown(app, "foto-0001").values()))
+    app.scanner.lay(draw_photo(), 92)
     scan(app, "scan", "foto-0001")
     assert shown(app, "foto-0001")["foto-0001"] != versions[0]
     app.edit("foto-0001", 0, 1.0, [8, 8, 40, 30], (first["file"], first["version"]))

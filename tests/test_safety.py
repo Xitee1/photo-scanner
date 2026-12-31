@@ -126,11 +126,11 @@ def test_scan_that_was_saved_later_overwrites_nothing(app, monkeypatch, taken, k
     app.scanner.lay(draw_photo(), 0)
     scan(app, "photo")
     failing = fail(monkeypatch)
-    app.scanner.lay(draw_photo(), 3)
+    app.scanner.lay(draw_photo(), 93)
     scan(app, kind, "foto-0001")
     assert "not_saved" in told(app)
     failing.clear()
-    app.scanner.lay(draw_photo(), 6)
+    app.scanner.lay(draw_photo(), 186)
     scan(app, kind, "foto-0001")
     saved = files(app)
     again = restart(app)
@@ -338,7 +338,7 @@ def test_says_only_that_a_scan_is_safe_if_it_is(app, monkeypatch, taken):
         put(scan)
 
     monkeypatch.setattr(app._shelf, "put", put_or_fail)
-    app.scanner.lay(draw_photo(), 3)
+    app.scanner.lay(draw_photo(), 93)
     scan(app, "scan", "foto-0001")
     assert "not_saved" not in told(app) and "not_safe" in told(app)
     with pytest.raises(RequestError, match="not_safe"):  # another one would be in danger as well
@@ -467,7 +467,7 @@ def test_master_follows_after_a_crash(app, monkeypatch):
         raise Cut
 
     monkeypatch.setattr(app, "_ask_rebuild", cut)
-    app.scanner.lay(draw_photo(), 3)
+    app.scanner.lay(draw_photo(), 93)
     app.request(Request("scan", "foto-0001"))
     until(lambda: len(raws(app)) == 2)
     until(lambda: app.scanner_state()["phase"] == "idle")
@@ -694,7 +694,7 @@ def test_folder_is_away_at_the_next_start(app, monkeypatch, taken, kind):
     app.scanner.lay(draw_photo(), 0)
     scan(app, "photo")
     failing = fail(monkeypatch)
-    app.scanner.lay(draw_photo(), 3)
+    app.scanner.lay(draw_photo(), 93)
     scan(app, kind, *(["Oma/foto-0001"] if kind != "photo" else []))
     failing.clear()
     folder, away = app.library.folder / "Oma", app.library.folder / "away"

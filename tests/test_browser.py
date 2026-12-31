@@ -858,6 +858,24 @@ def test_a_filter_takes_photos_out_of_the_selection(app, page, album):
     expect(page.locator(".selection")).to_contain_text("1 selected")
 
 
+def test_a_photo_that_is_left_out_is_marked(app, page):
+    one, other = (draw_photo(80, 60, seed=seed) for seed in (1, 2))
+    lay_together(app, (one, 80, 60, 0))
+    scan(page, app)
+    lay_together(app, (one, 80, 60, 0), (other, 80, 170, 0))
+    scan(page, app)
+    start = page.locator(".start")
+    expect(start).to_contain_text("foto-0001 is already scanned like this and was left out.")
+    expect(page.locator(".live polygon")).to_have_count(2)
+    expect(page.locator(".live .left-out")).to_have_count(1)
+    expect(page.get_by_role("button", name="Scan anyway")).to_have_count(0)
+    scan(page, app)
+    expect(start).to_contain_text("foto-0001, foto-0002 are already scanned like this.")
+    expect(page.locator(".live .left-out")).to_have_count(0)
+    scan(page, app, "Scan anyway")
+    assert [len(photo["scans"]) for photo in photos(app).values()] == [2, 2]
+
+
 def test_asks_whether_a_photo_at_the_edge_is_scanned(app, page, carriage_home):
     lay_together(app, (draw_photo(80, 60), 34, 100, 0))
     side = page.locator("#side")
