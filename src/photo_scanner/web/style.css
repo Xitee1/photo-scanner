@@ -305,9 +305,12 @@ main:focus,
   background: var(--surface);
 }
 .field textarea {
-  height: 88px;
-  padding-top: 12px;
-  resize: none;
+  height: auto;
+  min-height: 88px;
+  max-height: 50vh;
+  field-sizing: content; /* grows with the text */
+  padding-block: 12px;
+  resize: vertical;
   display: block;
 }
 .field .icon {
