@@ -634,12 +634,15 @@ function showNewFile(before) {
 
 // --- Building blocks --------------------------------------------------------
 
-const iconButton = (action, name, label, attributes = '') =>
-  `<button class="icon-button" data-action="${action}" title="${label}" aria-label="${label}"
-    ${attributes}>${icon(name)}</button>`;
+/** For everything that cannot be used right now, it says why when you point at it. */
+const lockedBy = (reason) => (reason ? `disabled title="${escape(reason)}"` : '');
 
-const button = (action, label, style, { iconName, attributes = '' } = {}) =>
-  `<button class="button ${style}" data-action="${action}" ${attributes}>
+const iconButton = (action, name, label, attributes = '', reason = '') =>
+  `<button class="icon-button" data-action="${action}" ${lockedBy(reason) || `title="${label}"`}
+    aria-label="${label}" ${attributes}>${icon(name)}</button>`;
+
+const button = (action, label, style, { iconName, attributes = '', reason = '' } = {}) =>
+  `<button class="button ${style}" data-action="${action}" ${lockedBy(reason)} ${attributes}>
     ${iconName ? icon(iconName) : ''}${label}</button>`;
 
 const select = (name, label, options, value, disabled = '', title = '') =>
@@ -651,7 +654,7 @@ const select = (name, label, options, value, disabled = '', title = '') =>
 function scannerSelect(name, label, options, value, reason) {
   if (options.length > 1) return select(name, label, options, value);
   if (options.length) return select(name, label, options, value, 'disabled', reason);
-  return select(name, label, [['', '–']], '', 'disabled', notReady());
+  return select(name, label, [['', '–']], '', 'disabled', escape(notReady()));
 }
 
 /** What was typed stays in the field with the reason why it is refused. */
@@ -778,7 +781,7 @@ function renderTop() {
     <input type="range" id="zoom" min="80" max="400" value="${zoomLevel()}"
       aria-label="${t('zoom')}" />${icon('image')}</div>`;
   const isGone = ({ name, raws }) => raws === 'gone' && view.selection.has(name);
-  const lacksRaws = server.photos.some(isGone) ? 'disabled' : '';
+  const lacksRaws = server.photos.some(isGone) ? t('raws_needed') : '';
   const selection = `<div class="selection">
     ${iconButton('clear-selection', 'close', t('clear_selection'))}
     <span>${t('selected', { n: view.selection.size })}</span>
@@ -787,8 +790,8 @@ function renderTop() {
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
-    ${iconButton('detect-crops', 'crop', t(lacksRaws ? 'raws_needed' : 'detect_crops'), lacksRaws)}
-    ${iconButton('freshen-selection', 'magic', t(lacksRaws ? 'raws_needed' : 'freshen'), lacksRaws)}
+    ${iconButton('detect-crops', 'crop', t('detect_crops'), '', lacksRaws)}
+    ${iconButton('freshen-selection', 'magic', t('freshen'), '', lacksRaws)}
     ${iconButton('download-selection', 'download', t('download'))}
     ${
       selectedWithScans().length
@@ -796,7 +799,7 @@ function renderTop() {
         : ''
     }
     ${iconButton('ask-move', 'move', t('move'))}
-    ${view.selection.size > 1 ? iconButton('ask-merge', 'layers', t(lacksRaws ? 'raws_needed' : 'merge'), lacksRaws) : ''}
+    ${view.selection.size > 1 ? iconButton('ask-merge', 'layers', t('merge'), '', lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
     $('#top'),
@@ -831,7 +834,7 @@ function checkFilter() {
   const isHidden = view.review && !view.check ? 'style="visibility: hidden"' : '';
   return `<button class="chip filter to-check-filter" ${isHidden} data-action="toggle-check"
     aria-pressed="${view.check}"
-    ${count || view.check ? '' : `disabled title="${t('all_checked')}"`}>
+    ${lockedBy(count || view.check ? '' : t('all_checked'))}>
     ${view.check ? icon('check') : ''}${count ? t('to_check', { n: count }) : t('nothing_to_check')}</button>`;
 }
 
@@ -875,7 +878,7 @@ function notReady() {
   if (stuck) return t('stuck');
   const scanner = scanners.find(({ id }) => id === target);
   if (scanner)
-    return t(scanner.answers ? 'connecting' : 'not_answering', { name: escape(scanner.label) });
+    return t(scanner.answers ? 'connecting' : 'not_answering', { name: scanner.label });
   if (searching) return t('searching_scanner');
   return t(driver === false ? 'no_driver' : 'disconnected');
 }
@@ -892,11 +895,11 @@ function scannerChoice() {
   const [, name] = names.find(([id]) => id === target) ?? names[0];
   const { network, answers } = scanners.find(({ id }) => id === target) ?? {};
   const state = answers ? '' : ` · ${t('unreachable')}`;
-  const locked = phase === 'idle' ? '' : 'disabled';
-  const choice = `${select('scanner', t('scanner'), names, target, locked, name)}
+  const locked = phase === 'idle' ? '' : t('message_scanner_busy');
+  const choice = `${select('scanner', t('scanner'), names, target, locked && 'disabled', locked || name)}
     ${network ? `<div class="caption">${escape(place(network))}${state}</div>` : ''}`; // often cut off above
   return `<div class="choice"><div>${names.length > 1 ? choice : name}</div>
-    ${iconButton('network', 'network', label, locked)}</div>`;
+    ${iconButton('network', 'network', label, '', locked)}</div>`;
 }
 
 const troubleBox = (text) =>
@@ -923,14 +926,16 @@ function renderSide() {
   const target = scanner.scanners?.find(({ id }) => id === scanner.target);
   const isConnecting =
     !canScan && !scanner.stuck && connection.isOpen && (target ? target.answers : scanner.searching);
-  const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
-  const possible = !reason && !scanner.wrong && (view.kind === 'photo' || isNoted);
+  let reason = canScan ? '' : notReady();
+  if (canScan && scanner.wrong) reason = t(`message_folder_${scanner.wrong}`);
+  else if (canScan && view.kind === 'photo') reason = whyNoScan(currentPhoto());
+  else if (canScan && !isNoted) reason = t('message_no_photo_yet');
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible ? '' : 'disabled'}
-      ${reason ? `title="${reason}"` : ''}`,
+        attributes: view.slot ? 'data-next' : '',
+        reason,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
   const stop = button('stop', t('stop'), 'outlined', {
@@ -944,8 +949,8 @@ function renderSide() {
     $('#side'),
     `<div class="controls" data-scroll="controls">${scannerChoice()}
       <button class="glass ${running ? 'running' : ''}" data-action="glass" aria-pressed="${view.glass}"
-        aria-label="${t('enlarge_glass')}" title="${t(view.glass ? 'shrink_glass' : 'enlarge_glass')}"
-        ${view.edit ? 'disabled' : ''}>
+        aria-label="${t('enlarge_glass')}"
+        ${lockedBy(view.edit && t('finish_first')) || `title="${t(view.glass ? 'shrink_glass' : 'enlarge_glass')}"`}>
         <div data-live></div><div data-hatched></div>${icon(view.glass ? 'fullscreenExit' : 'fullscreen')}</button>
       ${(scanner.light && saved) || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
@@ -956,11 +961,11 @@ function renderSide() {
         .join('')}
     </div>
     <div class="start">
-      ${canScan || isConnecting ? '' : troubleBox(notReady())}
+      ${canScan || isConnecting ? '' : troubleBox(escape(notReady()))}
       ${canScan && running && scanner.stuck ? troubleBox(t('stuck')) : ''}
       ${(scanner.troubles ?? []).map(scanTrouble).join('')}
       ${view.isAsking && isSlow ? troubleBox(t('drive_slow')) : ''}
-      ${isConnecting ? `<div class="caption connecting">${notReady()}</div>` : ''}
+      ${isConnecting ? `<div class="caption connecting">${escape(notReady())}</div>` : ''}
       ${scanProgress}
       ${scanner.wrong ? wrongFolder() : destination()}
       ${running || scanner.queued ? stop : start}
@@ -993,7 +998,7 @@ function scanTrouble(trouble) {
 function whyNoScan(photo) {
   if (photo?.raws === 'gone') return t('raws_needed');
   const isPicture = photo?.master && !photo.scans.length;
-  return isPicture ? escape(t('message_no_scans', { name: titleOf(photo.name) })) : '';
+  return isPicture ? t('message_no_scans', { name: titleOf(photo.name) }) : '';
 }
 
 /** The photo that gets the next note, or those of the last scan to choose from. */
@@ -1607,7 +1612,7 @@ function openPath() {
 
 function folderMenu() {
   const item = (action, text, reason) => `<button role="menuitem" data-action="${action}"
-    ${reason ? `disabled title="${escape(reason)}"` : ''}>${text}</button>`;
+    ${lockedBy(reason)}>${text}</button>`;
   const notEmpty = t('message_folder_not_empty', { folder: folderName(view.folder ?? '') });
   // The first folder keeps its name.
   const items = [
@@ -1647,7 +1652,7 @@ function moveDialog({ names, folder, folders }) {
     <p class="caption">${t('immich_moves')}</p>
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${button('move', t('move_here'), 'filled', {
-        attributes: folder === view.folder ? 'disabled' : '',
+        reason: folder === view.folder ? t('already_here') : '',
       })}</div></div>`;
 }
 
@@ -1774,7 +1779,7 @@ function reviewed() {
       ${iconButton('review', 'close', t('cancel'))}
       <b dir="auto">${escape(folderName(view.folder))}</b>
       <span>${t('selected', { n: chosen.length })}</span>${chips.join('')}<span class="spacer"></span>
-      ${button('ask-delete-raws', label, 'filled danger', { attributes: chosen.length ? '' : 'disabled' })}
+      ${button('ask-delete-raws', label, 'filled danger', { reason: chosen.length ? '' : t('nothing_selected') })}
     </div>
     <div class="contents" data-scroll="grid"><div data-grid></div></div></div>`;
   return { html, items: (groups[only] ?? photos).map(reviewItem) };
@@ -1785,7 +1790,7 @@ function reviewItem(photo) {
   const isReady = raws === 'ready';
   const isChosen = isReady && view.selection.has(name);
   const id = `data-value="${escape(name)}"`;
-  const locked = isReady ? '' : 'disabled';
+  const locked = lockedBy(isReady ? '' : t(isKept ? 'keep_scans' : `raws_${raws}`));
   const title = escape(titleOf(name));
   const html = `<div class="thumb">
       <button class="open" data-action="pick" ${id} aria-label="${title}" ${locked}>
@@ -1860,7 +1865,7 @@ function trashView() {
     ([day, entries]) => `<h2>${dayName(day)}</h2><ul>${entries.map(row).join('')}</ul>`,
   );
   const empty = button('ask-empty-trash', t('empty_trash'), 'text', {
-    attributes: trash.length ? '' : 'disabled',
+    reason: trash.length ? '' : t('trash_is_empty'),
   });
   const title = `${t('trash')} – ${escape(folderName(view.folder))}`;
   const loading = `<div class="loading">${endlessBar}${t('busy_trash')}</div>`;
@@ -1952,15 +1957,14 @@ function viewer(photo) {
   const isShown = showsBusy(photo) && (!file || taskOf(photo.name));
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
-  const locked = busy ? 'disabled' : '';
+  const locked = busy ? busyText(photo) : '';
   const turned = turnedBy(photo.name, isNote ? file.file : undefined);
-  const lockedTurn = busy && !turned ? 'disabled' : '';
+  const lockedTurn = turned ? '' : locked;
   const isGone = photo.raws === 'gone';
-  const lockedRaws = busy || isGone ? 'disabled' : '';
-  const needsRaws = (key) => t(isGone ? 'raws_needed' : key);
+  const lockedRaws = isGone ? t('raws_needed') : locked;
   const remove = file
     ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'))
-    : iconButton('ask-delete-photo', 'delete', t('delete_photo'), locked);
+    : iconButton('ask-delete-photo', 'delete', t('delete_photo'), '', locked);
   const what = isNote ? 'note' : 'photo';
   const canSplit = file && (isNote || scans.length > 1);
   const canSeparate = file && !isNote;
@@ -1968,7 +1972,8 @@ function viewer(photo) {
   const confirm = reason
     ? button(`confirm-${reason}`, t(CONFIRMED[reason]), 'text', {
         iconName: 'check',
-        attributes: `data-value="${escape(photo.name)}" title="${t(`check_${reason}_why`)}" ${locked}`,
+        attributes: `data-value="${escape(photo.name)}" ${locked ? '' : `title="${t(`check_${reason}_why`)}"`}`,
+        reason: locked,
       })
     : '';
   const checkDate =
@@ -1979,12 +1984,12 @@ function viewer(photo) {
         })
       : '';
   // What is there for every picture is on the right, so that it always keeps its place.
-  const tools = `${confirm}${checkDate}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
-    ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
-    ${master?.crop_mm && !file ? iconButton('edit', 'crop', needsRaws('crop'), lockedRaws) : ''}
-    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}
-    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${lockedTurn}`)}
-    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${lockedTurn}`)}`;
+  const tools = `${confirm}${checkDate}${canSeparate ? iconButton('separate', 'separate', t('separate'), '', locked) : ''}
+    ${canSplit ? iconButton('split', 'split', t('split'), '', locked) : ''}
+    ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), '', lockedRaws) : ''}
+    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), '', lockedRaws) : ''}
+    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), 'data-value="-90"', lockedTurn)}
+    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), 'data-value="90"', lockedTurn)}`;
 
   const tile = (entry, label, caption = '', title = '', style = '', overlay = '') =>
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
@@ -2000,7 +2005,7 @@ function viewer(photo) {
   });
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
-      ${kind === 'scan' && whyNoScan(photo) ? `disabled title="${whyNoScan(photo)}"` : ''}
+      ${lockedBy(kind === 'scan' && whyNoScan(photo))}
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
@@ -2443,8 +2448,8 @@ function freshener() {
   const n = names.length;
   const slider = (name) => {
     const isPossible = name !== 'cast' || !isGray();
-    const pipette = iconButton('freshen-pick', 'pipette', t('freshen_pick'), `
-      aria-pressed="${picking}" ${shown && isPossible ? '' : 'disabled'}`);
+    const reason = isPossible ? (shown ? '' : t('busy')) : t('only_colour');
+    const pipette = iconButton('freshen-pick', 'pipette', t('freshen_pick'), `aria-pressed="${picking}"`, reason);
     return `<div class="slider" title="${isPossible ? '' : t('only_colour')}"><label>
       <span>${t(`freshen_${name}`)}</span><output data-of="${name}"></output>
       <input type="range" data-freshen="${name}" min="${SLIDERS[name]}" max="100"
@@ -2517,8 +2522,12 @@ function showFreshened() {
     compare: changesPicture(edit),
     original: changesPicture(edit) || edit.spot,
   };
-  for (const [name, isEnabled] of Object.entries(isPossible))
-    for (const element of $$(`[data-action=freshen-${name}]`)) element.disabled = !isEnabled;
+  const labels = { undo: t('undo'), redo: t('redo'), compare: t('freshen_compare'), original: '' };
+  for (const [name, isEnabled] of Object.entries(isPossible)) {
+    const reason = t(name === 'redo' ? 'nothing_to_redo' : 'nothing_changed');
+    for (const element of $$(`[data-action=freshen-${name}]`))
+      Object.assign(element, { disabled: !isEnabled, title: isEnabled ? labels[name] : reason });
+  }
   const stage = $('.freshen .stage');
   const image = edit.isComparing ? edit.original : edit.shown;
   if (stage && image && image.parentElement !== stage) {
@@ -3003,6 +3012,11 @@ const isPossible = (value, level) => {
   return mode !== 'period' || side === 'start' || !start || last >= start;
 };
 
+const whyNot = (value) =>
+  value.slice(0, 4) > LAST_YEAR || value.slice(0, 4) < FIRST_YEAR
+    ? t('years_only', { first: FIRST_YEAR, last: LAST_YEAR })
+    : t('before_start');
+
 function picker() {
   const { mode, side, level, year, month, focus, precision, ...dates } = view.picker;
   const segments = (action, names, chosen, label = (name) => t(`precision_${name}`)) =>
@@ -3060,7 +3074,7 @@ function picker() {
         .map(
           ([cell, text = cell, spoken = text]) => `<button class="cell" data-action="picker-choose"
             data-value="${cell}" aria-label="${spoken}" aria-pressed="${Boolean(value) && isChosen(cell)}"
-            tabindex="${cell === reachable ? 0 : -1}" ${isPossible(cell, level) ? '' : 'disabled'}
+            tabindex="${cell === reachable ? 0 : -1}" ${lockedBy(isPossible(cell, level) ? '' : whyNot(cell))}
             >${text}</button>`,
         )
         .join('')}</div></div>`;
@@ -3330,7 +3344,7 @@ function settingsDialog() {
       ${areas ? t('streaks_at', { areas }) : t(streaks ? 'no_streaks' : 'not_marked')}.`
     : scanner.current
       ? t('setup_never')
-      : notReady();
+      : escape(notReady());
   return `<div class="dialog wide" role="dialog" tabindex="-1" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
     <div class="heading" style="margin-top:0">${t('scan_files')}</div>
     <div class="columns">${input('prefix', t('prefix'), settings.prefix)}
@@ -3398,7 +3412,7 @@ function setupDialog({ step: current, measured, streaks = [] }) {
       <div class="areas">${rows.join('')}</div>
       ${button('add-area', t('add_area'), 'text', {
         iconName: 'add',
-        attributes: freePlaceForArea() ? '' : 'disabled',
+        reason: freePlaceForArea() ? '' : t('no_free_place'),
       })}`,
   }[current]();
   const next = {
@@ -3540,13 +3554,14 @@ function networkDialog({ found, address, isAdding }) {
   const row = ({ label, location, host }, tools, note = '') =>
     `<li><div>${escape(label)}<div class="caption">
       ${[escape(location), host, note].filter(Boolean).join(' · ')}</div></div>${tools}</li>`;
+  const waitsFor = (one) => ([null, one].includes(isAdding) ? '' : t('connecting_to_address'));
   const others = found
     .filter(({ url }) => !added.some(({ network }) => network.url === url))
     .map((scanner) => {
-      const attributes = `data-value="${escape(scanner.url)}"
-        ${scanner.has_flatbed && [null, scanner.url].includes(isAdding) ? '' : 'disabled'}`;
+      const attributes = `data-value="${escape(scanner.url)}"`;
       const note = scanner.has_flatbed ? '' : t('no_flatbed');
-      return row(scanner, button('add-scanner', t('add'), 'outlined', { attributes }), note);
+      const reason = note || waitsFor(scanner.url);
+      return row(scanner, button('add-scanner', t('add'), 'outlined', { attributes, reason }), note);
     });
   const known = added.map(({ id, network, answers }) => {
     const attributes = `data-value="${id}"`;
@@ -3559,7 +3574,7 @@ function networkDialog({ found, address, isAdding }) {
       <div class="field"><label><span>${t('address')}</span>
         <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label></div>
       ${button('add-address', t('add'), 'filled', {
-        attributes: [null, address].includes(isAdding) ? '' : 'disabled',
+        reason: waitsFor(address),
       })}</div>
     <div class="caption searching">${t('searching_network')}</div>
     ${endlessBar}
