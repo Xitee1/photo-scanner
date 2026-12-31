@@ -69,11 +69,17 @@ def test_single_photo_does_not_fall_apart(border, colour, where):
     assert found[0].area.width == pytest.approx(102, abs=2)
 
 
-def test_white_border_like_the_lid():
-    photo = draw_photo(110, 80)
-    white = np.any(photo == np.float32(PAPER), axis=2)
+@pytest.mark.parametrize("border", [4, 5, 8])
+@pytest.mark.parametrize("angle", [0, 2, 20])
+def test_white_border_like_the_lid(border, angle):
+    photo = draw_photo(110, 80, border)
+    white = np.all(photo == np.float32(PAPER), axis=2)
     photo[white] = (0.96, 0.965, 0.96)
-    assert len(sizes((photo, 80, 100, 2))) == 1
+    (found,) = finding.find_photos(lay_out((photo, 80, 100, angle)), 100)
+    assert not found.is_unclear
+    corners = np.array(found.corners)
+    sides = np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1)
+    assert sorted(sides) == pytest.approx([80, 80, 110, 110], abs=4)
 
 
 @pytest.mark.parametrize(

@@ -19,6 +19,7 @@ SHADED = 0.12  # how much darker the lid may be there
 STEP = 0.05  # a larger change along the gap is the edge of a paper
 ANGLES = np.arange(0, 180, 0.2)
 SLIT, NOTCH = 0.6, 0.25  # share of the gap that is open if the photos touch at one end
+COARSE = 5  # pixels between those that are looked at first
 TRIES = 12  # lines that are looked at closely
 TOUCHING_MM = 6  # that they touch at least then
 COVER_MM = 2  # pieces on the lid that are thinner are ignored when streaks are measured
@@ -124,9 +125,28 @@ def _outlines(marked: np.ndarray, px: float) -> Iterator[np.ndarray]:
     frames = [one for one in contours if _thickness(one) > MIN_PHOTO_MM * px and _is_frame(one)]
     if frames:  # the picture inside belongs to it
         for frame in frames:
-            cv2.drawContours(closed, [cv2.convexHull(frame)], -1, 1, cv2.FILLED)
+            cv2.drawContours(closed, [_whole_photo(frame, contours)], -1, 1, cv2.FILLED)
         contours = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
     yield from contours
+
+
+def _whole_photo(frame: np.ndarray, contours: list[np.ndarray]) -> np.ndarray:
+    """A rectangle around the shadow at two edges and the picture, which lies the same way."""
+    hull = cv2.convexHull(frame)
+    middles = [cv2.minAreaRect(one)[0] for one in contours]
+    inside = [
+        one
+        for one, middle in zip(contours, middles, strict=True)
+        if one is not frame and cv2.pointPolygonTest(hull, middle, False) > 0
+    ]
+    if not inside:
+        return hull
+    angle = math.radians(cv2.minAreaRect(max(inside, key=cv2.contourArea))[2])
+    turn = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    points = np.concatenate([frame, *inside])[:, 0] @ turn
+    (left, top), (right, bottom) = points.min(axis=0), points.max(axis=0)
+    corners = np.array([[left, top], [right, top], [right, bottom], [left, bottom]]) @ turn.T
+    return np.rint(corners).astype(np.int32)[:, None]
 
 
 def _thickness(contour: np.ndarray) -> float:
@@ -170,37 +190,37 @@ def _open_rows(blob: np.ndarray, blocked: np.ndarray, px: float) -> list[_Row]:
     openings = np.argwhere(ring > blocked)[:, ::-1]
     if not 0 < len(openings) < 0.3 * ring.sum():  # or it is a bright paper
         return []
-    outline = np.argwhere(blob)[:, ::-1]
-    outline = cv2.convexHull(outline.astype(np.int32))[:, 0]
-    reach = np.arange(math.ceil(math.hypot(*blob.shape)) // 2 + 1)
-    reach = np.concatenate([-reach[:0:-1], reach])
-    limit = np.array(blob.shape)[::-1] - 1
+    outline = cv2.convexHull(np.argwhere(blob)[:, ::-1].astype(np.int32))[:, 0]
+    half = math.ceil(math.hypot(*blob.shape)) // 2 + 1
+    kinds = blob + blocked  # 0 outside, 1 for the lid and 2 for a photo
     long, found = MIN_PHOTO_MM * px, []
     for angle in ANGLES:
         along, normal, middle = _axes(angle, blob.shape)
         heights = (outline - middle) @ normal
         rows = np.unique(np.rint((openings - middle) @ normal))
         rows = rows[(rows > heights.min()) & (rows < heights.max())]
-        points = middle + rows[:, None, None] * normal + reach[:, None] * along
-        x, y = np.moveaxis(np.clip(np.rint(points), 0, limit).astype(int), 2, 0)
-        inside, photo = blob[y, x] > 0, blocked[y, x] > 0
-        first, last = inside.argmax(axis=1), len(reach) - 1 - inside[:, ::-1].argmax(axis=1)
-        across = last - first + 1
-        is_free = ~photo.any(axis=1)
-        left = np.where(is_free, across, photo.argmax(axis=1) - first)
-        right = np.where(is_free, across, last - (len(reach) - 1 - photo[:, ::-1].argmax(axis=1)))
-        share = np.maximum(left, right) / across
+        axes = np.array([along, normal])
+        turn = np.column_stack([axes, half - axes @ middle])
+        size = 2 * half + 1, 2 * half + 1
+        lines = cv2.warpAffine(kinds, turn, size, flags=cv2.INTER_NEAREST)[rows.astype(int) + half]
+        # Most lines soon reach a photo from both ends, a look at some pixels is enough for them.
+        is_open = _reach(lines[:, ::COARSE])[-1] >= NOTCH
+        rows, lines = rows[is_open], lines[is_open]
+        if not len(rows):
+            continue
+        first, last, across, left, right, share = _reach(lines)
+        is_free = share >= 1
         room = np.minimum(rows - heights.min(), heights.max() - rows)
         is_slit = (room >= long) & (across >= long) & ~is_free & (share >= NOTCH)
         # If less is in the way, it may be the shadow at the edge of a single photo.
         is_slit &= across * (1 - share) >= TOUCHING_MM * px
-        is_clear = is_free & inside.any(axis=1) & (across >= THIN_MM * px)
+        is_clear = is_free & (across >= THIN_MM * px)
         ends = np.stack([first, last], axis=1)
         for wanted in (is_clear, is_slit):
             for index in _groups(wanted, rows):
                 best = index[int(share[index].argmax())]
                 row = rows[index].mean() if is_free[best] else rows[best]
-                begin, end = reach[ends[best]]
+                begin, end = ends[best] - half
                 if right[best] > left[best]:
                     begin, end = end, end - right[best] + 1
                 elif not is_free[best]:
@@ -208,6 +228,19 @@ def _open_rows(blob: np.ndarray, blocked: np.ndarray, px: float) -> list[_Row]:
                 size = len(index)
                 found.append(_Row(size, float(share[best]), angle, row, int(begin), int(end)))
     return found
+
+
+def _reach(lines: np.ndarray) -> tuple[np.ndarray, ...]:
+    """For every line: where it enters and leaves the blob, its length there, how far it is open
+    from both ends and the larger share of this."""
+    end = lines.shape[1] - 1
+    inside, photo = lines > 0, lines > 1
+    first, last = inside.argmax(axis=1), end - inside[:, ::-1].argmax(axis=1)
+    across = last - first + 1
+    is_free = ~photo.any(axis=1)
+    left = np.where(is_free, across, photo.argmax(axis=1) - first)
+    right = np.where(is_free, across, last - end + photo[:, ::-1].argmax(axis=1))
+    return first, last, across, left, right, np.maximum(left, right) / across
 
 
 def _groups(wanted: np.ndarray, rows: np.ndarray) -> list[np.ndarray]:
@@ -359,6 +392,16 @@ def _seam(light: np.ndarray, contour: np.ndarray, cut: _Cut, px: float) -> float
     return float((np.abs(values[2:] - values[:-2]).max(axis=0) > MARKED).mean())
 
 
+def _lacks_much(contour: np.ndarray, px: float) -> bool:
+    """Whether more is missing to a rectangle than a white border between picture and shadow."""
+    x, y, w, h = cv2.boundingRect(contour)
+    whole = np.zeros((h, w), np.uint8)
+    box = np.rint(cv2.boxPoints(cv2.minAreaRect(contour))).astype(np.int32)
+    cv2.drawContours(whole, [box - (x, y)], -1, 1, cv2.FILLED)
+    missing = whole * (1 - Shape(contour - (x, y), False).mask((h, w)))
+    return bool(cv2.erode(np.pad(missing, 1), _kernel(TOUCHING_MM * px)).any())
+
+
 def _find_seam(contour: np.ndarray, light: np.ndarray, px: float) -> tuple[_Cut | None, bool]:
     """Where two rectangles touch, and whether the outline is not clear."""
     if _is_rectangle(contour, px):
@@ -386,7 +429,7 @@ def _find_seam(contour: np.ndarray, light: np.ndarray, px: float) -> tuple[_Cut 
     found.sort(key=lambda one: one[0])
     if found and found[-1][0] > 0.7 and (len(found) == 1 or found[-1][0] > found[0][0] + 0.2):
         return found[-1][1], False
-    return None, bool(dents)
+    return None, bool(dents) and _lacks_much(contour, px)
 
 
 # --- All photos ------------------------------------------------------------------------
