@@ -1247,6 +1247,7 @@ class Service:
             }
 
         master, files = None, {*photo.scans.values(), *photo.notes.values()}
+        being_read = {path for path, _ in list(self._being_read.values())}
         if photo.master:
             master = file_state(photo.master) | sidecar.get("master", {})
         return {
@@ -1267,7 +1268,10 @@ class Service:
             "waits": any(self._unsaved[path].is_told for path in self._unsaved.keys() & files),
             "master": master,
             "scans": [file_state(path, number) for number, path in photo.scans.items()],
-            "notes": [file_state(path, number) for number, path in photo.notes.items()],
+            "notes": [
+                file_state(path, number) | {"reading": path in being_read}
+                for number, path in photo.notes.items()
+            ],
             "sidecar": photo.sidecar.name if photo.sidecar else None,
             "unreadable": is_unreadable,
         }
@@ -2461,7 +2465,11 @@ class Service:
         """The text on a note was read. The photo may have changed since it was scanned."""
         with self._lock:
             path, capture = self._being_read.pop(mark, (None, None))
-            if not path or not (reading.dates or reading.text):
+            self.emit_photos()  # it is not being read any more
+            if not path or ".trash" in self._parts(path):
+                return
+            if not (reading.dates or reading.text):
+                self._message("nothing_read", file=self.library.name(path))
                 return
             folder = self.library.name(path.parent)
             photos = self.library.photos("" if folder == "." else folder)
@@ -2523,6 +2531,7 @@ class Service:
         _set_taken(sidecar, "")
         sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
         self._save_texts([(photo, sidecar, before)])
+        self._message("undone")
         self.emit_photos()
 
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
@@ -3339,6 +3348,7 @@ class Service:
         self._save_texts(restored)
         if not restored:
             raise RequestError("cannot_undo")
+        self._message("undone")
         self.emit_photos()
 
     @_alone
@@ -3582,6 +3592,7 @@ class Service:
             self._put_sidecars(change, restored)
         for name in others:
             self._ask_rebuild(name)
+        self._message("undone")
         self.emit_photos()
 
     def plain(self, name: str) -> Plain:
@@ -3616,15 +3627,20 @@ class Service:
         Only those that look different then are made again.
         """
         after = look if visible(look) else None
+        is_same = True
         for name in dict.fromkeys(names):
             with self._lock:  # only for one at a time, this takes a while for many
                 try:
-                    self._freshen(name, after, "automatic" in look)
+                    is_same &= not self._freshen(name, after, "automatic" in look)
                 except RequestError as error:  # the others still get them
+                    is_same = False
                     self._message(error.key, **error.params)
+        if is_same:
+            self._message("look_unchanged")
         self.emit_photos()
 
-    def _freshen(self, name: str, after: Look | None, is_automatic: bool) -> None:
+    def _freshen(self, name: str, after: Look | None, is_automatic: bool) -> bool:
+        """Returns whether the photo looks different then."""
         photo = self._photo(name)
         self._check_raws(photo)
         if not photo.scans:
@@ -3633,7 +3649,7 @@ class Service:
         master = sidecar.setdefault("master", {})
         before = master.pop("freshen", None)
         if before == after:
-            return
+            return False
         if after:
             master["freshen"] = after
         is_gray = master.get("color") == "gray"
@@ -3642,6 +3658,7 @@ class Service:
             self._put_sidecar(change, photo, sidecar)
         if is_other:
             self._ask_rebuild(name)
+        return is_other
 
     def jpgs(self, names: list[str]) -> Iterator[tuple[str, bytes]]:
         """Pictures to send to others, without photos whose master is not there yet."""

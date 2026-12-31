@@ -2009,7 +2009,7 @@ function viewer(photo) {
       aria-current="${!view.slot && (file ?? null) === (entry === master ? null : entry)}"
       title="${title}">
       <div>${entry ? previewImage(entry) : ''}
-        ${entry?.saving || isRaw(photo, entry) ? busyBox() : overlay}</div>
+        ${entry?.saving || isReading(entry) || isRaw(photo, entry) ? busyBox() : overlay}</div>
       <span class="caption">${label}${caption ? `<br />${caption}` : ''}</span></button>`;
   const scanTiles = scans.map((scan) => {
     if (scan.used === false)
@@ -2023,7 +2023,7 @@ function viewer(photo) {
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
   const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
-    ${isShown && !turned ? busyBox(busyText(photo, 'master_busy')) : ''}`;
+    ${isShown && !turned ? busyBox(busyText(photo, 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
@@ -2042,7 +2042,7 @@ function viewer(photo) {
       ${tile(master, t('master'), '', busy ? t('master_busy') : '', '', showsBusy(photo) ? busyBox() : '')}<hr />
       ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
-      ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
+      ${notes.map((note) => tile(note, t('note_n', { n: note.number }), '', isReading(note) ? t('reading_back') : '')).join('')}
       ${addTile('note', 'note', t('scan_note'))}
     </div>
   </div>`;
@@ -2963,6 +2963,9 @@ const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) =>
             .join('')}</div>`
         : ''
     }</div>`;
+
+/** Whether the app looks for a date and a text on a note. */
+const isReading = (note) => lasts(`reading ${note?.file}`, Boolean(note?.reading));
 
 /** What was read on the back of a photo and may be wanted as its note. */
 function readTexts(photo) {

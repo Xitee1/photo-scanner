@@ -291,7 +291,13 @@ class Reader:
                 with self._room(MEMORY):
                     if self._is_closed:
                         return
-                    reading = self._read(picture, dpi)
+                    try:
+                        reading = self._read(picture, dpi)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        if self._is_closed:
+                            return
+                        log.exception("cannot read the back of a photo")
+                        reading = NOTHING
                 self._on_read(mark, reading)
             except Exception:
                 if not self._is_closed:
