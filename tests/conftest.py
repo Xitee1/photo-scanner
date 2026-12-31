@@ -1,7 +1,11 @@
 """Draws photos and puts them on the glass, so the tests need no scanner."""
 
 import os
+import queue
 import re
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -90,6 +94,24 @@ def lay_out(*photos: tuple, dpi: int = 100) -> np.ndarray:
         glass = glass * (1 - cover[..., None]) + turned * cover[..., None]
     glass += np.random.default_rng(5).normal(0, 0.004, glass.shape)
     return np.clip(glass, 0, 1).astype(np.float32)
+
+
+def until(is_done: Callable[[], object], state: Callable[[], object] = str, seconds=60) -> None:
+    """Wait for something, but not forever. ``state`` tells what was there instead."""
+    end = time.monotonic() + seconds
+    while not is_done():
+        assert time.monotonic() < end, f"not within {seconds} s: {state()}"
+        time.sleep(0.01)
+
+
+def soon(call: Callable[[], object], seconds: float = 30) -> object:
+    """The result of something that would wait forever if nothing came."""
+    results: queue.Queue = queue.Queue()
+    threading.Thread(target=lambda: results.put(call()), daemon=True).start()
+    try:
+        return results.get(timeout=seconds)
+    except queue.Empty:
+        raise AssertionError(f"nothing came within {seconds} s") from None
 
 
 def all_files(folder: Path) -> dict[str, bytes]:

@@ -2,7 +2,6 @@
 
 import os
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +10,7 @@ import pytest
 from photo_scanner import images
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
-from tests.conftest import all_files
+from tests.conftest import all_files, until
 from tests.test_service import last_undo, photos
 
 app = test_service.app  # the fixture
@@ -161,8 +160,7 @@ def test_a_late_scan_becomes_a_photo_of_its_own(app):
     app.scanner.on_line = lambda: [path.unlink() for path in app.library.folder.glob("a-?.tif")]
     master = (app.library.folder / "a.tif").read_bytes()
     app.request(Request("scan", "a"))
-    while app.scanner_state()["phase"] != "idle" or app._unsaved:
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle" and not app._unsaved)
     assert not photos(app)["a"]["scans"] and len(photos(app)["foto-0001"]["scans"]) == 1
     assert (app.library.folder / "a.tif").read_bytes() == master
 

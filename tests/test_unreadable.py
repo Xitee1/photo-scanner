@@ -4,7 +4,7 @@ import pytest
 
 from photo_scanner.service import Request, RequestError
 from tests import test_folders, test_service
-from tests.conftest import draw_photo
+from tests.conftest import draw_photo, soon
 from tests.test_folders import put
 from tests.test_service import scan, wait
 
@@ -92,7 +92,7 @@ def test_the_page_opens_and_says_what_it_cannot_change(app, web):
     put(app, "foto-0001")
     (app.library.folder / "foto-0001.tif.xmp").write_text("<x:xmp")
     with web.websocket_connect("/api/events") as socket:
-        while (event := socket.receive_json())["type"] != "photos":
+        while (event := soon(socket.receive_json))["type"] != "photos":
             pass
     assert event["photos"][0]["unreadable"]
     answer = web.patch("/api/photos/foto-0001", json={"note": "Oma"})

@@ -1,13 +1,13 @@
 """The page follows changes that other programs make in the folders."""
 
 import importlib
-import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests import test_folders, test_service
+from tests.conftest import soon
 from tests.test_folders import make, put
 
 app = test_service.app  # the fixtures
@@ -19,20 +19,18 @@ def module():
     return importlib.import_module("photo_scanner.app")
 
 
-def names(socket, folder: str, wanted: list[str], seconds: float = 15) -> list[str]:
+def names(socket, folder: str, wanted: list[str]) -> list[str]:
     """The photos that a window shows of a folder, as soon as they are the wanted ones."""
-    seen: list[list[str]] = []
 
-    def follow() -> None:
-        while not seen or seen[-1] != wanted:
+    def follow() -> list[str]:
+        shown = None
+        while shown != wanted:
             event = socket.receive_json()
             if event["type"] == "photos" and event["folder"] == folder:
-                seen.append([photo["name"] for photo in event["photos"]])
+                shown = [photo["name"] for photo in event["photos"]]
+        return shown
 
-    thread = threading.Thread(target=follow, daemon=True)
-    thread.start()
-    thread.join(seconds)
-    return seen[-1] if seen else []
+    return soon(follow)
 
 
 def test_a_change_before_the_folder_is_watched(app, web, module, monkeypatch):

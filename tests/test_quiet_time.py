@@ -7,7 +7,6 @@ waits for the carriage of the one before.
 import json
 import sys
 import time
-from collections.abc import Callable
 from dataclasses import asdict
 
 import numpy as np
@@ -16,7 +15,7 @@ import pytest
 from photo_scanner import backends, orientation, scanner, settings, usb
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.service import Request, Service
-from tests.conftest import draw_photo, place
+from tests.conftest import draw_photo, place, until
 
 ABILITIES = Capabilities(210, 297, [75, 150], [], 75, ["color"], [8], ["scan"], False)
 HOME = 0.7  # seconds until the carriage is home
@@ -115,8 +114,7 @@ def app(tmp_path, monkeypatch):
         assert time.monotonic() < end
         time.sleep(0.01)
     yield app
-    while app.is_working:
-        time.sleep(0.01)
+    until(lambda: not app.is_working)
     app.close()
 
 
@@ -132,16 +130,13 @@ def test_nothing_asks_the_scanner(app, ends):
     app.scanner.set_app_is_open(True)
     time.sleep(0.3)
     app.request(Request("photo"))
-    while app.scanner_state()["phase"] != "scanning":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "scanning", app.scanner_state)
     app.ports["001:005"] = "1234:0000"  # another device, this leads to a search
     app.scanner.set_app_is_open(False)  # and this changes how often the buttons are asked
     if ends == "stopped":
-        while sum(what == "start" for _, what in driver_calls(app)) < 2:
-            time.sleep(0.01)
+        until(lambda: sum(what == "start" for _, what in driver_calls(app)) == 2)
         app.stop()
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     time.sleep(1)
     times = driver_calls(app)
     begin = next(moment for moment, what in times if what == "prepare")
@@ -153,13 +148,6 @@ def test_nothing_asks_the_scanner(app, ends):
     assert "pressed" in later and "search" in later
     passes = sum(what == "start" for _, what in times)
     assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
-
-
-def until(is_done: Callable[[], object], seconds: float = 30) -> None:
-    end = time.monotonic() + seconds
-    while not is_done():
-        assert time.monotonic() < end
-        time.sleep(0.01)
 
 
 def hang(app: Service, monkeypatch) -> list[dict]:
@@ -230,8 +218,7 @@ def test_a_scan_with_missing_lines_is_not_used(app):
 def test_every_scan_waits_for_the_carriage(app):
     for _ in range(2):
         app.request(Request("photo"))
-        while app.scanner_state()["phase"] != "idle":
-            time.sleep(0.01)
+        until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     order = [call for call in driver_calls(app) if call[1] in ("prepare", "start", "end")]
     assert [what for _, what in order] == ["prepare", "start", "end"] * 6
     ends = [moment for moment, what in order if what == "end"]
@@ -242,13 +229,10 @@ def test_every_scan_waits_for_the_carriage(app):
 
 def test_stop_does_not_wait_for_the_carriage(app):
     app.request(Request("photo"))
-    while "end" not in [what for _, what in driver_calls(app)]:
-        time.sleep(0.01)
-    while app.scanner_state()["phase"] != "scanning":  # waits before the first photo
-        time.sleep(0.01)
+    until(lambda: "end" in [what for _, what in driver_calls(app)])
+    until(lambda: app.scanner_state()["phase"] == "scanning")  # waits before the first photo
     app.stop()
     stopped = time.monotonic()
-    while app.scanner_state()["phase"] == "scanning":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] != "scanning")
     assert time.monotonic() - stopped < HOME / 2
     assert sum(what == "prepare" for _, what in driver_calls(app)) == 1

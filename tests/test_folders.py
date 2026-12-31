@@ -3,10 +3,10 @@
 import importlib
 import os
 import threading
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +15,7 @@ from photo_scanner import images, processing, settings
 from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
-from tests.conftest import all_files
+from tests.conftest import all_files, soon, until
 from tests.test_service import draw_photo, last_undo, photos, scan, state, wait
 
 app = drawn.app  # the fixture
@@ -210,8 +210,7 @@ def test_master_is_finished_in_its_folder(app, monkeypatch):
     app.scanner.lay(draw_photo(), 2)
     slow.stop()
     app.request(Request("photo"))
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     app.scan_to("B")  # its master is not there yet
     slow.gate.set()
     wait(app)
@@ -343,8 +342,7 @@ def test_unsaved_scan_goes_to_its_folder(app, monkeypatch):
     monkeypatch.setattr(images, "write", write)
     app.scanner.lay(draw_photo(), 2)
     app.request(Request("photo"))
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     app.scan_to("B")
     app.scanner.close = lambda: None
     app.close()
@@ -398,11 +396,14 @@ def web(app, monkeypatch):
 def test_pictures_have_their_folder_in_the_address(app, web):
     for n, folder in enumerate(("", "A/", f"{STRANGE}/")):
         put(app, f"{folder}foto-0001", 100 * n)
-    pictures = {
-        web.get(f"/api/files/{folder}foto-0001.tif/full.jpg").content
+    answers = [
+        web.get(f"/api/files/{folder}foto-0001.tif/full.jpg")
         for folder in ("", "A%2F", "Omas%20Fotos%20%26%20K%C3%A4se%20%231%20100%25/")
-    }
-    assert len(pictures) == 3
+    ]
+    assert [answer.status_code for answer in answers] == [200] * 3
+    shown = [cv2.imdecode(np.frombuffer(answer.content, np.uint8), 1) for answer in answers]
+    assert [picture.shape for picture in shown] == [(9, 9, 3)] * 3
+    assert [picture.mean() for picture in shown] == pytest.approx([0, 100, 200], abs=2)
     for path in ("..%2F..%2Fsecret.tif", "A%2F..%2Ffoto-0001.tif", ".trash/x.tif", "A"):
         assert web.get(f"/api/files/{path}").status_code == 404
     answer = web.get("/api/download", params={"name": ["A/foto-0001", "A/x"]})
@@ -414,8 +415,9 @@ def test_every_window_gets_its_folder(app, web):
     make(app, "B")
 
     def photos_of(socket) -> dict:
-        while (event := socket.receive_json())["type"] != "photos":
+        while (event := soon(socket.receive_json))["type"] != "photos":
             pass
+        assert socket is first or event["folder"] == "A"
         return event
 
     with (

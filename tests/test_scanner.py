@@ -354,6 +354,7 @@ def steps(tmp_path, monkeypatch):
         return path.read_text().splitlines() if path.exists() else []
 
     yield SimpleNamespace(app=app, folder=tmp_path, read=read)
+    app._is_closing = True  # otherwise its thread goes on in the next tests
     for process in app._processes:
         process.kill()
 

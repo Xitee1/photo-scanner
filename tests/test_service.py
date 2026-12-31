@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images, orientation, service, settings
+from photo_scanner import images, orientation, processing, service, settings
 from photo_scanner.backs import Reading
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
@@ -22,7 +22,7 @@ from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
-from tests.conftest import DPI, all_files, lay_out, place
+from tests.conftest import DPI, all_files, lay_out, place, until
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -135,18 +135,14 @@ def change_photo(app: Service, **quality: object) -> None:
 
 
 def wait(app: Service, seconds: float = 90) -> None:
-    end = time.monotonic() + seconds
+    def busy() -> tuple:
+        names = [*app._waiting, *app._moving, *app._unsaved, *app._unassigned]
+        return app.scanner_state()["phase"], names
 
-    def until(is_done: Callable[[], bool]) -> None:
-        while not is_done():
-            busy = [*app._waiting, *app._moving, *app._unsaved, *app._unassigned]
-            assert time.monotonic() < end, f"still {app.scanner_state()['phase']}, busy: {busy}"
-            time.sleep(0.01)
-
-    until(lambda: app.scanner_state()["phase"] == "idle")
+    until(lambda: app.scanner_state()["phase"] == "idle", busy, seconds)
     for jobs in (app._recognising, app._saving, app._notes):  # in the order of their jobs
-        jobs.submit(lambda: None).result(max(0, end - time.monotonic()))
-    until(lambda: not app.is_working)
+        jobs.submit(lambda: None).result(seconds)
+    until(lambda: not app.is_working, busy, seconds)
 
 
 def scan(app: Service, *args: str) -> None:
@@ -238,6 +234,13 @@ def test_recognises_two_photos_side_by_side(app):
         app.scanner.add(photos[1], angle, 120, 40)
         scan(app, "auto")
     assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 2}
+    for name, own_print, other in (("foto-0001", *photos), ("foto-0002", *photos[::-1])):
+        paths = [app.library.folder / f"{name}-{number}.tif" for number in (1, 2)]
+        entries = app.library.read_sidecar(app.library.photo(name))["scans"]
+        first, second = map(app._small, map(images.read, paths), entries)
+        assert app._likeness(first, second) > processing.SAME_PHOTO
+        likeness = [app._likeness(first, place(photo, 0)) for photo in (own_print, other)]
+        assert likeness[0] > processing.SAME_PHOTO > likeness[1]
 
 
 def test_split_and_merge(app):
@@ -639,17 +642,14 @@ def test_note_does_not_wait_for_the_master(app, monkeypatch):
     app.scanner.lay(draw_photo(), 2)
     app.request(Request("photo"))
     assert slow.waits.wait(20)  # the master is being made now
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     app.request(Request("note", "foto-0001"))
-    while not state(app)["notes"] or state(app)["notes"][0]["saving"]:
-        time.sleep(0.01)
+    until(lambda: state(app)["notes"] and not state(app)["notes"][0]["saving"])
     assert state(app)["busy"] and not state(app)["master"]
-    app._on_back(("foto-0001-note-1.tif", 0, 0), Reading(["1996-04"], True))
+    app._on_back(mark_of(app, "foto-0001-note-1.tif"), Reading(["1996-04"], True))
     app.update_photo("foto-0001", note="Oma", tags=["Family"])
     app.request(Request("scan", "foto-0001"))
-    while len(state(app)["scans"]) < 2 or state(app)["scans"][1]["saving"]:
-        time.sleep(0.01)
+    until(lambda: len(state(app)["scans"]) == 2 and not state(app)["scans"][1]["saving"])
     slow.gate.set()
     wait(app)
     photo = state(app)
@@ -667,8 +667,7 @@ def test_shows_a_scan_before_it_is_saved(app, monkeypatch):
     app.scanner.lay(draw_photo(), 2)
     for kind in ("photo", "note"):
         app.request(Request(kind, "foto-0001" if kind == "note" else None))
-        while app.scanner_state()["phase"] != "idle":
-            time.sleep(0.01)
+        until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
         shown = state(app)["scans" if kind == "photo" else "notes"][0]
         assert shown["saving"]
         path = app.library.folder / shown["file"]
@@ -688,13 +687,11 @@ def test_recognises_a_photo_without_its_master(app, monkeypatch):
     app._masters = Heavy(app._make, lambda: None)  # does not begin yet
     app.scanner.lay(draw_photo(), 2)
     app.request(Request("photo"))
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     slow = SlowFiles(monkeypatch)
     app.scanner.lay(draw_photo(), 181)
     app.request(Request("auto"))
-    while app.scanner_state()["phase"] != "idle":
-        time.sleep(0.01)
+    until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     app._recognising.submit(lambda: None).result()
     assert not slow.names  # it was still in the memory
     app._masters.start()
@@ -719,8 +716,7 @@ def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
         gate.set()
     for request in (Request("scan", "foto-0001"), Request("note", "foto-0001"), Request("photo")):
         app.request(request)
-        while app.scanner_state()["phase"] != "idle":
-            time.sleep(0.01)
+        until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
     if fails:
         wait(app)
         assert app.events[-1]["key"] == "not_saved"
@@ -841,8 +837,7 @@ def test_only_scan_is_replaced_by_a_new_one(app, kind, ends):
     def delete() -> None:
         if app.scanner_state()["phase"] != "scanning" or deleted:
             return
-        while "foto-0001" not in app.scanner_state()["expected"]:
-            time.sleep(0.01)
+        until(lambda: "foto-0001" in app.scanner_state()["expected"])
         deleted.append(1)
         app.delete_file("foto-0001", "foto-0001-1.tif")
         now = state(app)
@@ -894,11 +889,17 @@ def test_photo_is_deleted_while_it_is_scanned(app):
     assert files(app)[f"{old}-1.tif"] == before["foto-0001-1.tif"]
 
 
+def mark_of(app: Service, note: str) -> tuple[str, int, int]:
+    """What the app knows a note by while its text is read."""
+    info = (app.library.folder / note).stat()
+    return note, info.st_size, info.st_mtime_ns
+
+
 def add_note(app: Service, *days: str, sure: bool = True) -> None:
     """Scan a note on which these dates are read."""
     scan(app, "note", "foto-0001")
     note = max(app.library.photo("foto-0001").notes.values())
-    app._on_back((note.name, 0, 0), Reading(list(days), sure))
+    app._on_back(mark_of(app, note.name), Reading(list(days), sure))
 
 
 def dated(app: Service) -> tuple[str, bool, list[str]]:
@@ -952,8 +953,7 @@ def test_photo_is_renamed_while_its_back_is_read(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
     scan(app, "note", "foto-0001")
-    note = app.library.folder / "foto-0001-note-1.tif"
-    mark = note.name, note.stat().st_size, note.stat().st_mtime_ns
+    mark = mark_of(app, "foto-0001-note-1.tif")
     app.update_photo("foto-0001", "Garden")
     app._on_back(mark, Reading(["1996-04"], True))
     assert dated(app) == ("1996-04", True, [])
