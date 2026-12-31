@@ -500,13 +500,14 @@ const scannerName = ({ label, network }) => label + (network ? ` (${place(networ
 
 /** Why the app cannot scan right now. */
 function notReady() {
-  const { scanners = [], target, connected, driver, stuck } = server.scanner;
+  const { scanners = [], target, connected, driver, stuck, searching } = server.scanner;
   if (!connection.isOpen) return t('connection_lost');
   if (connected) return '';
   const scanner = scanners.find(({ id }) => id === target);
   if (scanner)
     return t(scanner.answers ? 'connecting' : 'not_answering', { name: escape(scanner.label) });
   if (stuck) return t('stuck');
+  if (searching) return t('searching_scanner');
   return t(driver === false ? 'no_driver' : 'disconnected');
 }
 
@@ -551,7 +552,8 @@ function renderSide() {
   else if (view.photo) label = t('add_scan');
   const canScan = scanner.connected && connection.isOpen;
   const target = scanner.scanners?.find(({ id }) => id === scanner.target);
-  const isConnecting = !canScan && connection.isOpen && target?.answers;
+  const isConnecting =
+    !canScan && connection.isOpen && (target ? target.answers : scanner.searching);
   const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
   const possible = !reason && !scanner.wrong && (view.kind === 'photo' || isNoted);

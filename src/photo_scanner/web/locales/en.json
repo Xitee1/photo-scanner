@@ -43,6 +43,7 @@
   "disconnected": "No scanner found. Check the USB cable and the power supply.",
   "stuck": "The scanner does not answer. Switch it off and on again after 10 seconds. If that does not help, pull its power cable for a moment.",
   "connecting": "Connecting to {name}",
+  "searching_scanner": "Looking for the scanner",
   "not_answering": "{name} is not reachable.",
   "unreachable": "not reachable",
   "add_network_scanner": "Add network scanner",

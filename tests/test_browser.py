@@ -148,6 +148,18 @@ def test_a_scanner_that_sends_nothing_is_shown(app, page):
     wait(app)
 
 
+def test_no_scanner_is_missing_as_long_as_the_app_looks_for_it(app, page):
+    scanner, app.scanner.found = app.scanner, []
+    scanner.connected = scanner.is_ready = scanner.has_searched = False
+    app.emit(app.scanner_state())
+    side = page.locator("#side")
+    expect(side).to_contain_text("Looking for the scanner")
+    expect(side.get_by_role("alert")).to_have_count(0)
+    scanner.has_searched = True
+    app.emit(app.scanner_state())
+    expect(side.get_by_role("alert")).to_contain_text("No scanner found")
+
+
 def test_opens_other_folders_during_a_scan(app, page):
     app.new_folder("", "Album")
     go_on = threading.Event()

@@ -128,6 +128,7 @@ class Scanner:
         self._missed: Counter[str] = Counter()  # looks at a network scanner during a scan
         self._stopped_at: float | None = None  # when the running scan was told to stop
         self._must_search = True
+        self.has_searched = False  # at least once since the start
         self._opening: Found | None = None
         self._gave_way = False  # opening was cut off for something more important
         self._is_switching = False
@@ -255,6 +256,9 @@ class Scanner:
                 if self._free_silent():
                     self._must_search = True
                     continue
+                if not self.has_searched:
+                    self.has_searched = True
+                    self._on_change()
             self.is_stuck = self._has_stuck()
             if found := self._next():
                 self._try(found)

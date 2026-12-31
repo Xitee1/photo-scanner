@@ -43,6 +43,7 @@
   "disconnected": "Kein Scanner gefunden. Prüf USB-Kabel und Netzteil.",
   "stuck": "Der Scanner antwortet nicht. Schalte ihn aus und nach 10 Sekunden wieder ein. Hilft das nicht, zieh kurz sein Netzkabel ab.",
   "connecting": "Verbindet mit {name}",
+  "searching_scanner": "Scanner wird gesucht",
   "not_answering": "{name} ist nicht erreichbar.",
   "unreachable": "nicht erreichbar",
   "add_network_scanner": "Netzwerkscanner hinzufügen",

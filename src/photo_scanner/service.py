@@ -851,6 +851,7 @@ class Service:
             "expected": sorted(self._expected()),
             "connected": self.scanner.is_ready,
             "driver": self.scanner.has_driver,
+            "searching": self.scanner.has_driver and not self.scanner.has_searched,
             "stuck": self.scanner.is_stuck,
             "scanners": [
                 {
