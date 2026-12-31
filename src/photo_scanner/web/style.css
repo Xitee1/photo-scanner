@@ -402,12 +402,14 @@ input[type='range'] {
 }
 .chip.filter {
   flex: none;
+  padding: 0 22px; /* the check mark takes its place from here, so nothing moves */
   font-weight: 500;
   color: var(--on-surface-variant);
   background: none;
   border: 1px solid var(--outline-variant);
 }
 .chip.filter[aria-pressed='true'] {
+  padding: 0 11px;
   color: var(--on-surface);
   background: var(--secondary);
   border-color: transparent;
@@ -639,7 +641,7 @@ input[type='range'] {
   color: var(--on-surface);
 }
 .to-check-filter {
-  min-width: 124px;
+  min-width: 146px;
   justify-content: center;
 }
 .search:focus-within {
