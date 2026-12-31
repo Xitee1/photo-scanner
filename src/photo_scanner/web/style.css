@@ -1860,6 +1860,9 @@ img.missing {
   border-radius: 20px;
   background: #bbc3ff26;
 }
+.automatic .button {
+  padding-left: 20px;
+}
 .automatic .button[aria-pressed='true'] {
   background: #ffffff29;
 }
