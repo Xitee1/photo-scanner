@@ -336,7 +336,9 @@ function renderTop() {
   const lacksRaws = server.photos.some(isGone) ? 'disabled' : '';
   const selection = `<div class="selection">
     ${iconButton('clear-selection', 'close', t('clear_selection'))}
-    <span>${t('selected', { n: view.selection.size })}</span><span class="spacer"></span>
+    <span>${t('selected', { n: view.selection.size })}</span>
+    ${view.selection.size < server.photos.filter(isFound).length ? button('select-all', t('select_all'), 'text') : ''}
+    <span class="spacer"></span>
     ${iconButton('turn-selection', 'turnLeft', t('turn_left'), 'data-value="-90"')}
     ${iconButton('turn-selection', 'turnRight', t('turn_right'), 'data-value="90"')}
     ${iconButton('ask-describe', 'editNote', t('describe'))}
@@ -2685,8 +2687,9 @@ const confirmDialog = ({ title, text, action, label = t('delete') }) =>
 
 const describeDialog = () =>
   `<div class="dialog small" role="dialog" aria-label="${t('describe')}">
-    <h2>${t('describe')}</h2>
+    <h2>${view.dialog.names.length > 1 ? t('describe_photos', { n: view.dialog.names.length }) : t('describe_photo')}</h2>
     ${dateField('dialog', '')}
+    <div class="caption replaces" data-replaces hidden></div>
     ${tagField(view.dialog.tags)}
     <label class="field"><span>${t('note_text')}</span><textarea name="note"></textarea></label>
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
@@ -2771,13 +2774,24 @@ function renderDialog() {
     const field = $(`#dialog [name=${name}]`);
     if (field && field !== document.activeElement) field.value = dialog[name];
   }
-  const title = $('#dialog [name=title]');
-  if (title && !dialog.isReady) {
+  showReplaced();
+  const first = $('#dialog :is([name=title], [name=taken])');
+  if (first && !dialog.isReady) {
     dialog.isReady = true;
-    title.focus();
-    title.select(); // typing replaces the suggestion
+    first.focus();
+    first.select(); // typing replaces the suggestion
   }
   showStreaks();
+}
+
+/** Tell how many photos lose the date that they have. */
+function showReplaced() {
+  const place = $('#dialog [data-replaces]');
+  if (!place) return;
+  const { names, taken } = view.dialog;
+  const n = server.photos.filter((photo) => names.includes(photo.name) && photo.taken).length;
+  place.hidden = !n || !taken.trim();
+  place.textContent = t(n === 1 ? 'replaces_date' : 'replaces_dates', { n });
 }
 
 /** A new message takes the place of the last one, only those with an undo button stay. */
@@ -2956,14 +2970,15 @@ function openTrash() {
   loadTrash();
 }
 
-/** Go to the next photo that is found, also if the open one does not match any more. */
-function step(offset) {
+/** The next photo that is found, also if the open one does not match any more. */
+function nextPhoto(offset) {
   const { photos } = server;
   const from = photos.findIndex((photo) => photo.name === view.photo);
   for (let n = 1; n <= photos.length; n++) {
     const photo = photos[(from + n * offset + n * photos.length) % photos.length];
-    if (isFound(photo)) return open(photo.name);
+    if (isFound(photo)) return photo.name;
   }
+  return null;
 }
 
 /** Download the photos as JPG files, the browser asks where to save them if it is set so. */
@@ -3092,6 +3107,10 @@ const actions = {
     view.anchor = name;
   },
   'clear-selection': () => view.selection.clear(),
+  'select-all'() {
+    const found = server.photos.filter(view.review ? canLoseRaws : isFound);
+    view.selection = new Set(found.map(({ name }) => name));
+  },
   review() {
     if (view.review) return leaveReview();
     view.review = { only: null };
@@ -3270,7 +3289,10 @@ const actions = {
     return api('DELETE', `trash?${new URLSearchParams({ folder: view.folder })}`);
   },
   home: () => open(null),
-  step: (offset) => step(Number(offset)),
+  step(offset) {
+    const next = nextPhoto(Number(offset));
+    if (next) open(next);
+  },
   show(file) {
     chooseSlot(null);
     view.file = findFile(currentPhoto(), file) ? file : null;
@@ -3283,11 +3305,13 @@ const actions = {
     view.dialog = { kind: 'sidecar', title: sidecar, text: await response.text() };
   },
   'ask-delete-photo': () => askDeletePhoto(view.photo),
-  'delete-photos'() {
+  async 'delete-photos'() {
     const { names } = view.dialog;
     view.dialog = null;
     view.selection.clear();
-    return api('POST', 'photos/delete', { names });
+    const next = names.includes(view.photo) ? nextPhoto(1) : null;
+    const done = await api('POST', 'photos/delete', { names });
+    if (done !== undefined && next && !names.includes(next)) open(next);
   },
   'take-date': (taken) => api('PATCH', photoPath(view.photo), { taken }),
   'dismiss-date': (day) => api('DELETE', `${photoPath(view.photo)}/suggested/${day}`),
@@ -3404,16 +3428,11 @@ function keepScans(photos) {
 }
 
 function askDeletePhoto(name, isOnlyScan = false) {
-  const photo = server.photos.find((entry) => entry.name === name);
-  const files = [photo.master, ...photo.scans, ...photo.notes]
-    .filter(Boolean)
-    .map((entry) => entry.file);
-  if (photo.sidecar) files.push(photo.sidecar);
   view.dialog = {
     kind: 'confirm',
     title: t(isOnlyScan ? 'delete_only_scan_title' : 'delete_photo_title'),
     ...(isOnlyScan && { label: t('delete_photo') }),
-    text: t('delete_photo_text', { name: titleOf(name), files: files.join(', ') }),
+    text: t('delete_photo_text', { name: titleOf(name) }),
     action: 'delete-photos',
     names: [name],
   };
@@ -3474,6 +3493,7 @@ document.addEventListener('input', ({ target }) => {
     suggestTags(target);
   } else if (['describe', 'network', 'folder'].includes(view.dialog?.kind)) {
     view.dialog[target.name] = target.value;
+    showReplaced();
   } else if (target.dataset.freshen) {
     view.edit[target.dataset.freshen] = Number(target.value);
     if (target.dataset.freshen === 'brightness') view.edit.isAutomatic = false; // for all photos
@@ -3549,6 +3569,12 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.target.matches('input:not([type=range]),textarea,select')) return;
   if (view.edit?.kind === 'freshen' && !view.dialog && freshenerKey(event)) return;
+  const isOverview = !(view.dialog || view.photo || view.edit || view.glass || view.trash);
+  if (isOverview && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+    event.preventDefault(); // it would mark the texts of the page
+    actions['select-all']();
+    return render();
+  }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (event.target.matches('.handle') && direction) {

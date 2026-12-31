@@ -1251,6 +1251,26 @@ def test_every_photo_gets_its_own_brightness(app):
     assert not any("automatic" in look for look in looks)
 
 
+def test_takes_back_what_was_entered_for_several_photos(app):
+    for name in ("Garden", "House", "Lake"):
+        path = app.library.folder / f"{name}.tif"
+        images.write(path, np.zeros((9, 9, 3), np.uint8), None, "tiff")
+    app.update_photo("Garden", note="Oma", taken="1965", tags=["Family"])
+    app.describe(["Garden", "House", "Lake"], "1974", "Rome", ["Italy"])
+    assert photos(app)["Garden"]["note"] == "Oma\nRome"
+    app.update_photo("House", "Villa")
+    app.update_photo("Lake", taken="1975")  # it was right for this one, more or less
+    app.undo(last_undo(app))
+    texts = {
+        name: (photo["note"], photo["taken"], photo["tags"]) for name, photo in photos(app).items()
+    }
+    assert texts == {
+        "Garden": ("Oma", "1965", ["Family"]),
+        "Villa": ("", "", []),
+        "Lake": ("Rome", "1975", ["Italy"]),
+    }
+
+
 def test_freshening_up_and_back(app):
     tinted = draw_photo() * np.float32([0.7, 0.6, 0.45]) + 0.2
     app.scanner.lay(tinted, 2)

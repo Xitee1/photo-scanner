@@ -57,6 +57,17 @@ def test_everything_follows(app):
     assert len(app.library.photo("Oma Käthe/1966/b").notes) == 1
 
 
+def test_texts_can_be_taken_back_under_another_name(app):
+    fill(app)
+    app.describe(["Oma/a"], "1965", "", ["Garden"])
+    key = last_undo(app)
+    app.rename_folder("Oma", "Opa")
+    app.move(["Opa/a"], "")
+    app.undo(key)
+    photo = app.photos_state("")["photos"][0]
+    assert (photo["name"], photo["taken"], photo["tags"]) == ("a", "", [])
+
+
 def test_previews_follow(app):
     fill(app)
     paths = list(app.library.pictures("Oma"))

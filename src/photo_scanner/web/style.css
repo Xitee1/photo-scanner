@@ -1230,6 +1230,10 @@ input[type='range'] {
 .item > .caption + .caption {
   padding-top: 0;
 }
+.replaces {
+  margin: -8px 0 14px;
+  padding: 0 12px;
+}
 /* Why somebody should look at a photo. Beside the button, a click opens it. */
 .to-check {
   position: absolute;

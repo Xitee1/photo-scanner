@@ -294,6 +294,31 @@ def test_a_question_deletes_only_what_it_is_about(app, page):
     assert len(photos(app)["foto-0001"]["notes"]) == 1
 
 
+def test_describes_all_photos_at_once(app, page, album):
+    app.update_photo("foto-0002", taken="1965")
+    page.keyboard.press("Control+a")
+    expect(page.locator(".selection")).to_contain_text("60 selected")
+    page.get_by_role("button", name="Add date, tags and note").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading")).to_have_text("Describe 60 photos")
+    expect(dialog.get_by_label("Taken")).to_be_focused()
+    page.keyboard.type("1974")
+    expect(dialog).to_contain_text("Replaces the date of one photo")
+    dialog.get_by_role("button", name="Save").click()
+    expect(page.locator(".item").nth(59)).to_contain_text("1974")
+    page.locator("#snackbar").get_by_role("button", name="Undo").click()
+    expect(page.locator(".item").nth(59)).not_to_contain_text("1974")
+    assert [photo["taken"] for photo in photos(app).values()] == ["", "1965", *[""] * 58]
+
+
+def test_goes_on_after_deleting(app, page, album):
+    tile(page, "foto-0002").click()
+    page.keyboard.press("Delete")
+    expect(page.get_by_role("alertdialog")).to_contain_text("goes to the trash")
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    expect(page.locator(".toolbar b")).to_have_text("foto-0003.tif")
+
+
 # --- One photo --------------------------------------------------------------------------
 
 

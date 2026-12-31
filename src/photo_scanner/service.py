@@ -193,6 +193,16 @@ def _texts(sidecar: Sidecar) -> tuple:
     return sidecar.get("note", ""), sidecar.get("taken", ""), sidecar.get("tags", [])
 
 
+def _described(sidecar: Sidecar) -> dict:
+    """What can be entered for several photos at once."""
+    return {
+        "note": sidecar.get("note", ""),
+        "taken": sidecar.get("taken", ""),
+        "stamped": sidecar.get("stamped", ""),
+        "tags": sidecar.get("tags", []),
+    }
+
+
 def _set_taken(sidecar: Sidecar, taken: str) -> None:
     """A date that somebody has chosen, or none."""
     if taken != sidecar.get("taken", ""):
@@ -341,6 +351,7 @@ class Service:
         self._backs = Reader(self._on_back, self._masters.room)
         self._being_read: dict[object, Path] = {}  # notes, by the marks that the reader gets
         self._entered: dict[str, tuple[str, str]] = {}  # photos and dates from stamps, by undo keys
+        self._described: dict[str, dict[str, tuple[dict, dict]]] = {}  # texts before and after
         self._left: dict[str, tuple[str, str]] = {}  # photos and those that came from their scans
         self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
         self._plain_lock = threading.Lock()
@@ -547,6 +558,8 @@ class Service:
         self._entered = {key: (follow(name), day) for key, (name, day) in self._entered.items()}
         self._assigned = {version: follow(name) for version, name in self._assigned.items()}
         self._left = {key: tuple(map(follow, names)) for key, names in self._left.items()}
+        for key, texts in self._described.items():
+            self._described[key] = {follow(name): change for name, change in texts.items()}
         self._halted = {follow(name) for name in self._halted}
         self._too_large = {follow(name) for name in self._too_large}
         self._being_read = {
@@ -2212,6 +2225,9 @@ class Service:
         for version, photo_name in self._assigned.items():
             if photo_name == name:
                 self._assigned[version] = new_name
+        for described in self._described.values():
+            if name in described:
+                described[new_name] = described.pop(name)
         for key, names in self._left.items():
             self._left[key] = tuple(new_name if one == name else one for one in names)
 
@@ -2363,8 +2379,9 @@ class Service:
         taken = self.parse_date(taken)
         photos = [self._photo(name, calculating=True) for name in names]
         sidecars = {photo.name: self.library.read_sidecar(photo) for photo in photos}
+        changed = {}
         for name, sidecar in sidecars.items():
-            before = _texts(sidecar)
+            before, was = _texts(sidecar), _described(sidecar)
             if taken:
                 _set_taken(sidecar, taken)
             if note:
@@ -2372,7 +2389,25 @@ class Service:
             if tags:
                 sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *tags])
             self._save_texts(name, sidecar, before)
-        self._message("described")
+            changed[name] = was, _described(sidecar)
+        key = f"described-{uuid4().hex}"
+        self._described[key] = changed
+        self._message("described" if len(names) == 1 else "described_photos", key, n=len(names))
+        self.emit_photos()
+
+    @_alone
+    def _take_back_texts(self, key: str) -> None:
+        """Only for photos that nobody has described in another way since."""
+        changed, restored = self._described.pop(key), 0
+        for name, (was, now) in changed.items():
+            photo = self.library.photos(folder_of(name)).get(name)
+            sidecar = self.library.read_sidecar(photo) if photo else {}
+            if photo and _described(sidecar) == now and name not in self._moving:
+                before = _texts(sidecar)
+                self._save_texts(name, sidecar | was, before)
+                restored += 1
+        if not restored:
+            raise RequestError("cannot_undo")
         self.emit_photos()
 
     @_alone
@@ -2661,6 +2696,9 @@ class Service:
                 return
             if key in self._moves:
                 self._move_back(key)
+                return
+            if key in self._described:
+                self._take_back_texts(key)
                 return
             if key in self._left:
                 self._return(*self._left.pop(key))
