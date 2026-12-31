@@ -802,8 +802,7 @@ function gridItem(photo) {
         aria-label="${escape(t('open', { name: titleOf(name) }))}">
         ${shown ? previewImage(shown, `loading="lazy" ${shown.size_mm ? '' : `data-shape="${escape(`${shown.file} ${shown.version}`)}"`} ${uprightStyle(place)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
-        aria-label="${t('select')}" aria-pressed="${selected}">
-        ${icon(selected ? 'checkCircle' : 'circle')}</button>
+        aria-label="${t('select')}">${icon('circle')}${icon('checkCircle')}</button>
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
@@ -916,12 +915,13 @@ function fillGrid(items) {
     const { key, style, html } = item;
     const { node = document.createElement('div'), html: old } = before.get(key) ?? {};
     before.delete(key);
-    node.className = `item ${style}`;
+    node.className = `item ${style}`; // also shows whether it is selected, as this is quick
     if (old !== html) {
       const focused = rememberFocus(node);
       node.innerHTML = html;
       focused?.(node);
     }
+    $('.pick', node)?.setAttribute('aria-pressed', style.includes('selected'));
     if (grid.children[index] !== node) grid.insertBefore(node, grid.children[index] ?? null);
     tiles.set(key, { ...item, node });
   });
@@ -1265,8 +1265,7 @@ function reviewItem(photo) {
       ${
         isReady
           ? `<button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
-              aria-label="${t('select')}" aria-pressed="${isChosen}">
-              ${icon(isChosen ? 'checkCircle' : 'circle')}</button>`
+              aria-label="${t('select')}">${icon('circle')}${icon('checkCircle')}</button>`
           : ''
       }
       ${isReady || isKept ? '' : `<div class="to-check">${icon('warning')}<span>${t(`raws_${raws}`)}</span></div>`}

@@ -1193,6 +1193,8 @@ input[type='range'] {
 .item {
   flex: none;
   scroll-margin: 16px;
+  content-visibility: auto; /* only what is in view costs time */
+  contain-intrinsic-height: calc(var(--height) + 37px);
 }
 .thumb {
   container-type: size;
@@ -1275,6 +1277,13 @@ input[type='range'] {
 }
 .thumb .open {
   outline: 0;
+}
+.pick .icon {
+  grid-area: 1 / 1;
+}
+.item.selected .pick .icon:first-child,
+.item:not(.selected) .pick .icon:last-child {
+  display: none;
 }
 .item.selected .pick {
   color: var(--primary);
