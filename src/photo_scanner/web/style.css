@@ -242,7 +242,8 @@ main:focus {
   display: block;
   margin: 0 0 14px;
 }
-.field > span {
+.field > span,
+.field > label > span {
   position: absolute;
   left: 12px;
   top: -8px;
@@ -267,6 +268,15 @@ main:focus {
 .field :is(select, input, textarea):focus {
   border: 2px solid var(--primary);
   padding-left: 15px;
+}
+.field [aria-invalid] {
+  border-color: var(--error);
+}
+.field .wrong {
+  padding: 4px 12px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--error);
 }
 .field select {
   padding-right: 36px;
@@ -433,17 +443,6 @@ input[type='range'] {
 }
 .suggestions button:is(:hover, [aria-selected='true']) {
   background: var(--secondary);
-}
-.date label > span {
-  position: absolute;
-  left: 12px;
-  top: -8px;
-  padding: 0 4px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--on-surface-variant);
-  background: var(--field-background, var(--surface-low));
-  z-index: 1;
 }
 .field.date input {
   padding-right: 88px;
@@ -806,6 +805,7 @@ input[type='range'] {
   white-space: nowrap;
   color: var(--on-surface);
   font-weight: 500;
+}
 .trouble {
   display: flex;
   gap: 8px;
@@ -821,7 +821,6 @@ input[type='range'] {
   flex: none;
   width: 18px;
   height: 18px;
-}
 }
 .start .caption:last-child {
   text-align: center;
@@ -2086,6 +2085,16 @@ img.missing {
   display: grid;
   justify-items: center;
   gap: 8px;
+}
+/* Above what lies at the bottom, so that it can still be used */
+body:has(.strip) #snackbar {
+  bottom: 140px;
+}
+body:has(.edit) #snackbar {
+  bottom: 180px;
+}
+.details-open #snackbar {
+  left: calc(50% + 140px - 170px);
 }
 #snackbar > div {
   display: flex;

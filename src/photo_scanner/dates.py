@@ -83,6 +83,72 @@ def parse(text: str) -> str | None:
     return None
 
 
+class FutureDateError(ValueError):
+    """Nobody has a photo from then."""
+
+
+_SHORT_YEAR = r"(?P<y>\d\d)"
+_DECADE = re.compile(r"(?:the )?(?P<y>\d\d(?:\d\d)?)(?:er(?: jahre)?|'?s)", re.I)
+_SEASON = re.compile(rf"(?P<name>[^\W\d_]+) {_YEAR}(?:/(?P<next>\d\d(?:\d\d)?))?")
+_SEASONS = {  # the first month, they last for three
+    3: "frühling frühjahr spring",
+    6: "sommer summer",
+    9: "herbst autumn fall",
+    12: "winter",
+}
+
+
+def typed(text: str, today: Day | None = None) -> str | None:
+    """Also what only people write, like "5.8.74", "03/1981", "1970er" or "Sommer 1974"."""
+    today = today or Day.today()
+    text = " ".join(text.split())
+    date = parse(text) or _short(text, today)
+    parts = date.split("/") if date else []
+    if not date and (date := _decade(text, today) or _season(text)):
+        parts = [date.partition("/")[0]]  # it may last longer than until now
+    if any(moment(part).date() > today for part in parts):
+        raise FutureDateError(text)
+    return date
+
+
+def _short(text: str, today: Day) -> str | None:
+    """A month after a slash, or a year with two digits, if it cannot be a day or a month."""
+    if match := re.fullmatch(rf"(?P<month>\d\d?)/{_YEAR}", text):
+        return _parse_one(f"{match['month']}.{match['year']}")
+    if match := re.fullmatch(rf"(?P<rest>\d\d?\.\d\d?\.){_SHORT_YEAR}", text):
+        return _parse_one(f"{match['rest']}{_full_year(match['y'], today)}")
+    match = re.fullmatch(rf"(?P<month>\d\d?)[./]{_SHORT_YEAR}", text)
+    if match and int(match["y"]) > 31:
+        return _parse_one(f"{match['month']}.{_full_year(match['y'], today)}")
+    return None
+
+
+def _decade(text: str, today: Day) -> str | None:
+    match = _DECADE.fullmatch(text)
+    if not match or int(match["y"]) % 10:
+        return None
+    if len(match["y"]) == 2 and int(match["y"]) < 30:
+        return None  # nobody knows which century
+    first = _full_year(match["y"], today)
+    return f"{first}/{first + 9}" if first >= 1800 else None
+
+
+def _season(text: str) -> str | None:
+    match = _SEASON.fullmatch(text)
+    if not match:
+        return None
+    first = next(
+        (one for one, names in _SEASONS.items() if match["name"].lower() in names.split()), 0
+    )
+    year = int(match["year"])
+    last = f"{year + 1}-02" if first == 12 else f"{year}-{first + 2:02}"
+    if not first or (
+        match["next"] and (first != 12 or int(match["next"]) % 100 != (year + 1) % 100)
+    ):
+        return None
+    return f"{year}-{first:02}/{last}"
+
+
 def moment(date: str) -> datetime:
     """The first day of a date or period at noon."""
     parts = [int(part) for part in date.partition("/")[0].split("-")]
@@ -103,7 +169,8 @@ def from_xmp(value: str) -> tuple[str, datetime] | None:
 # --- Dates in a longer text ------------------------------------------------------------
 
 FIRST_YEAR, FIRST_SHORT_YEAR = 1900, 1950  # earlier ones are something else
-_BEGIN, _END = r"(?<![\w.,/'-])(?<![.,/-] )", r"(?!\d)(?! ?[.,/-] ?\d)"
+# A comma may stand between the place and the date, but not between two numbers.
+_BEGIN, _END = r"(?<![\w.,/'-])(?<![./-] )(?<!\d, )", r"(?!\d)(?! ?[.,/-] ?\d)"
 _SHORT = r"'?(?P<y>\d{4}|\d\d)"
 _MONTH = r"(?P<name>[^\W\d_]{3,9})"
 _IN_TEXT = [

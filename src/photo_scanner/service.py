@@ -2348,7 +2348,10 @@ class Service:
     @staticmethod
     def parse_date(text: str) -> str:
         """The date or period that was typed, an empty text stands for none."""
-        date = dates.parse(text)
+        try:
+            date = dates.typed(text)
+        except dates.FutureDateError as error:
+            raise RequestError("future_date") from error
         if text.strip() and not date:
             raise RequestError("invalid_date")
         return date or ""
