@@ -903,10 +903,12 @@ input[type='range'] {
 .overview {
   container-type: inline-size;
   height: 100%;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
 }
 .contents {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable; /* or the rows would have to be filled again */
   padding: 8px 20px 16px;
