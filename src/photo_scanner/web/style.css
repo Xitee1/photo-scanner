@@ -70,7 +70,8 @@ button {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
-main:focus {
+main:focus,
+.dialog:focus {
   outline: 0;
 }
 .icon {

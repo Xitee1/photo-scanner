@@ -159,6 +159,26 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Rome")
 
 
+def test_the_keyboard_stays_in_a_dialog(app, page):
+    put(app, "foto-0001")
+    app.emit_photos()
+    inside = "() => document.querySelector('#dialog').contains(document.activeElement)"
+    settings = page.get_by_role("button", name="Settings")
+    settings.focus()
+    page.keyboard.press("Enter")
+    for _ in range(12):
+        page.keyboard.press("Tab")
+        assert page.evaluate(inside) or page.evaluate("() => document.activeElement.tagName") == "BODY"
+    page.keyboard.press("Escape")
+    expect(settings).to_be_focused()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("Delete")
+    expect(page.get_by_role("alertdialog").get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    assert photos(app)
+
+
 def test_everything_fits_on_a_laptop(app, page):
     for kind in ("Photo", "Note"):
         page.get_by_role("radio", name=kind).click()

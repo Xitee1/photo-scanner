@@ -369,6 +369,7 @@ function rememberFocus(element) {
       input.focus();
       input.setSelectionRange(selectionStart, selectionEnd);
     };
+  if (active.matches('select')) return (element) => $(`select[name="${name}"]`, element)?.focus();
   if (!active.matches(':focus-visible')) return null; // the mouse was used
   return (element) =>
     [...element.querySelectorAll(`[data-action="${dataset.action}"]`)]
@@ -1114,7 +1115,7 @@ function moveDialog({ names, folder, folders }) {
   const [name] = names.map(titleOf).map(escape);
   const title = names.length > 1 ? t('move_photos', { n: names.length }) : t('move_photo', { name });
   const add = iconButton('ask-folder', 'newFolder', t('new_folder'));
-  return `<div class="dialog small move" role="dialog" aria-label="${title}"><h2>${title}</h2>
+  return `<div class="dialog small move" role="dialog" tabindex="-1" aria-label="${title}"><h2>${title}</h2>
     ${pathRow(folder, 'browse', add)}
     <div class="folders" data-scroll="${escape(folder)}">
       ${folders.map((one) => folderTile(one, 'browse')).join('')}</div>
@@ -1170,7 +1171,7 @@ async function leaveGoneFolder(nearest) {
 function folderDialog({ title, isOld }) {
   const heading = t(isOld ? 'rename_folder' : 'new_folder');
   const act = isOld ? ['rename-folder', t('rename')] : ['make-folder', t('create')];
-  return `<form class="dialog small" role="dialog" aria-label="${heading}">
+  return `<form class="dialog small" role="dialog" tabindex="-1" aria-label="${heading}">
     <h2>${heading}</h2>${input('title', t('name'), title)}
     ${isOld && !server.empty ? `<p class="caption">${t('immich_moves')}</p>` : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text', { attributes: 'type="button"' })}
@@ -2579,7 +2580,7 @@ function settingsDialog() {
     : scanner.current
       ? t('setup_never')
       : notReady();
-  return `<div class="dialog wide" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
+  return `<div class="dialog wide" role="dialog" tabindex="-1" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
     <div class="heading" style="margin-top:0">${t('scan_files')}</div>
     <div class="columns">${input('prefix', t('prefix'), settings.prefix)}
       ${select('digits', t('digits'), options([3, 4, 5], String), settings.digits)}</div>
@@ -2654,7 +2655,7 @@ function setupDialog({ step: current, measured, streaks = [] }) {
     2: '',
     3: button('save-setup', t('save'), 'filled'),
   }[current];
-  return `<div class="dialog" role="dialog" aria-label="${t('setup')}"><h2>${t('setup')}</h2>
+  return `<div class="dialog" role="dialog" tabindex="-1" aria-label="${t('setup')}"><h2>${t('setup')}</h2>
     <ol class="steps">${steps}</ol>${content}
     <div class="actions">
       ${current === 3 ? `${button('save-no-streaks', t('no_streaks'), 'text')}<span class="spacer"></span>` : ''}
@@ -2766,14 +2767,14 @@ function drawArea(event) {
 }
 
 const confirmDialog = ({ title, text, action, label = t('delete') }) =>
-  `<div class="dialog small" role="alertdialog" aria-label="${escape(title)}">
+  `<div class="dialog small" role="alertdialog" tabindex="-1" aria-label="${escape(title)}">
     <h2>${escape(title)}</h2>${text ? `<p>${escape(text)}</p>` : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text')}
       ${action === 'merge' ? button(action, t('combine'), 'text') : button(action, label, 'text danger')}
     </div></div>`;
 
 const describeDialog = () =>
-  `<div class="dialog small" role="dialog" aria-label="${t('describe')}">
+  `<div class="dialog small" role="dialog" tabindex="-1" aria-label="${t('describe')}">
     <h2>${view.dialog.names.length > 1 ? t('describe_photos', { n: view.dialog.names.length }) : t('describe_photo')}</h2>
     ${dateField('dialog', '')}
     <div class="caption replaces" data-replaces hidden></div>
@@ -2802,7 +2803,7 @@ function networkDialog({ found, isAdding }) {
     return row(network, button('remove-scanner', t('remove'), 'text danger', { attributes }), note);
   });
   const title = t('add_network_scanner');
-  return `<div class="dialog" role="dialog" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
+  return `<div class="dialog" role="dialog" tabindex="-1" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
     <div class="caption">${t('searching_network')}</div>
     ${endlessBar}
     <ul class="scanners">${others.join('')}</ul>
@@ -2837,7 +2838,7 @@ async function addScanner(address) {
 }
 
 const sidecarDialog = ({ title, text }) =>
-  `<div class="dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2>
+  `<div class="dialog" role="dialog" tabindex="-1" aria-label="${escape(title)}"><h2>${escape(title)}</h2>
     <pre>${escape(text)}</pre>
     <div class="actions">${button('close-dialog', t('close'), 'text')}</div></div>`;
 
@@ -2870,6 +2871,23 @@ function renderDialog() {
   }
   showWrong();
   showStreaks();
+  keepFocusIn($('#dialog .dialog'));
+}
+
+let leaveTo; // brings the focus back to where it was before the dialog
+
+/** What lies behind a dialog cannot be reached as long as it is open. */
+function keepFocusIn(dialog) {
+  if (dialog && leaveTo === undefined) leaveTo = rememberFocus(document.body);
+  for (const area of ['#top', '#side', '#main']) $(area).inert = Boolean(dialog);
+  if (!dialog) {
+    leaveTo?.(document.body);
+    leaveTo = undefined;
+  } else if (!$('#dialog').contains(document.activeElement)) {
+    const cancel = $('[data-action=close-dialog]', dialog);
+    const isQuestion = dialog.matches('[role=alertdialog]');
+    (isQuestion ? cancel : dialog).focus({ preventScroll: true });
+  }
 }
 
 /** Tell how many photos lose the date that they have. */
