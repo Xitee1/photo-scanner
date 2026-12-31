@@ -747,6 +747,24 @@ def test_scan_whose_album_is_gone_is_saved_here(app, page):
     expect(side.get_by_role("alert")).to_have_count(0)
 
 
+def test_combining_can_be_undone(app, page):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(page, app)
+        app.update_photo(f"foto-000{seed}", taken=f"196{seed}")
+    page.keyboard.press("Control+a")
+    page.get_by_role("button", name="Combine into one photo").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Combine").click()
+    expect(page.locator(".item")).to_have_count(1)
+    page.locator("#snackbar").get_by_role("button", name="Undo").click()
+    expect(page.locator(".item")).to_have_count(2)
+    wait(app)
+    assert {name: photo["taken"] for name, photo in photos(app).items()} == {
+        "foto-0001": "1961",
+        "foto-0002": "1962",
+    }
+
+
 def test_says_which_dates_are_dropped(app, page):
     for name, date in (("a", "1965"), ("b", "1974-07"), ("c", "1980")):
         put(app, name)

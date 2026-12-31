@@ -246,6 +246,15 @@ def _described(sidecar: Sidecar) -> dict:
     }
 
 
+def _merging(sidecar: Sidecar) -> dict:
+    """What combining photos changes, apart from their scans and notes."""
+    marks = {
+        "dismissed": sidecar.get("dismissed", []),
+        "keep_scans": sidecar.get("keep_scans", False),
+    }
+    return _described(sidecar) | marks
+
+
 def _set_taken(sidecar: Sidecar, taken: str) -> None:
     """A date that somebody has chosen, or none."""
     if taken != sidecar.get("taken", ""):
@@ -335,6 +344,21 @@ class Part:
     small: Scan
     pictures: Pictures = field(default_factory=dict)
     photo: str | None = None  # None for a new one
+
+
+@dataclass
+class Merged:
+    """What is needed to take photos apart again that were combined."""
+
+    photo: str  # the one that got the others
+    id: str
+    before: dict  # its texts and marks
+    after: dict  # its texts since then
+    key: str | None  # of the masters and sidecars of the others in the trash
+    rest: dict[str, tuple[str | None, str | None]]  # their names, by the photos
+    # Of every scan and note by the photos: its group, its old and new name, and its capture
+    moved: dict[str, list[tuple[str, str, str, str]]]
+    finished: set[str]  # photos whose master was right
 
 
 @dataclass
@@ -433,6 +457,7 @@ class Service:
         self._is_asked = False  # to show the photos
         self._tidied: set[str] = set()  # photos whose raw scans are being deleted
         self._erasing: set[str] = set()  # deletions that are being deleted forever
+        self._merged: dict[str, Merged] = {}  # by undo keys
         # The folder to which photos were moved, and their ids and old names, by undo keys
         self._moves: dict[str, tuple[str, dict[str, str]]] = {}
         # Old and new names of folders and of deletions that went along with their photos
@@ -3148,6 +3173,9 @@ class Service:
             if key in self._left:
                 self._return(*self._left.pop(key))
                 return
+            if key in self._merged:
+                self._take_apart(key)
+                return
             key = self._key_now(key)
             details = self._deleted(key)
             try:
@@ -4118,6 +4146,9 @@ class Service:
     def _merge(self, target: str, *others: str) -> None:
         photos = self.library.photos(folder_of(target))
         sidecar = self.library.read_sidecar(photos[target])
+        own_id, before = _identify(sidecar), copy.deepcopy(sidecar)
+        finished = {name for name in (target, *others) if self._is_finished(name)}
+        moved: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in others}
         texts, dated = [sidecar.get("note", "")], [sidecar]
         dismissed = sidecar.get("dismissed", [])
         tags = sidecar.get("tags", [])
@@ -4137,9 +4168,10 @@ class Service:
                     new_path = path.with_name(f"{title_of(target)}-{infix}{number}{path.suffix}")
                     own_files[number] = new_path
                     moves.append((path, new_path))
+                    entry = {**entries.get(path.name, {}), "file": new_path.name}
                     if path.name in entries:
-                        entry = {**entries[path.name], "file": new_path.name}
                         sidecar.setdefault(key, []).append(entry)
+                    moved[photo.name].append((key, path.name, new_path.name, _capture(entry)))
         sidecar["note"] = "\n".join(text for text in texts if text)
         first, own_date = self._date_of(dated), sidecar.get("taken", "")
         sidecar |= {"taken": first.get("taken", ""), "stamped": first.get("stamped", "")}
@@ -4148,21 +4180,92 @@ class Service:
         sidecar["tags"] = clean_tags(tags)
         # The masters and what other programs have written about them can still be restored.
         rest = {name: [photos[name].master, photos[name].sidecar] for name in others}
+        names = {name: tuple(path and path.name for path in paths) for name, paths in rest.items()}
         rest = {name: [path for path in paths if path] for name, paths in rest.items()}
         rest = {name: paths for name, paths in rest.items() if paths}
+        key = self.library.trash.new_key(folder_of(target)) if rest else None
         with self._change(masters=[target]) as change:
             for path, new_path in moves:
                 change.move(path, new_path)
             if rest:
                 details = {title_of(name): [p.name for p in paths] for name, paths in rest.items()}
-                key = self.library.trash.new_key(folder_of(target))
                 files = [path for paths in rest.values() for path in paths]
                 self.library.trash.put(change, key, files, {"photos": details})
             master, old = photos[target].master, photos[target].sidecar
             image = master and master.name
             self.library.put_sidecar(change, target, sidecar, old, image, is_kept=is_lost)
+        if target not in self._before:
+            self._before[target] = before if target in finished else None
         for name in others:
             self._forget(name)
         self._ask_rebuild(target)
         self.emit_photos()
-        self._message("merged", n=len(others) + 1, name=target)
+        undo, texts = f"merged-{uuid4().hex}", _described(sidecar)
+        self._merged[undo] = Merged(
+            target, own_id, _merging(before), texts, key, names, moved, finished
+        )
+        self._message("merged", undo, n=len(others) + 1, name=target)
+
+    def _is_finished(self, name: str) -> bool:
+        """Whether the master shows what it should."""
+        is_waiting = name in self._unfinished or self._is_busy(name)
+        return not is_waiting and self._made[name] == self._changes[name]
+
+    def _take_apart(self, undo: str) -> None:
+        """Undo a combination. Nothing happens if somebody has changed the photo since."""
+        merged, trash = self._merged[undo], self.library.trash
+        name, others = merged.photo, {}
+        photo = self._photo(name, calculating=True)
+        sidecar = self.library.read_sidecar(photo)
+        is_same = sidecar.get("id") == merged.id and _described(sidecar) == merged.after
+        if not is_same or not all(map(self.library.is_free, merged.moved)):
+            raise RequestError("cannot_undo")
+        if merged.key:
+            self._deleted(merged.key)
+            try:
+                trash.check(merged.key)
+            except OSError as error:
+                raise RequestError("cannot_undo") from error
+        paths = {path.name: path for path in (*photo.scans.values(), *photo.notes.values())}
+        moves: list[tuple[Path, Path]] = []
+        entries = {
+            group: {entry["file"]: entry for entry in sidecar.get(group, [])}
+            for group in ("scans", "note_scans")
+        }
+        for other, files in merged.moved.items():
+            _, own_sidecar = merged.rest[other]
+            data = self.library.read(trash.file(merged.key, own_sidecar)) if own_sidecar else {}
+            old = {entry["file"]: entry for entry in data.get("scans", [])}
+            others[other] = data | {group: [] for group in entries}
+            for group, file, new_file, capture in files:
+                entry = entries[group].pop(new_file, None)
+                if new_file not in paths or _capture(entry or {"file": new_file}) != capture:
+                    raise RequestError("cannot_undo")
+                moves.append((paths[new_file], paths[new_file].with_name(file)))
+                if entry and file in old:  # what the other master said about it does not count
+                    turn = {"turn": entry["turn"]} if "turn" in entry else {}
+                    others[other][group].append(old[file] | turn)
+                elif entry:  # a note may have been read meanwhile
+                    others[other][group].append({**entry, "file": file})
+        sidecar |= merged.before
+        sidecar |= {group: list(known.values()) for group, known in entries.items()}
+        with self._change(masters=[name, *others]) as change:
+            for path, old_path in moves:
+                change.move(path, old_path)
+            for other, data in others.items():
+                master, own_sidecar = merged.rest[other]
+                if master:
+                    change.move(trash.file(merged.key, master), self.library.path(other, master))
+                if own_sidecar:
+                    old = trash.file(merged.key, own_sidecar)
+                    self.library.put_sidecar(change, other, data, old, master)
+            self._put_sidecar(change, photo, sidecar)
+            if merged.key:
+                trash.remove(change, merged.key)
+        del self._merged[undo]
+        for other, data in others.items():
+            if other in merged.finished:
+                self._before[other] = data  # nothing has to be calculated
+        for one in (name, *others):
+            self._ask_rebuild(one)
+        self._message("restored_photos", n=len(others) + 1)

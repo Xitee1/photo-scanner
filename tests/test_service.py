@@ -278,6 +278,57 @@ def test_split_and_merge(app):
     assert not [name for name in files if name.startswith("foto-0002")]
 
 
+@pytest.mark.parametrize("is_early", [True, False])
+def test_takes_photos_apart_that_were_combined(app, is_early):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+        scan(app, "note", f"foto-000{seed}")
+    app.update_photo("foto-0001", None, "Christening", "1960", ["Karl"])
+    app.update_photo("foto-0002", None, "Skiing", "1975", ["Inge", "Snow"])
+    app.keep_scans(["foto-0002"], True)
+    folder = app.library.folder
+
+    def shown() -> dict:
+        shown = photos(app)
+        for photo in shown.values():
+            for file in [photo["master"], *photo["scans"], *photo["notes"]]:
+                file.pop("version")  # it may be a new file with the same picture
+                file.pop("bytes")
+        return shown
+
+    def pictures() -> dict:
+        return {path.name: images.read(path) for path in folder.glob("*.tif")}
+
+    before, seen = shown(), pictures()
+    app.merge(["foto-0001", "foto-0002"])
+    if not is_early:
+        wait(app)
+        assert names_and_scans(app) == {"foto-0001": 2}
+    [merged] = [event for event in app.events if event["key"] == "merged"]
+    app.undo(merged["undo"])
+    wait(app)
+    assert shown() == before
+    now = pictures()
+    assert now.keys() == seen.keys()
+    assert all(np.array_equal(now[name], seen[name]) for name in seen)
+    with pytest.raises(RequestError):
+        app.undo(merged["undo"])
+
+
+def test_does_not_take_a_photo_apart_that_was_described(app):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    app.merge(["foto-0001", "foto-0002"])
+    app.update_photo("foto-0001", note="Oma")
+    [merged] = [event for event in app.events if event["key"] == "merged"]
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(merged["undo"])
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 2} and state(app)["note"] == "Oma"
+
+
 def test_a_scan_added_to_the_wrong_photo_becomes_one(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

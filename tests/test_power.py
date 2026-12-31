@@ -83,6 +83,7 @@ CHANGES = {
     "delete a note": only(lambda app: app.delete_file("a", "a-note-1.tif")),
     "split": only(lambda app: app.split("a", "a-2.tif")),
     "merge": only(lambda app: app.merge(["a", "b"])),
+    "take apart": undone(lambda app: app.merge(["a", "b"])),
     "restore photos": undone(lambda app: app.delete_photos(["a", "b"])),
     "restore a scan": undone(lambda app: app.delete_file("a", "a-1.tif")),
     "restore a note": undone(lambda app: app.delete_file("a", "a-note-1.tif")),
