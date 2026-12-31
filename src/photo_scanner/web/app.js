@@ -1397,11 +1397,13 @@ function searchChanged() {
 
 // --- One photo --------------------------------------------------------------
 
-const stepButtons = (action) =>
+/** Only where there is another photo. */
+const stepButtons = (action, isThere) =>
   [
     ['previous', -1],
     ['next', 1],
   ]
+    .filter(([, offset]) => isThere(offset))
     .map(
       ([name, offset]) => `<button class="icon-button step ${name}" data-action="${action}"
         data-value="${offset}" title="${t(name)}" aria-label="${t(name)}">${icon(name)}</button>`,
@@ -1490,7 +1492,7 @@ function viewer(photo) {
       ${view.slot ? '' : remove}</div>
     <div class="stage">
       ${view.slot ? freePlace(view.slot, master ?? scans[0]) : image}
-      ${stepButtons('step')}
+      ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
       ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
@@ -1765,7 +1767,7 @@ function freshener() {
     </div>
     <div class="freshen ${help ? 'with-help' : ''}">
       <div class="stage ${picking ? 'picking' : ''}">${shown ? '' : busyBox(t('busy'))}
-        ${n > 1 ? stepButtons('freshen-step') : ''}</div>
+        ${stepButtons('freshen-step', (offset) => names[index + offset])}</div>
       ${
         help
           ? `<aside aria-label="${t('help')}" data-scroll="help">${texts.join('')}
@@ -3136,11 +3138,8 @@ function openTrash() {
 function nextPhoto(offset) {
   const { photos } = server;
   const from = photos.findIndex((photo) => photo.name === view.photo);
-  for (let n = 1; n <= photos.length; n++) {
-    const photo = photos[(from + n * offset + n * photos.length) % photos.length];
-    if (isFound(photo)) return photo.name;
-  }
-  return null;
+  const others = offset > 0 ? photos.slice(from + 1) : photos.slice(0, from).reverse();
+  return others.find(isFound)?.name;
 }
 
 /** Download the photos as JPG files, the browser asks where to save them if it is set so. */
@@ -3474,7 +3473,7 @@ const actions = {
     const { names } = view.dialog;
     view.dialog = null;
     view.selection.clear();
-    const next = names.includes(view.photo) ? nextPhoto(1) : null;
+    const next = names.includes(view.photo) ? (nextPhoto(1) ?? nextPhoto(-1)) : null;
     const done = await api('POST', 'photos/delete', { names });
     if (done !== undefined && next && !names.includes(next)) open(next);
   },
@@ -3556,8 +3555,8 @@ const actions = {
   'freshen-compare': () => {}, // works while it is held down
   async 'freshen-step'(offset) {
     const { edit } = view;
-    const { length } = edit.names;
-    edit.index = (edit.index + Number(offset) + length) % length;
+    if (!edit.names[edit.index + Number(offset)]) return;
+    edit.index += Number(offset);
     Object.assign(edit, { shown: null, original: null, suggested: null });
     render();
     if (edit.isAutomatic) await adjustAutomatically({ onlyBrightness: true });

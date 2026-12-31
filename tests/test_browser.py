@@ -431,6 +431,11 @@ def test_goes_on_after_deleting(app, page, album):
     expect(page.get_by_role("alertdialog")).to_contain_text("goes to the trash")
     page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
     expect(page.locator(".toolbar b")).to_have_text("foto-0003.tif")
+    page.get_by_role("button", name="Previous photo").click()
+    expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
+    expect(page.get_by_role("button", name="Previous photo")).to_have_count(0)
+    page.keyboard.press("ArrowLeft")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0001.tif")
 
 
 # --- One photo --------------------------------------------------------------------------
