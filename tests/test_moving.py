@@ -1,6 +1,7 @@
 """Photos can be moved to another folder, with everything that was deleted of them."""
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,29 @@ def test_moves_photos_and_takes_it_back(app):
     assert contents(app.library.folder) == before
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(last_undo(app))
+
+
+def test_many_photos_need_one_look_at_every_folder(app, monkeypatch):
+    names = [f"foto-{n:04}" for n in range(1, 31)]
+    for name in [*names, "Garden"]:
+        put(app, name, scans=1)
+        put(app, f"Oma/{name}", scans=1)
+    looks, list_files, take_names = [], app.library._list, app.library._taken
+    monkeypatch.setattr(app, "emit_photos", lambda: None)
+    for method, real in (("_list", list_files), ("_taken", take_names)):
+
+        def look(folder: str, *others: object, real: Callable = real) -> tuple:
+            looks.append(folder)
+            return real(folder, *others)
+
+        monkeypatch.setattr(app.library, method, look)
+    app.move([*names, "Garden"], "Oma")
+    assert max(looks.count(folder) for folder in ("", "Oma")) <= 3
+    assert set(album(app, "Oma")) == {
+        *(f"Oma/foto-{n:04}" for n in range(1, 61)),
+        *("Oma/Garden", "Oma/Garden (2)"),
+    }
+    assert all(len(files) == 4 for files in album(app, "Oma").values())
 
 
 def test_undo_knows_the_photos_and_not_their_names(app):

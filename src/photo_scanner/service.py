@@ -2937,7 +2937,7 @@ class Service:
             now = self._tell_time(photo, sidecar, before)
             try:
                 with self._change(masters=[new_name] if name in self._unfinished else []) as change:
-                    self.library.rename(change, photo, new_name, sidecar)
+                    self.library.rename(change, [(photo, new_name, sidecar)])
             except FileExistsError as error:  # for this drive they are the same
                 raise RequestError("name_exists", name=new_title) from error
             self._follow(name, new_name)
@@ -3567,20 +3567,21 @@ class Service:
 
         ``wanted`` are the names that they shall get. Returns their new names and their ids.
         """
-        photos = {name: self._photo(name) for name in names}
-        sidecars = {name: self.library.read_sidecar(photo) for name, photo in photos.items()}
-        moved: dict[str, tuple[str, str]] = {}
-        for name in names:
-            title = title_of(wanted[name] if wanted else name)
-            taken = [new_name for new_name, _ in moved.values()]
-            new_name = self.library.free_name(inside(folder, title), taken)
-            moved[name] = new_name, _identify(sidecars[name])
+        photos = {photo.name: photo for photo in self._photos(names)}
+        read = at_once(self.library.read_sidecar, photos.values())
+        sidecars = dict(zip(photos, read, strict=True))
+        titles = [title_of(wanted[name] if wanted else name) for name in names]
+        new_names = self.library.free_names([inside(folder, title) for title in titles])
+        ids = [_identify(sidecars[name]) for name in names]
+        moved = dict(zip(names, zip(new_names, ids, strict=True), strict=True))
         unfinished = [moved[name][0] for name in names if name in self._unfinished]
         with self._change("cannot_move", masters=unfinished) as change:
             new_keys, pictures = self._take_trash_along(change, folder, photos, sidecars, moved)
-            for name, photo in photos.items():
+            for name in photos:
                 self._rename_entries(sidecars[name], name, moved[name][0])
-                self.library.rename(change, photo, moved[name][0], sidecars[name])
+            self.library.rename(
+                change, [(photos[name], moved[name][0], sidecars[name]) for name in photos]
+            )
         for old, new, size, changed in pictures:
             with contextlib.suppress(OSError):
                 self.previews.followed(old, new, size, changed)

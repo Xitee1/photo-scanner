@@ -217,6 +217,9 @@ class Change:
         self.moves += moves
         self._discarded = {}
 
+    def start_with(self, there: dict[Path, bool]) -> None:
+        self._there |= there
+
     def is_there(self, path: Path) -> bool:
         """After everything that was asked for until now."""
         return self._there[path] if path in self._there else is_there(path)
@@ -311,10 +314,15 @@ class Changes:
         before, moves = Change(self._trash), []
         for folder in {path.parent for move in change.moves for path in move}:
             self._is_inside(folder / "file")
+        paths = list(dict.fromkeys(path for move in change.moves for path in move))
+        before.start_with(dict(zip(paths, at_once(is_there, paths), strict=True)))
         for old, new in change.moves:
             if before.is_there(new):
                 raise FileExistsError(errno.EEXIST, "File exists", str(new))
             before.move(old, new)
+        first = [path for path in paths if path not in {new for _, new in change.moves}]
+        where |= dict(zip(first, at_once(size_and_time, first), strict=True))
+        for old, new in change.moves:
             where[new] = where.pop(old, None) or size_and_time(old)
             moves.append([self._name(old), self._name(new), *where[new]])
         text = {

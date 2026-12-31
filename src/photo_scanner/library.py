@@ -24,7 +24,6 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from itertools import count
 from pathlib import Path
 
 from photo_scanner import sidecar
@@ -436,47 +435,85 @@ class Library:
         ]
         return inside(folder, f"{prefix}-{max(numbers, default=0) + 1:0{digits}d}")
 
-    def is_free(self, name: str, taken: Iterable[str] = (), without: Collection[Path] = ()) -> bool:
+    def is_free(self, name: str, without: Collection[Path] = ()) -> bool:
         """Whether a photo can get this name, with all of its files, and nothing else changes.
 
-        ``taken`` are names that are given away at the same moment, the files in ``without`` go.
+        The files in ``without`` go at the same moment.
         """
-        folder = self.folder / folder_of(name)
-        paths = [*folder.iterdir(), *(path for path in self.unsaved if path.parent == folder)]
-        images = {title_of(other).casefold() for other in taken}
-        sidecars = {title_of(owner).casefold() for owner in self.unsaved.values()}
+        return self._is_free(title_of(name), *self._taken(folder_of(name), without))
+
+    def _taken(self, folder: str, without: Collection[Path] = ()) -> tuple[set[str], set[str]]:
+        """The stems of all pictures in a folder, and the titles that sidecars belong to.
+
+        Not every file system tells small and capital letters apart, so they are all small here.
+        """
+        place = self.folder / folder
+        paths = [*place.iterdir(), *(path for path in self.unsaved if path.parent == place)]
+        images, sidecars = set(), {title_of(owner).casefold() for owner in self.unsaved.values()}
         for path in paths:
             if path in without:
                 continue
-            # Not every file system tells small and capital letters apart.
             if path.suffix.lower() in IMAGE_SUFFIXES:
                 images.add(path.stem.casefold())
             elif path.suffix.lower() == ".xmp":
                 sidecars.add(Path(path.stem).stem.casefold())
-        title = title_of(name).casefold()
+        return images, sidecars
+
+    @staticmethod
+    def _is_free(title: str, images: set[str], sidecars: set[str]) -> bool:
+        title = title.casefold()
         own = {title, f"{title}-1", f"{title}-note-1"}
         if own & images or title in sidecars:
             return False
+        start = (owner_of(title) or title).removesuffix("-note")  # the others stay as they are
+        images = {stem for stem in images if stem.startswith(start)}
+        sidecars = {stem for stem in sidecars if stem.startswith(start)}
         before, after = group(images, sidecars), group(images | own, sidecars)
         is_whole = all(after[stem][0] == title for stem in own)
         return is_whole and all(after[stem] == before[stem] for stem in images)
 
-    def free_name(self, name: str, taken: Collection[str] = ()) -> str:
-        """The name itself, or the next one that is free."""
-        if self.is_free(name, taken):
-            return name
-        if not self.is_short(title_of(name)):
+    def free_name(self, name: str, taken: Iterable[str] = ()) -> str:
+        """The name itself, or the next one that is free. ``taken`` are given away already."""
+        return self.free_names([name], taken)[0]
+
+    def free_names(self, names: list[str], taken: Iterable[str] = ()) -> list[str]:
+        """The same for many photos in one folder, with a single look at it."""
+        folder = folder_of(names[0])
+        images, sidecars = self._taken(folder)
+        images |= {title_of(other).casefold() for other in taken}
+        next_ones: dict[tuple[str, int], int] = {}
+        found = []
+        for title in map(title_of, names):
+            free = self._free_title(title, images, sidecars, next_ones)
+            images.add(free.casefold())
+            found.append(inside(folder, free))
+        return found
+
+    def _free_title(
+        self,
+        title: str,
+        images: set[str],
+        sidecars: set[str],
+        next_ones: dict[tuple[str, int], int],
+    ) -> str:
+        """``next_ones`` keeps the numbers from which to go on for the next photo."""
+        if self._is_free(title, images, sidecars):
+            return title
+        if not self.is_short(title):
             raise RequestError("invalid_name")
-        folder, title = folder_of(name), title_of(name)
         numbered = re.fullmatch(r"(.+)-(\d{3,})", title)
-        if numbered:
-            prefix, digits = numbered[1], len(numbered[2])
-            first = int(self.next_name(prefix, digits, folder).rpartition("-")[2])
-            titles = (f"{prefix}-{n:0{digits}d}" for n in count(first))
-        else:  # "name-2" would be the second scan of "name"
-            titles = (f"{title} ({n})" for n in count(2))
-        names = (inside(folder, other) for other in titles)
-        return next(other for other in names if self.is_free(other, taken))
+        prefix, digits = (numbered[1], len(numbered[2])) if numbered else (title, 0)
+        if (prefix, digits) not in next_ones:
+            pattern = re.compile(rf"{re.escape(prefix.casefold())}-(\d{{{digits},}})(?:-.*)?")
+            numbers = [int(match[1]) for stem in images if (match := pattern.fullmatch(stem))]
+            # "name-2" would be the second scan of "name"
+            next_ones[prefix, digits] = max(numbers, default=0) + 1 if numbered else 2
+        while True:
+            number = next_ones[prefix, digits]
+            next_ones[prefix, digits] += 1
+            free = f"{prefix}-{number:0{digits}d}" if numbered else f"{title} ({number})"
+            if self._is_free(free, images, sidecars):
+                return free
 
     @staticmethod
     def is_short(title: str) -> bool:
@@ -577,11 +614,15 @@ class Library:
             change.discard(old, is_version=not is_kept, by=place)
         change.add(temporary, place)
 
-    def rename(self, change: Change, photo: Photo, new_name: str, data: Sidecar) -> None:
-        """Rename all files of a photo, ``data`` is for its sidecar. The folder may be another."""
-        old, new = title_of(photo.name), title_of(new_name)
-        for path in photo.files:
-            if path != photo.sidecar:
-                change.move(path, self.path(new_name, new + path.name.removeprefix(old)))
-        image = photo.master and new + photo.master.name.removeprefix(old)
-        self.put_sidecar(change, new_name, data, photo.sidecar, image)
+    def rename(self, change: Change, renamed: Iterable[tuple[Photo, str, Sidecar]]) -> None:
+        """Rename all files of photos, with their new names and what their sidecars will say. The
+        folder may be another one."""
+        sidecars = []
+        for photo, new_name, data in renamed:
+            old, new = title_of(photo.name), title_of(new_name)
+            for path in photo.files:
+                if path != photo.sidecar:
+                    change.move(path, self.path(new_name, new + path.name.removeprefix(old)))
+            image = photo.master and new + photo.master.name.removeprefix(old)
+            sidecars.append((new_name, data, photo.sidecar, image))
+        self.put_sidecars(change, sidecars)

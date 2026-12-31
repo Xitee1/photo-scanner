@@ -51,7 +51,7 @@ def test_rename_keeps_all_files_together(library):
     touch(library, "foto-0001.tif", "foto-0001-1.tif", "foto-0001-note-1.tif")
     library.write_sidecar("foto-0001", {"note": "Oma"})
     with library.changes.begin() as change:
-        library.rename(change, library.photo("foto-0001"), "Käfer 1965", {"note": "Opa"})
+        library.rename(change, [(library.photo("foto-0001"), "Käfer 1965", {"note": "Opa"})])
     assert library.read_sidecar(library.photo("Käfer 1965")) == {"note": "Opa"}
     assert sorted(path.name for path in library.folder.iterdir()) == [
         ".photo-scanner",
