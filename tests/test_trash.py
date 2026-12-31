@@ -152,9 +152,12 @@ def test_part_of_a_separated_scan_is_only_taken_from_its_photo(app):
     photo = app.library.photo("b")
     sidecar = app.library.read_sidecar(photo)
     (entry,) = sidecar["scans"]
-    part = {"scanned": entry["scanned"], "position_mm": entry["position_mm"], "shape": [9, 10]}
+    info = photo.scans[1].stat()
+    known = [info.st_size, info.st_mtime_ns]
+    part = {"scanned": entry["scanned"], "position_mm": entry["position_mm"], "known": known}
     assert app._path_of_part(photo, sidecar, part) == photo.scans[1]
-    for change in ({"scanned": "later"}, {"position_mm": [9, 9]}, {"shape": [9, 11]}):
+    changed = {"known": [known[0] + 1, known[1]]}
+    for change in ({"scanned": "later"}, {"position_mm": [9, 9]}, changed):
         assert app._path_of_part(photo, sidecar, part | change) is None
     app._unsaved[photo.scans[1]] = None  # another scan is about to get this name
     assert app._path_of_part(photo, sidecar, part) is None
@@ -310,7 +313,7 @@ def test_note_does_not_come_back_to_the_place_of_a_new_one(app):
     put(app, "a")
     app.delete_file("a", "a-note-1.tif")
     new = app.library.folder / "a-note-1.png"
-    app.library.unsaved.add(new)  # is being saved, in another format
+    app.library.unsaved[new] = "a"  # is being saved, in another format
     app.undo(last_undo(app))
     assert (app.library.folder / "a-note-2.tif").exists()
     assert not (app.library.folder / "a-note-1.tif").exists()

@@ -229,6 +229,13 @@ def _get_key(response: Response) -> dict:
     return {"key": guard.KEY}
 
 
+@app.exception_handler(OSError)
+async def _disk_error(_: Request, error: OSError) -> JSONResponse:
+    """A folder cannot be reached or a disk is full. Then nothing was changed."""
+    log.warning("cannot change the files: %s", error)
+    return JSONResponse({"key": "not_changed", "params": {}}, status_code=409)
+
+
 @app.websocket("/api/events")
 async def _events(socket: WebSocket, folder: str | None = None) -> None:
     """Everything that happens, and the photos of the folder that the browser shows.

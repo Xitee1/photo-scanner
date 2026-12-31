@@ -5,19 +5,18 @@ the files and a list of what is needed to bring them back. Its id begins with th
 with the photos, like "Oma/Album 1/20261231-235959-123456".
 """
 
-import contextlib
 import logging
 import math
 import os
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
 
-from photo_scanner.settings import make_folder, write_text
+from photo_scanner.changes import Change
+from photo_scanner.settings import write_text
 
 log = logging.getLogger(__name__)
 
@@ -57,23 +56,6 @@ def _time_of(key: str) -> datetime | None:
         return None
 
 
-@contextlib.contextmanager
-def moved(places: list[tuple[Path, Path]]) -> Iterator[None]:
-    """Move files, all of them or none. They go back if what is done with them then fails."""
-    done = []
-    try:
-        for path, place in places:
-            if os.path.lexists(place):  # it would be overwritten without a word
-                raise FileExistsError(place)
-            path.rename(place)
-            done.append((path, place))
-        yield
-    except BaseException:
-        for path, place in reversed(done):
-            place.rename(path)
-        raise
-
-
 class Trash:
     def __init__(self, base: Path) -> None:
         self._base = base  # of the folders with photos
@@ -86,31 +68,33 @@ class Trash:
             raise FileNotFoundError(key)
         return trash / own_key
 
-    def put(self, files: list[Path], details: dict) -> str:
-        """Move files of one folder to its trash. The id that is returned brings them back."""
-        own_key = datetime.now().strftime(_TIME)
-        key = (files[0].parent.relative_to(self._base) / own_key).as_posix()
+    def put(self, change: Change, key: str, files: list[Path], details: dict) -> None:
+        """Move files of one folder to its trash, ``key`` from ``new_key`` brings them back."""
         folder = self._place(key)
         known = {path.name: path.stat() for path in files}
         known = {name: [info.st_size, info.st_mtime_ns] for name, info in known.items()}
-        make_folder(folder)
-        # This comes first. If the app ends in between, it tells what has to go back.
-        self._write(key, {**details, "files": known})
-        try:
-            with moved([(path, folder / path.name) for path in files]):
-                pass
-        except OSError:
-            self.remove(key)
-            raise
-        return key
+        change.make_folder(folder)
+        self._put_list(change, key, {**details, "files": known})
+        for path in files:
+            change.move(path, folder / path.name)
+
+    def new_key(self, folder: str) -> str:
+        own_key = datetime.now().strftime(_TIME)
+        return f"{folder}/{own_key}" if folder else own_key
+
+    def _put_list(self, change: Change, key: str, details: dict) -> None:
+        place = self._place(key) / _LIST
+        temporary = place.with_name(f".{_LIST}.new")
+        write_text(temporary, yaml.safe_dump(details, sort_keys=False, allow_unicode=True))
+        change.replace(temporary, place)
 
     def _write(self, key: str, details: dict) -> None:
         text = yaml.safe_dump(details, sort_keys=False, allow_unicode=True)
         write_text(self._place(key) / _LIST, text)
 
-    def add(self, key: str, details: dict) -> None:
+    def add(self, change: Change, key: str, details: dict) -> None:
         """Remember more about a deletion."""
-        self._write(key, self.details(key) | details)
+        self._put_list(change, key, self.details(key) | details)
 
     def details(self, key: str) -> dict:
         """What was given to ``put``. Raises FileNotFoundError if it is not there any more."""
@@ -124,10 +108,11 @@ class Trash:
             raise FileNotFoundError(name)
         return self._place(key) / name
 
-    def remove(self, key: str) -> None:
-        """Forget a deletion after its files are back."""
-        (self._place(key) / _LIST).unlink()
-        self._place(key).rmdir()
+    def remove(self, change: Change, key: str, *files: str) -> None:
+        """Forget a deletion because its files are back. ``files`` are those nobody needs."""
+        for path in (*(self.file(key, name) for name in files), self._place(key) / _LIST):
+            change.remove(path)
+        change.left.append(self._place(key))
 
     def keys(self, folder: str = "") -> list[str]:
         """The deletions in a folder, the newest first. Nothing else in there counts."""
@@ -177,7 +162,8 @@ class Trash:
     def erase(self, key: str) -> int:
         """Delete it forever. Only the files that were put there. Returns how many bytes."""
         deletion = self.deletion(key)
-        self.add(key, {"erased": True})  # goes on after a restart
+        # Goes on after a restart.
+        self._write(key, {**deletion.details, "erased": True})
         for name in deletion.files:
             self.file(key, name).unlink(missing_ok=True)
         (self._place(key) / _LIST).unlink()
@@ -186,37 +172,17 @@ class Trash:
         return deletion.size
 
     def tidy(self, key: str) -> None:
-        """Erase it if it has been here for too long, and bring back what was not finished."""
+        """Erase it if it has been here for too long and is still complete."""
         try:
             deletion = self.deletion(key)
+            files = deletion.files.items()
             if "erased" in deletion.details:
                 self.erase(key)
-            elif self._is_complete(deletion):
-                if datetime.now() - deletion.time > timedelta(DAYS):
-                    self.erase(key)
-            else:
-                self._take_back(deletion)
+            elif not all(self._is_there(self.file(key, name), size) for name, (size, _) in files):
+                log.warning("the deletion %s is not complete and is kept", key)
+            elif datetime.now() - deletion.time > timedelta(DAYS):
+                self.erase(key)
         except FileNotFoundError:
             pass  # it is nothing of ours
         except (OSError, yaml.YAMLError, ValueError, AttributeError) as error:
             log.warning("cannot tidy the deletion %s: %s", key, error)
-
-    def _is_complete(self, deletion: Deletion) -> bool:
-        files = deletion.files.items()
-        return all(self._is_there(self.file(deletion.key, name), size) for name, (size, _) in files)
-
-    def _take_back(self, deletion: Deletion) -> None:
-        """The app has ended while it moved the files, so some are still at their old places."""
-        folder = self._place(deletion.key).parent.parent
-        here = {
-            name
-            for name, (size, _) in deletion.files.items()
-            if self._is_there(self.file(deletion.key, name), size)
-        }
-        others = [(name, size) for name, (size, _) in deletion.files.items() if name not in here]
-        if not all(self._is_there(folder / name, size) for name, size in others):
-            log.warning("the deletion %s is not complete and is kept", deletion.key)
-            return
-        with moved([(self.file(deletion.key, name), folder / name) for name in sorted(here)]):
-            self.remove(deletion.key)
-        log.info("the deletion %s was not finished, all files are back", deletion.key)

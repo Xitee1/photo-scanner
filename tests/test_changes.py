@@ -49,7 +49,7 @@ def contents(base: Path) -> dict[str, str]:
 def write(change: Change, place: Path, text: str) -> None:
     temporary = place.with_name(f".{place.name}.new")
     settings.write_text(temporary, text)
-    change.put(temporary, place)
+    change.replace(temporary, place)
 
 
 def change_all(base: Path) -> None:

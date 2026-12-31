@@ -2858,7 +2858,12 @@ const actions = {
   'ask-merge'() {
     const names = [...view.selection].sort();
     const title = t('merge_title', { n: names.length, name: titleOf(names[0]) });
-    view.dialog = { kind: 'confirm', title, action: 'merge', names };
+    // A date that somebody has typed wins over one from a stamp, and only one can stay.
+    const photos = names.map((name) => server.photos.find((photo) => photo.name === name));
+    const typed = photos.filter((photo) => photo?.taken && !photo.stamped);
+    const [kept, ...lost] = [...new Set(typed.map(({ taken }) => dateText(taken)))];
+    const text = lost.length ? t('merge_dates', { kept, lost: lost.join(', ') }) : '';
+    view.dialog = { kind: 'confirm', title, text, action: 'merge', names };
   },
   merge() {
     const { names } = view.dialog;

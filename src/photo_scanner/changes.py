@@ -25,7 +25,7 @@ def _known(path: Path) -> tuple[int, int]:
     return info.st_size, info.st_mtime_ns
 
 
-def is_same(path: Path, size: int, time: int) -> bool:
+def is_unchanged(path: Path, size: int, time: int) -> bool:
     """Whether this is still the file that had this size and time."""
     try:
         own_size, own_time = _known(path)
@@ -57,12 +57,16 @@ class Change:
     def move(self, old: Path, new: Path) -> None:
         self.moves.append((old, new))
 
-    def put(self, file: Path, place: Path) -> None:
-        """Bring a new file to its place, instead of what the app has written there before."""
+    def add(self, file: Path, place: Path) -> None:
+        """Bring a new file to its place, which has to be free."""
         self.new.append(file)
+        self.move(file, place)
+
+    def replace(self, file: Path, place: Path) -> None:
+        """Bring a new file to its place, instead of what the app has written there before."""
         if self.is_there(place):
             self.remove(place)
-        self.move(file, place)
+        self.add(file, place)
 
     def remove(self, path: Path) -> None:
         """For files that the app can make again. All others belong into the trash."""
@@ -112,7 +116,7 @@ class Changes:
         self._write_down(change)
         try:
             for old, new in change.moves:
-                if os.path.lexists(new):
+                if os.path.lexists(new) and not self._is_only_other_case(old, new):
                     raise FileExistsError(17, "File exists", str(new))
                 old.rename(new)
             self._begun.rename(self._done)
@@ -125,6 +129,11 @@ class Changes:
             self.finish()
         except OSError as error:  # only old files are left
             log.warning("cannot clean up after a change: %s", error)
+
+    @staticmethod
+    def _is_only_other_case(old: Path, new: Path) -> bool:
+        """Some drives do not tell "garden" from "Garden"."""
+        return str(old).casefold() == str(new).casefold() and old.samefile(new)
 
     def _write_down(self, change: Change) -> None:
         known: dict[Path, tuple[int, int]] = {}
@@ -152,7 +161,7 @@ class Changes:
         if self._done.exists():
             text = json.loads(self._done.read_text(encoding="utf-8"))
             for name, *known in text["old"]:
-                if is_same(self._base / name, *known):
+                if is_unchanged(self._base / name, *known):
                     (self._base / name).unlink()
             for name in text["left"]:
                 with contextlib.suppress(OSError):  # there is something else in it
@@ -180,7 +189,7 @@ class Changes:
         for old, new, *known in reversed(moves):
             if os.path.lexists(old):
                 continue
-            if is_same(new, *known):
+            if is_unchanged(new, *known):
                 new.rename(old)
             else:  # somebody else has changed it meanwhile
                 log.warning("cannot find %s to bring it back to %s", new, old)

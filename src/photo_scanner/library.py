@@ -15,10 +15,13 @@ One photo consists of these files:
 import contextlib
 import os
 import re
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 
 from photo_scanner import sidecar
+from photo_scanner.changes import Change, Changes
 from photo_scanner.errors import RequestError
 from photo_scanner.settings import FORBIDDEN, make_folder, own
 from photo_scanner.sidecar import Sidecar
@@ -76,12 +79,13 @@ class Library:
     def __init__(self, folder: Path, suffix: str) -> None:
         self.folder = folder  # the base
         self.suffix = suffix  # of new files
-        self.unsaved: set[Path] = set()  # belong to a photo already, but are not written yet
+        self.unsaved: dict[Path, str] = {}  # files that are not written yet, and their photos
         folder.mkdir(parents=True, exist_ok=True)
         if folder.stat().st_uid == 0:  # also if Docker has made it
             with contextlib.suppress(OSError):  # not every file system knows owners
                 own(folder)
         self.trash = Trash(folder)
+        self.changes = Changes(folder)
 
     def is_folder(self, folder: str) -> bool:
         """Whether there is a folder that may be shown. Links could lead anywhere."""
@@ -137,7 +141,7 @@ class Library:
         sidecars: dict[str, Path] = {}
         paths = sorted((self.folder / folder).iterdir()) if self.is_folder(folder) else []
         for path in paths:
-            if not _is_shown(path.name) or not path.is_file():
+            if not _is_shown(path.name) or path.is_symlink() or not path.is_file():
                 continue
             if path.suffix.lower() in IMAGE_SUFFIXES:
                 images[path.stem] = path
@@ -146,11 +150,12 @@ class Library:
 
         unsaved = [path for path in sorted(self.unsaved) if path.parent == self.folder / folder]
         images |= {path.stem: path for path in unsaved}
+        known = {*images, *sidecars, *(title_of(self.unsaved[path]) for path in unsaved)}
         photos: dict[str, Photo] = {}
         for stem, path in images.items():
             part = _PART.match(stem)
             # "foto-12" is only a scan if there is a photo called "foto".
-            if part and (part["name"] in images or part["name"] in sidecars):
+            if part and part["name"] in known:
                 photo = photos.setdefault(part["name"], Photo(part["name"]))
                 group = photo.notes if part["note"] else photo.scans
                 group[int(part["number"])] = path
@@ -177,12 +182,47 @@ class Library:
 
     def next_name(self, prefix: str, digits: int, folder: str = "") -> str:
         pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)(?:[-.].*)?$")
+        unsaved = [path.name for path in self.unsaved if path.parent == self.folder / folder]
+        names = [*(path.name for path in (self.folder / folder).iterdir()), *unsaved]
         numbers = [
             int(match[1])
-            for path in (self.folder / folder).iterdir()
-            if (match := pattern.match(path.name)) and len(match[1]) >= digits
+            for name in names
+            if (match := pattern.match(name)) and len(match[1]) >= digits
         ]
         return inside(folder, f"{prefix}-{max(numbers, default=0) + 1:0{digits}d}")
+
+    def is_free(self, name: str, taken: Iterable[str] = (), without: Collection[Path] = ()) -> bool:
+        """Whether a photo can get this name without touching any other file.
+
+        ``taken`` are names that are given away at the same moment, the files in ``without`` go.
+        """
+        folder = self.folder / folder_of(name)
+        paths = [*folder.iterdir(), *(path for path in self.unsaved if path.parent == folder)]
+        # Not every file system tells small and capital letters apart.
+        stems = {title_of(other).casefold() for other in taken}
+        for path in paths:
+            image = Path(path.stem) if path.suffix.lower() == ".xmp" else path
+            if path not in without and image.suffix.lower() in IMAGE_SUFFIXES:
+                stems.add(image.stem.casefold())
+        groups = {part["name"] for stem in stems if (part := _PART.match(stem))}
+        title = title_of(name).casefold()
+        part = _PART.match(title)  # "foto-12" would become a scan of "foto"
+        return title not in stems | groups and not (part and part["name"] in stems)
+
+    def free_name(self, name: str, taken: Collection[str] = ()) -> str:
+        """The name itself, or the next one that is free."""
+        if self.is_free(name, taken):
+            return name
+        folder, title = folder_of(name), title_of(name)
+        numbered = re.fullmatch(r"(.+)-(\d{3,})", title)
+        if numbered:
+            prefix, digits = numbered[1], len(numbered[2])
+            first = int(self.next_name(prefix, digits, folder).rpartition("-")[2])
+            titles = (f"{prefix}-{n:0{digits}d}" for n in count(first))
+        else:  # "name-2" would be the second scan of "name"
+            titles = (f"{title} ({n})" for n in count(2))
+        names = (inside(folder, other) for other in titles)
+        return next(other for other in names if self.is_free(other, taken))
 
     def read_sidecar(self, photo: Photo) -> Sidecar:
         return sidecar.read(photo.sidecar) if photo.sidecar else {}
@@ -196,15 +236,27 @@ class Library:
         if photo.sidecar and photo.sidecar != path:
             photo.sidecar.unlink()
 
-    def rename(self, photo: Photo, new_name: str) -> list[tuple[Path, Path]]:
-        """Rename all files of a photo, the sidecar has to be written afterwards.
+    def put_sidecar(
+        self, change: Change, name: str, data: Sidecar, old: Path | None, image: str | None = None
+    ) -> None:
+        """Write a sidecar as a part of a change.
 
-        The photo stays in its folder. Returns the old and the new path of every file.
+        ``old`` is the one until now, wherever it is. ``image`` is the name of the master then.
         """
-        if new_name in self.photos(folder_of(new_name)):
-            raise FileExistsError(new_name)
+        place = self.path(name, f"{image or title_of(name) + self.suffix}.xmp")
+        if old and old != place and change.is_there(place):  # there are two for this photo
+            place = old
+        temporary = place.with_name(f".{place.name}.new")
+        sidecar.write(temporary, data, old)
+        if old:
+            change.remove(old)
+        change.add(temporary, place)
+
+    def rename(self, change: Change, photo: Photo, new_name: str, data: Sidecar) -> None:
+        """Rename all files of a photo in its folder, ``data`` is for its sidecar."""
         old, new = title_of(photo.name), title_of(new_name)
-        moves = [(path, path.with_name(new + path.name.removeprefix(old))) for path in photo.files]
-        for path, new_path in moves:
-            path.rename(new_path)
-        return moves
+        for path in photo.files:
+            if path != photo.sidecar:
+                change.move(path, path.with_name(new + path.name.removeprefix(old)))
+        image = photo.master and new + photo.master.name.removeprefix(old)
+        self.put_sidecar(change, new_name, data, photo.sidecar, image)

@@ -47,8 +47,10 @@ def test_next_name_counts_on(library):
 
 def test_rename_keeps_all_files_together(library):
     touch(library, "foto-0001.tif", "foto-0001-1.tif", "foto-0001-note-1.tif")
-    touch(library, "foto-0001.tif.xmp")
-    library.rename(library.photos()["foto-0001"], "Käfer 1965")
+    library.write_sidecar("foto-0001", {"note": "Oma"})
+    with library.changes.begin() as change:
+        library.rename(change, library.photo("foto-0001"), "Käfer 1965", {"note": "Opa"})
+    assert library.read_sidecar(library.photo("Käfer 1965")) == {"note": "Opa"}
     assert sorted(path.name for path in library.folder.iterdir()) == [
         "Käfer 1965-1.tif",
         "Käfer 1965-note-1.tif",

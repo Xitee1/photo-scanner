@@ -81,6 +81,7 @@ class MasterEntry(TypedDict, total=False):
     size_mm: list[float]
     color: str
     depth: int
+    bytes: int  # another size tells that somebody else has changed the file
 
 
 class ScanEntry(TypedDict, total=False):

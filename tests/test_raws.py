@@ -266,12 +266,9 @@ def test_restoring_can_be_tried_again(app, monkeypatch):
     delete(app, "a", "b", "c")
     raws = last_undo(app)
     monkeypatch.setattr(Path, "rename", fail)
-    app.undo(raws)
-    assert {name: photo["raws"] for name, photo in photos(app).items()} == {
-        "a": "ready",
-        "b": "gone",  # nothing is there by half
-        "c": "ready",
-    }
+    with pytest.raises(RequestError, match="cannot_restore"):
+        app.undo(raws)
+    assert {photo["raws"] for photo in photos(app).values()} == {"gone"}  # all of them or none
     monkeypatch.setattr(Path, "rename", rename)
     app.undo(raws)
     assert files(app) == before and not app.trash_state("")
@@ -279,7 +276,7 @@ def test_restoring_can_be_tried_again(app, monkeypatch):
     monkeypatch.setattr(Path, "rename", fail)
     with pytest.raises(RequestError, match="cannot_restore"):
         app.undo(last_undo(app))
-    assert list(photos(app)) == ["a"]
+    assert not photos(app)
     monkeypatch.setattr(Path, "rename", rename)
     app.undo(last_undo(app))
     assert files(app) == before and not app.trash_state("")
