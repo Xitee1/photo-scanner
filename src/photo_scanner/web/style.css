@@ -1050,14 +1050,11 @@ input[type='range'] {
   background: var(--error);
   color: var(--surface);
 }
-.item.locked .thumb {
+.item.locked .open {
   opacity: 0.5;
 }
 .item.locked .open {
   cursor: default;
-}
-.name .reason {
-  color: var(--error);
 }
 .tidying {
   padding: 4px 20px 0;
@@ -1304,22 +1301,19 @@ input[type='range'] {
   width: 18px;
   height: 18px;
 }
-.name {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 4px 2px 0;
-  height: 20px;
-}
 .item > .caption {
   height: 16px;
-  padding: 4px 2px 0;
+  padding: 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.item > .caption + .caption {
-  padding-top: 0;
+.item > .name {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 21px;
+  padding-top: 4px;
 }
 .replaces {
   margin: -8px 0 14px;

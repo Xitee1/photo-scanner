@@ -799,8 +799,8 @@ function gridItem(photo) {
 }
 
 const caption = (title, { note = '', taken = '' } = {}) =>
-  `<div class="name caption"><span title="${escape(note)}">${title}</span></div>
-    <div class="caption">${dateText(taken)}</div>`;
+  `<div class="name caption"><span title="${[title, escape(note)].filter(Boolean).join('\n')}">${title}</span></div>
+    <div class="caption" title="${dateText(taken)}">${dateText(taken)}</div>`;
 
 // --- Turning ----------------------------------------------------------------
 
@@ -1254,10 +1254,9 @@ function reviewItem(photo) {
               ${icon(isChosen ? 'checkCircle' : 'circle')}</button>`
           : ''
       }
+      ${isReady || isKept ? '' : `<div class="to-check">${icon('warning')}<span>${t(`raws_${raws}`)}</span></div>`}
     </div>
-    <div class="name caption"><span>${title}</span>${
-      isReady || isKept ? '' : `<span class="reason">${t(`raws_${raws}`)}</span>`
-    }<span class="spacer"></span>
+    <div class="name caption"><span title="${title}">${title}</span><span class="spacer"></span>
       ${iconButton('keep-photo', isKept ? 'pinned' : 'pin', t('keep_scans'), `${id} aria-pressed="${isKept}"`)}
     </div>`;
   const style = `${isChosen ? 'selected' : ''} ${isReady ? '' : 'locked'}`;
