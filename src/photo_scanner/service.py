@@ -1989,7 +1989,8 @@ class Service:
     def _other_scan(self, name: str, path: Path) -> Scan | None:
         """Shows what the photo looks like without the scan that is separated."""
         photo = self.library.photo(name)
-        entries = {entry["file"]: entry for entry in self.library.read_sidecar(photo)["scans"]}
+        scans = self.library.read_sidecar(photo).get("scans", [])
+        entries = {entry["file"]: entry for entry in scans}
         for other in self.library.saved_scans(name).values():
             if other != path and entries.get(other.name, {}).get("used"):
                 return self._small(images.read(other), entries[other.name])

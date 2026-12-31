@@ -1059,27 +1059,26 @@ def set_time(path: Path, nanoseconds: int) -> os.stat_result:
 
 
 def test_tells_when_the_next_photo_can_be_placed(app):
-    ready = []
+    ready, phases, is_placed = [], ["idle"], []
 
     def follow(event: dict) -> None:
-        if event.get("phase") == "idle" and "ready" in event:
-            ready.append(event["ready"])
-        if event.get("phase") == "returning" and is_placed:
+        phase = event.get("phase", phases[-1])
+        if phase != phases[-1]:
+            phases.append(phase)
+            if phase == "idle":
+                ready.append(event["ready"])
+        if phase == "returning" and is_placed:
             is_placed.pop()
             app.request(Request("photo"))
 
-    app.emit, is_placed = follow, []
+    app.emit = follow
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
-    assert set(ready) == {True}
-    ready.clear()
-    is_placed.append(True)  # another scan was started while the carriage moves back
+    is_placed.append(True)  # another scan is started while the carriage moves back
     scan(app, "photo")
-    assert list(dict.fromkeys(ready)) == [False, True]
-    ready.clear()
     app.scanner.on_line = app.stop
     scan(app, "photo")
-    assert set(ready) == {False}
+    assert ready == [True, False, True, False]
 
 
 def test_colour_matrix_is_kept_with_the_scans(app):
@@ -1359,3 +1358,13 @@ def test_does_not_separate_a_single_photo(app):
     wait(app)
     assert app.events[-1]["key"] == "only_one_photo"
     assert files(app) == before
+
+
+def test_separates_a_scan_that_was_copied_into_the_folder(app):
+    glass = lay_out((draw_photo(), 80, 60, 1), (draw_photo(seed=7), 82, 111, 2), dpi=DPI)
+    path = app.library.folder / "found-1.tif"
+    images.write(path, (glass[400:1700, 500:1500] * 65535).astype(np.uint16), (DPI, DPI), "tiff")
+    images.write(path.with_name("found.tif"), np.zeros((9, 9, 3), np.uint8), None, "tiff")
+    app.separate("found", path.name)
+    wait(app)
+    assert [len(photo["scans"]) for photo in app.photos_state()["photos"]] == [1, 1]
