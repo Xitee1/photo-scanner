@@ -39,6 +39,9 @@ Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a pictu
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
 LIVE = "/api/scanner/live.jpg"
+PAUSE = 5  # seconds until the folders are watched again after a failure
+
+log = logging.getLogger(__name__)
 
 
 class NoteBody(BaseModel):
@@ -151,33 +154,52 @@ def _watched() -> set[Path]:
     return paths
 
 
-async def _watch_folders() -> None:
+async def _watch_folders(has_ended: asyncio.Event) -> None:
     """Show changes that other programs make in the folders."""
-    while True:
-        service.library.folder.mkdir(parents=True, exist_ok=True)
-        paths, stop = await asyncio.to_thread(_watched), asyncio.Event()
+    is_failing = False
+    while not has_ended.is_set():
+        try:
+            async for _ in _watch(has_ended):
+                if is_failing:
+                    log.info("The folders are watched again")
+                is_failing = False
+        except Exception as error:  # the folder may be on a NAS that comes back later
+            if not is_failing:
+                log.warning("Cannot watch the folders: %s", error)
+            is_failing = True
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(has_ended.wait(), PAUSE)
 
-        async def others(paths: set[Path] = paths, stop: asyncio.Event = stop) -> None:
-            while await asyncio.to_thread(_watched) == paths:
-                await asyncio.sleep(1)
-            stop.set()
 
-        check = asyncio.create_task(others())
-        async for changes in awatch(*paths, stop_event=stop, recursive=False):
-            if any(not Path(path).name.startswith(".") for _, path in changes):
+async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
+    """Watch the folders that are open now, until these are others."""
+    service.library.folder.mkdir(parents=True, exist_ok=True)
+    paths = await asyncio.to_thread(_watched)
+    # It also comes back every second without changes.
+    options = {"recursive": False, "rust_timeout": 1000, "yield_on_timeout": True}
+    has_begun = False
+    async with contextlib.aclosing(awatch(*paths, stop_event=has_ended, **options)) as watch:
+        async for changes in watch:
+            is_changed = any(not Path(path).name.startswith(".") for _, path in changes)
+            if is_changed or not has_begun:  # something may have changed before it was watched
                 await asyncio.to_thread(service.emit_photos)
-        check.cancel()
+            has_begun = True
+            yield
+            if await asyncio.to_thread(_watched) != paths:
+                return
 
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     events.loop = asyncio.get_running_loop()
     service.start()
-    watcher = asyncio.create_task(_watch_folders())
+    has_ended = asyncio.Event()
+    watcher = asyncio.create_task(_watch_folders(has_ended))
     yield
-    watcher.cancel()
+    has_ended.set()  # cancelling the task would take five seconds
     # When this process is gone, the container kills all others at once.
     await asyncio.to_thread(service.close)
+    await asyncio.wait([watcher], timeout=1)
 
 
 app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)

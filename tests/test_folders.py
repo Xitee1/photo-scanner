@@ -434,7 +434,6 @@ def test_every_window_gets_its_folder(app, web):
         made = web.post("/api/folders", json={"folder": "A", "name": "Album 1"})
         assert made.json() == {"folder": "A/Album 1"}
         (app.library.folder / "B").rmdir()
-        app.emit_photos()
         while (state := photos_of(first))["nearest"] == "B":
             pass
         assert (state["folder"], state["nearest"]) == ("B", "")

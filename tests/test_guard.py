@@ -1,29 +1,16 @@
 """Other web pages may neither use the app nor read from it, every usual way to it still works."""
 
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from photo_scanner import guard
-from tests import test_service
+from tests import test_folders, test_service
 
-app = test_service.app  # the fixture
+app = test_service.app  # the fixtures
+web = test_folders.web
 
 EVIL = {"Origin": "https://evil.example"}
-
-
-@pytest.fixture
-def web(app, monkeypatch):
-    module = importlib.import_module("photo_scanner.app")
-    app.emit = module.events.emit
-    app.start = lambda: None  # it would look for scanners
-    app.scanner.set_app_is_open = lambda is_open: None
-    app.scanner.close = lambda: None
-    monkeypatch.setattr(module, "service", app)
-    with TestClient(module.app, base_url="http://localhost:8330") as client:
-        yield client
 
 
 def can_connect(web: TestClient, path: str = "/api/events", **headers: str) -> bool:
