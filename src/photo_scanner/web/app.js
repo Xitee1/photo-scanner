@@ -23,6 +23,7 @@ const view = {
   glass: false, // the glass is shown in the main area
   edit: null,
   selection: new Set(),
+  anchor: null, // the photo that was chosen last, a range begins there
   kind: 'photo',
   noted: undefined, // the open photo as the server knows it
   dialog: null,
@@ -2313,12 +2314,18 @@ const actions = {
     chooseSlot(kind);
   },
 
-  open(name) {
-    if (view.selection.size) actions.pick(name);
+  open(name, event) {
+    if (view.selection.size) actions.pick(name, event);
     else open(name);
   },
-  pick(name) {
-    if (!view.selection.delete(name)) view.selection.add(name);
+  pick(name, { shiftKey } = {}) {
+    const names = server.photos.filter(isFound).map((photo) => photo.name);
+    const [from, to] = [names.indexOf(view.anchor), names.indexOf(name)];
+    if (shiftKey && view.selection.size && from >= 0) {
+      const range = names.slice(Math.min(from, to), Math.max(from, to) + 1);
+      for (const other of range) view.selection.add(other);
+    } else if (!view.selection.delete(name)) view.selection.add(name);
+    view.anchor = name;
   },
   'clear-selection': () => view.selection.clear(),
   'clear-search'() {
@@ -2571,7 +2578,7 @@ document.addEventListener('click', async (event) => {
   if (event.target.matches('.chips')) $('input', event.target).focus();
   const target = event.target.closest('[data-action]');
   if (!target || target.disabled) return;
-  await actions[target.dataset.action](target.dataset.value);
+  await actions[target.dataset.action](target.dataset.value, event);
   render();
 });
 
