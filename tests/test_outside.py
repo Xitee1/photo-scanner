@@ -143,6 +143,8 @@ def use_app(port: int) -> None:
         quality = {"dpi_x": 100, "dpi_y": 100, "color": "color", "depth": 8}
         api(port, "PUT", "api/scanner/settings", {"photo": quality, "note": quality})
         api(port, "POST", "api/scans", {"kind": "photo"})
+        wait(lambda: state["scanner"]["question"])  # the picture of this scanner fills the glass
+        api(port, "POST", "api/scans/anyway", {"question": state["scanner"]["question"]["id"]})
         wait(lambda: state["photos"]["photos"] and is_idle())
         api(port, "POST", "api/scans", {"kind": "note", "photo": "foto-0001"})
         wait(lambda: state["photos"]["photos"][0]["notes"] and is_idle())
