@@ -127,6 +127,7 @@ COMPARING_SECONDS = 8  # to find out what was scanned already, the carriage need
 PATIENCE = 60  # seconds that recognising a scan waits for memory at most
 SAME_ANGLE, SAME_CROP_MM = 0.1, 0.3  # differences that are not worth another master
 SPOT_MM = 1  # that are measured at most when a colour is picked
+DIRECT_DPI = 400  # up to which a note is found in its own scan
 SEARCH_SHARE = 0.15  # of the progress, the rest is for the scans
 TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
 
@@ -1230,18 +1231,18 @@ class Service:
         return state | {
             "capabilities": asdict(profile.capabilities),
             "scanner_settings": profile.settings.model_dump(),
-            "estimates": {kind: self._estimate(self._options(kind)) for kind in ("photo", "note")},
+            "estimates": {kind: self._estimate(kind) for kind in ("photo", "note")},
         }
 
-    def _estimate(self, options: ScanSettings) -> dict:
+    def _estimate(self, kind: str) -> dict:
+        options = self._options(kind)
         width, height = (side + 2 * self.settings.margin for side in TYPICAL_PHOTO)
         times, preview = self.profile.times, self._preview_dpi
-        seconds = _sum(
-            [
-                times.scan((preview, preview), self.profile.glass.height),
-                times.scan((options.dpi_x, options.dpi_y), height),
-            ]
-        )
+        dpi, whole = (options.dpi_x, options.dpi_y), self.profile.glass.height
+        if self._is_direct(kind, options):
+            seconds = times.scan(dpi, whole)
+        else:
+            seconds = _sum([times.scan((preview, preview), whole), times.scan(dpi, height)])
         samples = (width * options.dpi_x) * (height * options.dpi_y) / MM_PER_INCH**2
         size = samples * (3 if options.color == "color" else 1) * options.depth / 8
         return {
@@ -1760,8 +1761,29 @@ class Service:
         color, depth = scanner.colors[0], max(scanner.depths)
         return self._scan(self.profile.glass, dpi, color, depth, progress)
 
+    @staticmethod
+    def _is_direct(kind: str, options: ScanSettings) -> bool:
+        """Whether the glass is scanned only once. For few dpi a search before takes longer."""
+        return kind == "note" and max(options.dpi_x, options.dpi_y) <= DIRECT_DPI
+
+    def _scan_note(self, options: ScanSettings, linear: bool) -> tuple[np.ndarray, Seen]:
+        """The whole glass as the note is wanted, and what is found in it."""
+
+        def progress(fraction: float) -> None:
+            self._done = max(self._done, fraction)
+
+        glass, dpi = self.profile.glass, (options.dpi_x, options.dpi_y)
+        samples = self._scan(glass, dpi, options.color, options.depth, progress)
+        size = (
+            round(side / MM_PER_INCH * self._preview_dpi) for side in (glass.width, glass.height)
+        )
+        return samples, self._look_at(images.resize(samples, *size), linear)
+
     def _search(self, linear: bool) -> Seen:
-        preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
+        return self._look_at(self._scan_glass(SEARCH_SHARE), linear)
+
+    def _look_at(self, samples: np.ndarray, linear: bool) -> Seen:
+        preview = images.samples_to_srgb(samples, linear)
         prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
         return Seen(preview, prints, self.profile.id)
 
@@ -1769,7 +1791,11 @@ class Service:
         options = self._options(request.kind)
         started = _now()
         linear = self.profile.capabilities.linear
-        seen = request.seen or self._search(linear)
+        if is_direct := self._is_direct(request.kind, options):
+            self._set_status("scanning", kind=request.kind, photos=1)
+            whole, seen = self._scan_note(options, linear)
+        else:
+            seen = request.seen or self._search(linear)
         preview, prints = seen.preview, seen.prints
         if not prints:
             raise RequestError("nothing_found")
@@ -1790,20 +1816,25 @@ class Service:
             found = [photo for photo in found if photo not in seen.left_out]
         if request.photo or request.after:
             found = [self._choose(request, preview, wanted)]
-        self.live.wait_for(found)
+        if not is_direct:
+            self.live.wait_for(found)
 
         groups = finding.passes(found, 2 * margin)
         areas = [self._bounds([wanted[photo] for photo in group]) for group in groups]
         dpi = options.dpi_x, options.dpi_y
-        self._set_status("scanning", kind=request.kind, photos=len(found))
+        if not is_direct:
+            self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         run: list[str] = []
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
             self._recognising.submit(lambda: recent.extend(self._recent_photos(request.folder)))
         for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
             self._check_safe()
-            progress = self._progress(areas, index)
-            samples = self._scan(area, dpi, options.color, options.depth, progress)
+            if is_direct:
+                samples = _cut(whole, glass, area, dpi).copy()  # the rest is not kept
+            else:
+                progress = self._progress(areas, index)
+                samples = self._scan(area, dpi, options.color, options.depth, progress)
             for photo in sorted(group, key=lambda p: p.left):
                 place = wanted[photo]
                 part = images.samples_to_srgb(_cut(samples, area, place, dpi), linear)

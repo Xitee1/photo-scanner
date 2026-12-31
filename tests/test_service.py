@@ -640,6 +640,68 @@ def test_time_is_learned(app):
     assert app.settings_state()["estimates"]["photo"]["seconds"] is None
 
 
+def scan_note(app: Service, monkeypatch, **quality: object) -> tuple[list[Area], dict, np.ndarray]:
+    """Scan a note. Returns the areas that the scanner has read, its entry and its picture."""
+    settings = app.profile.settings
+    note = settings.note.model_copy(update=quality)
+    app.update_scanner_settings(settings.model_copy(update={"note": note}))
+    areas, read = [], app.scanner.scan
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            app.scanner, "scan", lambda area, *a, **k: (areas.append(area), read(area, *a, **k))[1]
+        )
+        scan(app, "note", "foto-0001")
+    entry = state(app)["notes"][-1]
+    return areas, entry, images.read(app.library.folder / entry["file"])
+
+
+@pytest.mark.parametrize("color", ["color", "gray"])
+def test_a_note_with_few_dpi_is_scanned_only_once(app, monkeypatch, color):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    slip, other = draw_photo(90, 60, seed=4), draw_photo(40, 30, seed=5)
+    lay_together(app, (slip, 90, 80, 3), (other, 60, 200, 0))  # only the larger one is meant
+    once, entry, picture = scan_note(app, monkeypatch, color=color)
+    assert once == [app.profile.glass]
+    monkeypatch.setattr(service, "DIRECT_DPI", 0)
+    twice, before, wanted = scan_note(app, monkeypatch)
+    assert len(twice) == 2 and picture.shape == pytest.approx(wanted.shape, abs=8)
+    changing = {"file", "number", "version", "bytes", "scanned"}
+    kept = [{k: v for k, v in one.items() if k not in changing} for one in (entry, before)]
+    assert kept[0] == kept[1]
+    small = [cv2.resize(one, (60, 40), interpolation=cv2.INTER_AREA) for one in (picture, wanted)]
+    assert np.corrcoef(small[0].ravel(), small[1].ravel())[0, 1] > 0.98
+
+
+def test_a_note_with_more_dpi_is_searched_first(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    areas, *_ = scan_note(app, monkeypatch, dpi_x=600)  # the higher one counts
+    assert len(areas) == 2 and areas[1] != areas[0] == app.profile.glass
+
+
+def test_scanning_a_note_once(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    seen = []
+    app.scanner.on_line = lambda: seen.append(app.scanner_state())
+    scan(app, "note", "foto-0001")
+    assert {one["phase"] for one in seen} == {"scanning"}
+    done = [one["done"] for one in seen]
+    assert all(before < after for before, after in pairwise(done)) and done[-1] == pytest.approx(1)
+    times = app.profile.times
+    seconds = app.settings_state()["estimates"]["note"]["seconds"]
+    assert seconds == round(times.scan((300, 300), app.profile.glass.height))
+
+    app.scanner.on_line = app.stop
+    scan(app, "note", "foto-0001")
+    assert app.events[-1]["key"] == "stopped" and len(state(app)["notes"]) == 1
+    app.scanner.on_line = lambda: None
+    lay_together(app)
+    scan(app, "note", "foto-0001")
+    assert troubles(app) == ["nothing_found"] and len(state(app)["notes"]) == 1
+
+
 def test_buttons(app):
     app.scanner.lay(draw_photo(), 2)
     for name in ("4", "3"):  # not known, nothing to add a note to
