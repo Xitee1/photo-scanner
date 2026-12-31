@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import os
 import threading
@@ -38,6 +39,10 @@ from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks
 from photo_scanner.usual import is_remote
 
 WEB = Path(__file__).parent / "web"
+# Another one after an update that has changed the page
+PAGE = hashlib.sha256(
+    b"".join(path.read_bytes() for path in sorted(WEB.rglob("*")) if path.is_file())
+).hexdigest()[:16]
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
@@ -281,9 +286,12 @@ def _get_health() -> JSONResponse:
 
 @app.get("/api/key")
 def _get_key(response: Response) -> dict:
-    """What the page of the app sends with its requests. Others cannot read this."""
+    """What the page of the app sends with its requests. Others cannot read this.
+
+    It also learns whether it is still the page that belongs to the app.
+    """
     response.headers["Cache-Control"] = "no-store"
-    return {"key": guard.KEY}
+    return {"key": guard.KEY, "page": PAGE}
 
 
 @app.exception_handler(OSError)
@@ -690,7 +698,17 @@ def _get_file(file: str) -> Response:
     return FileResponse(path)
 
 
-app.mount("/", StaticFiles(directory=WEB, html=True))
+class PageFiles(StaticFiles):
+    """The browser asks every time whether its files are still right, so that no old page is shown
+    after an update."""
+
+    def file_response(self, *args: object, **options: object) -> Response:
+        response = super().file_response(*args, **options)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/", PageFiles(directory=WEB, html=True))
 
 
 def quieten(record: logging.LogRecord) -> bool:

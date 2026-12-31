@@ -150,3 +150,11 @@ def test_own_names_can_be_allowed(web, monkeypatch):
     assert not can_open(web, Host="other.example.com")
     monkeypatch.setattr(guard, "ALLOWED", {"*"})
     assert can_open(web, Host="other.example.com")
+
+
+def test_browsers_ask_every_time_for_the_files_of_the_page(web):
+    for path in ("/", "/app.js", "/icons.js", "/style.css", "/locales/de.json"):
+        answer = web.get(path)
+        assert answer.headers["cache-control"] == "no-cache"
+        again = web.get(path, headers={"If-None-Match": answer.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"

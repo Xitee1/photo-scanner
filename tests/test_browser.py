@@ -474,6 +474,56 @@ def test_everything_fits_on_a_laptop(app, page):
     assert height <= visible
 
 
+def test_an_open_page_follows_an_update(app, page, monkeypatch):
+    def pass_on(socket) -> None:
+        sockets.append(socket)
+        socket.connect_to_server()
+
+    def connect_again() -> None:
+        sockets[-1].close()
+        with page.expect_response("**/api/key"):
+            page.wait_for_timeout(2500)
+        page.wait_for_timeout(500)
+
+    def is_old() -> bool:
+        return page.evaluate("() => window.isOld === true")
+
+    sockets = []
+    page.route_web_socket(re.compile("/api/events"), pass_on)
+    for seed in (1, 2):
+        put(app, f"foto-000{seed}", seed)
+    page.reload()
+    tile(page, "foto-0002").click()
+    page.keyboard.press("i")
+    page.evaluate("() => { window.isOld = true; }")
+    connect_again()
+    assert is_old()  # the app was only started again
+    details = page.locator(".details")
+    details.get_by_label("Taken").fill("Oma 1974")
+    details.get_by_role("textbox", name="Note").click()  # the date is refused
+    page.keyboard.type("At the lake")
+    web = importlib.import_module("photo_scanner.app")
+    monkeypatch.setattr(web, "PAGE", "another one")
+    connect_again()
+    assert is_old()
+    page.keyboard.press("Tab")
+    until(lambda: photos(app)["foto-0002"]["note"] == "At the lake", "it is not saved")
+    page.wait_for_timeout(300)
+    assert is_old()  # the refused date would be lost
+    details.get_by_label("Taken").fill("1974")
+    page.get_by_role("button", name="Settings").click()
+    until(lambda: photos(app)["foto-0002"]["taken"] == "1974", "it is not saved")
+    page.wait_for_timeout(300)
+    assert is_old()
+    page.get_by_role("dialog").get_by_role("button", name="Done").click()
+    page.wait_for_function("() => !window.isOld")
+    expect(page.locator(".toolbar b")).to_have_text("foto-0002.tif")
+    page.wait_for_timeout(2000)
+    page.evaluate("() => { window.isOld = true; }")
+    connect_again()
+    assert is_old()  # the new page belongs to the app
+
+
 def test_what_is_typed_without_a_connection_is_saved_later(app, page):
     is_down = False
 

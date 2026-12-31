@@ -295,10 +295,27 @@ function openSocket(path, values) {
   return new WebSocket(`${protocol}://${location.host}/api/${path}?${query}`);
 }
 
+let page; // tells which files this page was made from
+let isOutdated = false; // the app was updated and has other ones
+
+/** Load the new page, but nothing that somebody has begun gets lost. */
+function followUpdate() {
+  const isEntering = document.activeElement.matches('input:not([type=range]),textarea');
+  const isWaiting = unsaved.length || turns.size || Object.keys(view.wrong).length;
+  if (!isOutdated || isEntering || isWaiting || view.dialog || view.edit || view.picker) return;
+  isOutdated = false;
+  location.reload();
+}
+
 let socket;
 async function connect() {
   const answer = await fetch('api/key').catch(() => null);
-  if (answer?.ok) ({ key } = await answer.json()); // a new one whenever the app starts
+  if (answer?.ok) {
+    const known = await answer.json();
+    ({ key } = known); // a new one whenever the app starts
+    page ??= known.page;
+    isOutdated = known.page !== page;
+  }
   const { folder } = view;
   socket = openSocket('events', folder === null ? {} : { folder });
   socket.onopen = () => setConnected(true);
@@ -3236,6 +3253,7 @@ function render() {
   focusPicker();
   if (loaded) updateAddress();
   tellNoted();
+  followUpdate();
 }
 
 // --- Address ----------------------------------------------------------------
@@ -3973,6 +3991,7 @@ document.addEventListener('focusout', () => {
   setTimeout(() => {
     renderMain();
     renderDialog();
+    followUpdate();
   });
 });
 
