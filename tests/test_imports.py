@@ -196,6 +196,23 @@ def test_pictures_are_added_combined_separated_and_deleted_like_scans(app):
     assert (folder / "foto-0002-1.jpg").read_bytes() == originals[0]
 
 
+def test_an_imported_photo_is_like_any_other(app):
+    view = Camera(330)
+    upload(app, file_of(scene("wood", (PRINT, 200, 150, 5), camera=view, **LAMP), view))
+    ready(app)
+    (photo,) = app.photos_state()["photos"]
+    assert (photo["freshened"], photo["done"]) == (False, False)
+    app.freshen(["foto-0001"], {"brightness": 20, "contrast": 0, "cast": 0})
+    app.set_done(["foto-0001"], True)
+    wait(app)
+    (photo,) = app.photos_state()["photos"]
+    assert (photo["freshened"], photo["done"]) == (True, True)
+    saved = app.library.photo("foto-0001")
+    (entry,) = app.library.read_sidecar(saved)["scans"]
+    entry["size_mm"] = [150, 100]
+    assert not app._small_scan(saved.scans[1], entry)  # it was never on the glass
+
+
 def test_what_is_not_clear_is_kept_and_marked(app):
     view = Camera(330)
     noise = np.random.default_rng(1).random((SIZE[1] // 90, SIZE[0] // 90, 3)).astype(np.float32)

@@ -2080,6 +2080,8 @@ class Service:
 
     def _small_scan(self, path: Path, entry: ScanEntry) -> repeats.Look | None:
         """A saved scan as it lay on the glass, from its preview. None if there is none yet."""
+        if "view" in entry:
+            return None  # the picture of a camera has never lain there
         if "size_mm" not in entry or not (data := self.previews.get(path, LARGE)):
             return None
         picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
