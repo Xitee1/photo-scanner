@@ -3478,7 +3478,7 @@ const dateField = (place, value, { stamped: isStamped, suggested = [] } = {}) =>
     <label><span>${t('taken')}${isStamped ? `<i title="${t('stamped')}" aria-label="${t('stamped')}">${icon('stamp')}</i>` : ''}</span>
       <input name="taken" value="${escape(view.wrong.taken?.text ?? value)}" title="${escape(value)}" placeholder=" "
         autocomplete="off" /></label>
-    ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}"`)}
+    ${iconButton('clear-date', 'close', t('clear_date'), `data-value="${place}" tabindex="-1"`)}
     ${iconButton('picker', 'calendar', t('choose_date'), `data-value="${place}"
       aria-expanded="${view.picker?.place === place}"`)}
     ${view.picker?.place === place ? picker() : ''}${
@@ -5325,6 +5325,9 @@ document.addEventListener('keydown', (event) => {
     actions['close-dialog']();
     return render();
   }
+  // Leaving a field saves it, and the keys for the photo work again.
+  if (event.key === 'Escape' && event.target.matches('.details :is(input, textarea)') && !$('.suggestions:not([hidden])'))
+    return event.target.blur();
   if (event.target.name === 'tag') return tagKey(event);
   if (event.target.name === 'address' && event.key === 'Enter')
     return run('add-address');

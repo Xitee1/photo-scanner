@@ -208,6 +208,23 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Rome")
 
 
+def test_escape_leaves_a_field_and_saves_it(app, page):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    page.get_by_label("Taken").fill("1974")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("textbox", name="Tags")).to_be_focused()
+    page.keyboard.press("Tab")
+    page.keyboard.type("At the lake")
+    page.keyboard.press("Escape")
+    page.keyboard.press("e")  # is no letter of the note any more
+    until(lambda: photos(app)["foto-0001"]["done"], "it is not ticked off")
+    until(lambda: photos(app)["foto-0001"]["note"] == "At the lake", "the note is not saved")
+
+
 def test_tags_are_typed_while_others_are_saved(app, page, monkeypatch):
     put(app, "foto-0001")
     app.emit_photos()
