@@ -37,6 +37,8 @@ _SAME_TIME = 2 * _SECOND  # some drives round the time of a file
 _STAGED = re.compile(r"\.[0-9a-f]{32}\.part(\.\w+)?")
 _NOT_KNOWN = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 _NOT_FOR_FOLDERS = {errno.EACCES, errno.EPERM, errno.EBADF, errno.EISDIR}
+_STILL_READ = (".fuse_hidden", ".nfs")
+_READING_SECONDS = 1
 litter: set[Path] = set()  # new files that nobody needs and that could not be deleted yet
 _NO_REPLACE, _AT_FDCWD = 1, -100  # see rename(2)
 
@@ -66,6 +68,22 @@ def forget_staging(path: Path) -> None:
             litter.discard(path)
         except OSError:  # the drive is away
             litter.add(path)
+
+
+def remove_folder(path: Path) -> None:
+    """Remove a folder if there is nothing in it. With SSHFS and NFS a deleted file keeps a hidden
+    name while somebody still reads it, like another window that shows it."""
+    end = time.monotonic() + _READING_SECONDS
+    while True:
+        try:
+            return path.rmdir()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or time.monotonic() > end:
+                return
+        with contextlib.suppress(OSError):
+            if not all(name.startswith(_STILL_READ) for name in os.listdir(path)):
+                return
+        time.sleep(0.02)
 
 
 def size_and_time(path: Path) -> tuple[int, int]:
@@ -509,8 +527,7 @@ class Changes:
                 for name, old_name, *file in text["retired"]:
                     self._trash.erase_retired(self._path(name), old_name, *file)
                 for name in map(self._path, text["left"]):
-                    with contextlib.suppress(OSError):  # there is something else in it
-                        name.rmdir()
+                    remove_folder(name)
         except (ValueError, KeyError, TypeError) as error:
             log.warning("the list of the last change is not from this app: %s", error)
             if text:

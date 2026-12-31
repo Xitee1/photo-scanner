@@ -25,6 +25,7 @@ from photo_scanner.changes import (
     is_staging,
     is_there,
     is_unchanged,
+    remove_folder,
     rename,
     set_time,
     size_and_time,
@@ -303,8 +304,7 @@ class Trash:
             details = {"photos": self._photos(left), "files": self._infos(left)}
             write_safely(folder / _LIST, self._text(details))
         for empty in (folder, folder.parent):
-            with contextlib.suppress(OSError):  # there is something else in it
-                empty.rmdir()
+            remove_folder(empty)
 
     def tidy(self, key: str) -> None:
         """Erase it if it has been here for too long and is still complete."""

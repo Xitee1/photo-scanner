@@ -305,6 +305,31 @@ def test_erasing_goes_on_after_a_restart(app, monkeypatch):
     assert not (app.library.folder / ".trash").exists()
 
 
+def test_a_window_that_still_reads_leaves_no_folder(app, monkeypatch):
+    """With SSHFS and NFS the file stays until then, and the album could not be deleted."""
+    unlink, readers = Path.unlink, []
+
+    def hide(path: Path, **options: bool) -> None:
+        if ".trash" not in path.parts or not path.exists():
+            return unlink(path, **options)
+        hidden = path.with_name(f".fuse_hidden{len(readers)}")
+        path.rename(hidden)
+        readers.append(threading.Timer(0.2, unlink, [hidden]))
+        readers[-1].start()
+
+    put(app, "Oma/a")
+    app.delete_photos(["Oma/a"])
+    (key,) = in_trash(app, "Oma")
+    place = app.library.folder / "Oma" / ".trash" / key.removeprefix("Oma/")
+    monkeypatch.setattr(Path, "unlink", hide)
+    app.undo(last_undo(app))
+    assert len(readers) == 1 and not place.exists()
+    app.delete_photos(["Oma/a"])
+    app.erase(in_trash(app, "Oma"))
+    assert len(readers) > 1
+    app.delete_folder("Oma")
+
+
 def test_two_windows_restore_the_same(app):
     put(app, "a", scans=3)
     before = files(app)
