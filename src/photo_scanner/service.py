@@ -42,7 +42,7 @@ from photo_scanner.settings import Folders, ScannerSettings, ScanSettings, Setti
 from photo_scanner.sidecar import MasterEntry, ScanEntry, Sidecar, clean_tags
 from photo_scanner.trash import Deletion, moved
 from photo_scanner.unsaved import Shelf, Unsaved
-from photo_scanner.workers import Heavy, Kept, all_memory, queue
+from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 
 log = logging.getLogger(__name__)
 
@@ -295,7 +295,7 @@ class Service:
         self._erasing: set[str] = set()  # deletions that are being deleted forever
 
     def start(self) -> None:
-        threading.Thread(target=self._keep_clean, daemon=True, name="trash").start()
+        start_lasting("trash", self._keep_clean)
         self.previews.start()
         self._backs.start()
         self._masters.start()

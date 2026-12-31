@@ -3,8 +3,10 @@
 import contextlib
 import ctypes
 import logging
+import math
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,6 +20,8 @@ QUICK, SLOW = 5, 10  # the higher the number, the later a job gets the processor
 # photo needs more.
 MOST = 2_200_000_000
 OWN = 300_000_000  # what the app needs without any job
+PAUSE = 5  # seconds until a thread that has failed starts again
+FAILED_SECONDS = 60  # that a failure is shown
 _MMAP_THRESHOLD, _ARENA_MAX = -3, -8  # see malloc.h
 _CGROUP = Path("/sys/fs/cgroup")
 
@@ -36,6 +40,45 @@ def be_modest() -> None:
         library = ctypes.CDLL(None)
         library.mallopt(_MMAP_THRESHOLD, 1 << 20)
         library.mallopt(_ARENA_MAX, 2)
+
+
+class Lasting(threading.Thread):
+    """Runs as long as the app. After a failure it starts again."""
+
+    def __init__(self, name: str, run: Callable[..., None], arguments: tuple) -> None:
+        super().__init__(daemon=True, name=name)
+        self._run_once, self._arguments = run, arguments
+        self._failed_at = -math.inf
+
+    def run(self) -> None:
+        try:
+            while True:
+                try:
+                    return self._run_once(*self._arguments)
+                except Exception:
+                    log.exception("%s failed and starts again", self.name)
+                    self._failed_at = time.monotonic()
+                    time.sleep(PAUSE)
+        finally:
+            del self._run_once, self._arguments  # they may hold much memory
+
+    @property
+    def is_well(self) -> bool:
+        return self.is_alive() and time.monotonic() - self._failed_at > FAILED_SECONDS
+
+
+_lasting: list[Lasting] = []
+
+
+def start_lasting(name: str, run: Callable[..., None], *arguments: object) -> None:
+    thread = Lasting(name, run, arguments)
+    thread.start()
+    _lasting.append(thread)
+
+
+def failing() -> list[str]:
+    """The names of those that have ended or failed a moment ago."""
+    return [thread.name for thread in _lasting if not thread.is_well]
 
 
 def queue(name: str) -> ThreadPoolExecutor:
@@ -109,7 +152,7 @@ class Heavy:
 
     def start(self) -> None:
         for _ in range(2):
-            threading.Thread(target=self._work, daemon=True, name="master").start()
+            start_lasting("master", self._work)
 
     def add(self, name: str, need: int) -> None:
         with self._changed:

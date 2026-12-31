@@ -23,6 +23,7 @@ from photo_scanner.capabilities import Capabilities
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.network import NetworkScanner, slug
 from photo_scanner.sane import backend_of
+from photo_scanner.workers import start_lasting
 
 log = logging.getLogger(__name__)
 
@@ -148,9 +149,9 @@ class Scanner:
         self._usb_changed = time.monotonic()
 
     def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True, name="scanner").start()
-        threading.Thread(target=self._watch_usb, daemon=True, name="usb").start()
-        threading.Thread(target=self._watch_network, daemon=True, name="network").start()
+        start_lasting("scanner", self._run)
+        start_lasting("usb", self._watch_usb)
+        start_lasting("network", self._watch_network)
 
     def close(self) -> None:
         """End everything that talks to a scanner, without cutting off a query.

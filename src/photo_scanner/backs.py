@@ -11,7 +11,6 @@ import queue
 import re
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
@@ -24,6 +23,7 @@ import numpy as np
 from photo_scanner import dates, images
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.text import Line, TextReader
+from photo_scanner.workers import start_lasting
 
 log = logging.getLogger(__name__)
 
@@ -226,7 +226,7 @@ class Reader:
         self._is_closed = False
 
     def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True, name="backs").start()
+        start_lasting("backs", self._run)
 
     def close(self) -> None:
         self._is_closed = True

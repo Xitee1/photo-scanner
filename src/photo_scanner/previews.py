@@ -15,6 +15,7 @@ import numpy as np
 
 from photo_scanner import images
 from photo_scanner.settings import make_folder, own
+from photo_scanner.workers import start_lasting
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class Previews:
     def start(self) -> None:
         # The second one keeps itself free for the picture that was just selected.
         for only_selected in (False, True):
-            threading.Thread(target=self._work, args=(only_selected,), daemon=True).start()
+            start_lasting("previews", self._work, only_selected)
 
     def get(self, path: Path, size: int) -> bytes | None:
         """The preview, None if it has to be made first. Then ``on_ready`` tells when it is there.

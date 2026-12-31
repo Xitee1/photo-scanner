@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from watchfiles import awatch
 
-from photo_scanner import guard, images
+from photo_scanner import guard, images, workers
 from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
 from photo_scanner.library import folder_of, title_of
@@ -34,13 +34,12 @@ from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import Service
 from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks, start_log
-from photo_scanner.workers import be_modest
 
 WEB = Path(__file__).parent / "web"
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
-LIVE = "/api/scanner/live.jpg"
+LIVE, HEALTH = "/api/scanner/live.jpg", "/api/health"
 PAUSE = 5  # seconds until the folders are watched again after a failure
 
 log = logging.getLogger(__name__)
@@ -199,7 +198,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     events.loop = asyncio.get_running_loop()
     service.start()
     has_ended = asyncio.Event()
-    watcher = asyncio.create_task(_watch_folders(has_ended))
+    app.state.watcher = watcher = asyncio.create_task(_watch_folders(has_ended))
     yield
     has_ended.set()  # cancelling the task would take five seconds
     # When this process is gone, the container kills all others at once.
@@ -214,6 +213,13 @@ app.add_middleware(guard.Guard)
 @app.exception_handler(RequestError)
 async def _request_error(_: Request, error: RequestError) -> JSONResponse:
     return JSONResponse({"key": error.key, "params": error.params}, status_code=409)
+
+
+@app.get(HEALTH)
+def _get_health() -> JSONResponse:
+    """Whether all parts of the app are alive. A scanner or a NAS that is not there is normal."""
+    failing = [*workers.failing(), *(["watcher"] if app.state.watcher.done() else [])]
+    return JSONResponse({"failing": failing}, status_code=503 if failing else 200)
 
 
 @app.get("/api/key")
@@ -574,15 +580,15 @@ app.mount("/", StaticFiles(directory=WEB, html=True))
 
 
 def quieten(record: logging.LogRecord) -> bool:
-    """Browsers ask for the live picture several times a second, that is only worth a debug line."""
+    """What is asked again and again is only worth a debug line."""
     _, method, path, _, status = record.args
-    if (method, path.partition("?")[0], status) == ("GET", LIVE, 200):
+    if method == "GET" and path.partition("?")[0] in (LIVE, HEALTH) and status == 200:
         record.levelno, record.levelname = logging.DEBUG, "DEBUG"
     return logging.getLogger(record.name).isEnabledFor(record.levelno)
 
 
 def main() -> None:
-    be_modest()
+    workers.be_modest()
     start_log()
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").addFilter(quieten)

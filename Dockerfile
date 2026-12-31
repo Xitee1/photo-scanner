@@ -56,4 +56,6 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv --mount=type=cache,targe
     uv sync --locked --no-dev --no-editable
 
 EXPOSE 8330
+HEALTHCHECK --interval=1m --timeout=10s --start-period=1m --start-interval=2s \
+    CMD ["python", "-m", "photo_scanner.health"]
 CMD ["photo-scanner"]
