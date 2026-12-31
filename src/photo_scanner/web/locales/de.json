@@ -278,6 +278,7 @@
   "message_raws_restored_many": "Rohscans von {n} Fotos sind wieder da",
   "message_raws_not_restored": "Rohscans bleiben im Papierkorb: {names}",
   "message_restored_photos": "{n} Fotos sind wieder da",
+  "message_restored_apart": "Der Scan ist jetzt ein eigenes Foto: {name}. Der Master von {photo} bleibt, denn seine Rohscans sind gelöscht.",
   "message_cannot_undo": "Das lässt sich nicht mehr rückgängig machen.",
   "message_described": "Eingetragen",
   "message_described_photos": "Für {n} Fotos eingetragen",

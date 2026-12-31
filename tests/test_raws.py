@@ -232,6 +232,26 @@ def test_scans_only_come_back_to_their_photo(app, rebuilt):
     assert [entry["kind"] for entry in deleted(app)] == ["photos"]
 
 
+@pytest.mark.parametrize("left", [0, 1])
+def test_an_older_scan_never_replaces_a_master_without_its_scans(app, rebuilt, left):
+    """Nobody could make this master again."""
+    put(app, "a", scans=3)
+    app.delete_file("a", "a-3.tif")
+    old = last_undo(app)
+    data = app.library.read_sidecar(app.library.photo("a"))
+    change(app, "a", master=data["master"] | {"combined_from": ["a-1.tif", "a-2.tif"]})
+    for number in (1, 2)[left:]:  # by another program
+        (app.library.folder / f"a-{number}.tif").unlink()
+    rebuilt.clear()
+    before = files(app)
+    app.undo(old)
+    assert before.items() <= files(app).items()
+    assert set(photos(app)) == {"a", "a (2)"} and rebuilt == ["a (2)"]
+    assert app.events[-1]["key"] == "restored_apart"
+    assert app.events[-1]["params"] == {"name": "a (2)", "photo": "a"}
+    assert not photos(app)["a (2)"]["note"] and not deleted(app)
+
+
 def replace_master(app: Service) -> None:
     images.write(app.library.folder / "a.tif", np.zeros((9, 12, 3), np.uint8), None, "tiff")
 

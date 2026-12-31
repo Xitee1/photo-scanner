@@ -2560,8 +2560,13 @@ class Service:
             try:
                 with self._lock:
                     check()
-                    if self._made[name] == change or not self.library.saved_scans(name):
+                    photo = self.library.photo(name)
+                    if self._made[name] == change or not self.library.saved(photo.scans):
                         self._is_made(name)
+                        return
+                    if self._has_only_master(photo):  # it is the best that there is
+                        self._is_made(name)
+                        self._message("raws_gone", name=name)
                         return
                 save = self._make_master(name, new, check)
                 with self._lock:
@@ -2631,6 +2636,9 @@ class Service:
                 self._changes[name] += 1  # another program has written a scan meanwhile
                 raise _Changed
             now = self.library.read_sidecar(before)
+            if before.master and _lacks_raws(before, now):  # somebody has just taken one away
+                self._changes[name] += 1
+                raise _Changed
             used = {entry["file"] for entry in sidecar["scans"]}
             more = [entry for entry in now.get("scans", []) if entry["file"] not in used]
             added = {entry["file"]: entry.pop("added", None) for entry in sidecar["scans"]}
@@ -3411,6 +3419,9 @@ class Service:
                     self._restore_note(key, details)
                 elif photo := self._photo_of(key, details):
                     name = self._photo(photo.name, calculating=True).name
+                    if self._has_only_master(photo):
+                        self._restore_as_photo(key, details, instead_of=name)
+                        return
                     restore = self._join if "parts" in details else self._restore_scan
                     restore(key, details, name)
                 else:
@@ -3530,8 +3541,16 @@ class Service:
         path = self.library.trash.file(key, details["file_of_master"])
         change.discard(path, is_version=_is_own(path, details))
 
-    def _restore_as_photo(self, key: str, details: dict) -> None:
-        """The photo of a scan is gone, so the scan becomes one, with its old name if it is free."""
+    def _has_only_master(self, photo: Photo) -> bool:
+        """Whether some of the scans are gone that the master was made from. Another scan would
+        take its place then, and nobody could make it again."""
+        if not photo.master:
+            return False
+        return not photo.scans or _lacks_raws(photo, self.library.read_sidecar(photo))
+
+    def _restore_as_photo(self, key: str, details: dict, *, instead_of: str = "") -> None:
+        """The scan becomes a photo, with its old name if it is free. Its photo is gone, or it has
+        no raw scans any more and is ``instead_of`` which it was scanned."""
         trash, old = self.library.trash, details["photo"]
         name = self.library.free_name(inside(folder_of(key), old))
         title, master = title_of(name), details.get("master", {})
@@ -3543,7 +3562,7 @@ class Service:
             master.pop(passing, None)
         path = self.library.path(name, title + details["scan"].removeprefix(old))
         sidecar: Sidecar = {"master": master, "scans": [{**details["entry"], "file": path.name}]}
-        if "id" in details:  # other scans of the photo find it with this
+        if "id" in details and not instead_of:  # other scans of the photo find it with this
             sidecar["id"] = details["id"]
         sidecar |= {key: details[key] for key in MASTER_FILE if key in details}
         if not details["entry"]:
@@ -3558,7 +3577,10 @@ class Service:
             trash.remove(change, key)
         if not own_master:
             self._ask_rebuild(name)
-        self._message("restored", file=name)
+        if instead_of:
+            self._message("restored_apart", name=name, photo=instead_of)
+        else:
+            self._message("restored", file=name)
 
     def _leave_in_trash(
         self, change: Change, key: str, kind: str, left: dict, files: Iterable[str]
@@ -4418,6 +4440,8 @@ class Service:
             path = self._path_of_part(photo, sidecar, part)
             if not path:
                 continue  # it is another photo with the same name, or the scan is gone
+            if not part["is_new"] and self._has_only_master(photo):
+                continue  # its master needs this scan
             if part["is_new"]:
                 if self._is_untouched(photo, sidecar, part, details):
                     taken += photo.files

@@ -278,6 +278,7 @@
   "message_raws_restored_many": "Raw scans of {n} photos are back",
   "message_raws_not_restored": "Raw scans stay in the trash: {names}",
   "message_restored_photos": "{n} photos are back",
+  "message_restored_apart": "The scan is a photo of its own now: {name}. The master of {photo} stays, because its raw scans are deleted.",
   "message_cannot_undo": "This cannot be undone any more.",
   "message_described": "Saved",
   "message_described_photos": "Entered for {n} photos",
