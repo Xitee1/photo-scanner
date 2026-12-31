@@ -196,7 +196,7 @@
   "action_note": "Notiz scannen",
   "action_replace": "Letzten Scan ersetzen",
   "action_none": "Nichts",
-  "connection_lost": "Keine Verbindung zum Tool, neuer Versuch läuft",
+  "connection_lost": "Keine Verbindung zur App, neuer Versuch läuft",
   "message_deleted": "{file} gelöscht",
   "message_deleted_photos": "{n} Fotos gelöscht",
   "message_moved": "{name} in „{folder}“ verschoben",

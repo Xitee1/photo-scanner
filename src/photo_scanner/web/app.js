@@ -86,13 +86,28 @@ const duration = (seconds) =>
 
 let key = ''; // shows the app that a request comes from its own page
 
+/** The connection to the app. What waits for it goes on as soon as it is there again. */
+const connection = { isOpen: false, waiting: [] };
+const whenConnected = () =>
+  connection.isOpen ? Promise.resolve() : new Promise((go) => connection.waiting.push(go));
+
+function setConnected(isOpen) {
+  connection.isOpen = isOpen;
+  if (isOpen) {
+    $('#offline')?.remove();
+    for (const go of connection.waiting.splice(0)) go();
+  } else if (!$('#offline')) showOffline();
+  render();
+}
+
 /** Returns nothing if the server refuses, ``onError`` gets the reason instead of a message. */
 async function api(method, path, body, onError = (text) => showMessage(text)) {
   const response = await fetch(`api/${path}`, {
     method,
     headers: { 'Scanner-Key': key, ...(body && { 'Content-Type': 'application/json' }) },
     body: body ? JSON.stringify(body) : undefined,
-  });
+  }).catch(() => null);
+  if (!response) return undefined; // a message tells it as long as there is no connection
   if (response.ok) return response.status === 200 ? response.json() : null;
   const error = response.status === 409 ? await response.json() : { key: 'invalid' };
   onError(messageText(error));
@@ -114,8 +129,30 @@ function messageText({ key, params = {} }) {
 const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
 /** One change after the other, so that an older one never wins. */
 let saving = Promise.resolve();
-const savePhoto = (name, change, onError) =>
-  (saving = saving.catch(() => {}).then(() => api('PATCH', photoPath(name), change, onError)));
+let unsaved = 0; // changes that the app does not have yet
+const savePhoto = (name, change, onError) => {
+  unsaved += 1;
+  const photo = server.photos.find((other) => other.name === name);
+  if (photo && 'note' in change) photo.note = change.note; // it is still there after a look at others
+  saving = saving.catch(() => {}).then(() => sendChange(name, change, onError));
+  return saving.finally(() => (unsaved -= 1));
+};
+
+/** Nothing that was typed gets lost while the app cannot be reached. */
+async function sendChange(name, change, onError) {
+  for (;;) {
+    await whenConnected();
+    let isRefused = false;
+    const refused = (reason) => {
+      isRefused = true;
+      (onError ?? showMessage)(reason);
+    };
+    const saved = await api('PATCH', photoPath(name), change, refused);
+    if (saved !== undefined || isRefused) return saved;
+    await new Promise((go) => setTimeout(go, 500)); // that it is lost is noticed a moment later
+  }
+}
+addEventListener('beforeunload', (event) => unsaved && event.preventDefault());
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 const imageUrl = (entry, size) =>
   `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}`;
@@ -137,9 +174,10 @@ async function connect() {
   if (answer?.ok) ({ key } = await answer.json()); // a new one whenever the app starts
   const { folder } = view;
   socket = openSocket('events', folder === null ? {} : { folder });
+  socket.onopen = () => setConnected(true);
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
-    showMessage(t('connection_lost'));
+    setConnected(false);
     setTimeout(connect, 2000);
   };
 }
@@ -425,6 +463,7 @@ const scannerName = ({ label, network }) => label + (network ? ` (${place(networ
 /** Why the app cannot scan right now. */
 function notReady() {
   const { scanners = [], target, connected, driver, stuck } = server.scanner;
+  if (!connection.isOpen) return t('connection_lost');
   if (connected) return '';
   const scanner = scanners.find(({ id }) => id === target);
   if (scanner)
@@ -469,13 +508,14 @@ function renderSide() {
   let label = t(settings.scan_button === 'auto' ? 'scan' : 'scan_new');
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
+  const canScan = scanner.connected && connection.isOpen;
   const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
   const isNoted = view.photo || server.noted || server.pending.length;
   const possible = !reason && (view.kind === 'photo' || isNoted);
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: `${view.slot ? 'data-next' : ''} ${scanner.connected && possible ? '' : 'disabled'}
+        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible ? '' : 'disabled'}
       ${reason ? `title="${reason}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
@@ -500,7 +540,7 @@ function renderSide() {
         .join('')}
     </div>
     <div class="start">
-      ${scanner.connected ? '' : `<div class="caption">${notReady()}</div>`}
+      ${canScan ? '' : `<div class="caption">${notReady()}</div>`}
       ${(scanner.troubles ?? []).map((trouble) => `<div class="trouble" role="alert">${icon('warning')}<span>${escape(messageText(trouble))}</span></div>`).join('')}
       ${scanProgress}
       ${destination()}
@@ -2832,6 +2872,14 @@ function showMessage(text, undo) {
   if (!undo) $('#snackbar [data-undo=""]')?.remove();
   $('#snackbar').append(message);
   setTimeout(() => message.remove(), undo ? 10000 : 5000);
+}
+
+/** Stays until there is a connection again. */
+function showOffline() {
+  const message = document.createElement('div');
+  message.id = 'offline';
+  message.textContent = t('connection_lost');
+  $('#snackbar').append(message);
 }
 
 /** What was deleted is back or gone forever. */

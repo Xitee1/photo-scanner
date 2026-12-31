@@ -163,6 +163,43 @@ def test_everything_fits_on_a_laptop(app, page):
     assert height <= visible
 
 
+def test_what_is_typed_without_a_connection_is_saved_later(app, page):
+    is_down = False
+
+    def pass_on(socket) -> None:
+        sockets.append(socket)
+        if is_down:
+            socket.close()
+        else:
+            socket.connect_to_server()
+
+    sockets = []
+    page.route_web_socket(re.compile("/api/events"), pass_on)
+    for seed in (1, 2):
+        put(app, f"foto-000{seed}", seed)
+    page.reload()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    is_down = True
+    page.route("**/api/**", lambda route: route.abort())
+    sockets[-1].close()
+    lost = page.locator("#snackbar").get_by_text("No connection to the app")
+    expect(lost).to_be_visible()
+    expect(page.locator("#side [data-action=scan]")).to_be_disabled()
+    note = page.locator(".details").get_by_role("textbox", name="Note")
+    note.fill("Oma at the lake")
+    note.press("Tab")
+    page.get_by_role("button", name="Next photo").click()
+    page.get_by_role("button", name="Previous photo").click()
+    expect(note).to_have_value("Oma at the lake")
+    is_down = False
+    page.unroute("**/api/**")
+    expect(lost).to_have_count(0)  # while this waits, Playwright lets the connection through
+    page.wait_for_timeout(300)
+    until(lambda: photos(app)["foto-0001"]["note"] == "Oma at the lake", "it is not saved")
+    expect(note).to_have_value("Oma at the lake")
+
+
 # --- Overview ---------------------------------------------------------------------------
 
 
@@ -460,6 +497,7 @@ def test_text_from_the_back_goes_into_the_note(app, page):
     expect(field).to_have_value("Anna\nAt the lake")
     expect(suggested).to_have_count(0)
     until(lambda: photos(app)["foto-0001"]["note"] == "Anna\nAt the lake", "it is not saved")
+    until(lambda: not photos(app)["foto-0001"]["notes"][0].get("text"), "it is still suggested")
     app._being_read["second"] = note
     app._on_back("second", Reading([], False, "FUJ 1234 abc"))
     suggested.get_by_role("button", name="Dismiss").click()

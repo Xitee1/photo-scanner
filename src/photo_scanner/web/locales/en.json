@@ -196,7 +196,7 @@
   "action_note": "Scan a note",
   "action_replace": "Replace the last scan",
   "action_none": "Nothing",
-  "connection_lost": "No connection to the tool, trying again",
+  "connection_lost": "No connection to the app, trying again",
   "message_deleted": "{file} deleted",
   "message_deleted_photos": "{n} photos deleted",
   "message_moved": "{name} moved to “{folder}”",
