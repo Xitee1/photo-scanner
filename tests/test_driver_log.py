@@ -45,8 +45,11 @@ class Flatbed:
             "[sanei_usb] 000 raw USB bytes\n"
         ).encode())
         if path == "timeout":
+            os.write(2, b"V330 recovery: reply received after 512 zero bytes\n"
+                        b"V330 table: 115392 bytes, no reply\n")
             os.write(2, b"[sanei_usb] sanei_usb_read_bulk: read failed: Operation timed out\n")
             raise SaneError("Invalid argument", 4)
+        os.write(2, b"V330 table: 124128 bytes, reply received\n")
         if path == "buffered":
             os.write(2, b"epkowa.c:5411: [epkowa]{C} fetch_image_data\n")
         else:
@@ -137,6 +140,8 @@ def test_log_only_for_the_failed_scan(driver):
         assert "sane_start begins" in output and "the first line has arrived" in output
         assert "[epkowa]" not in output and "[sanei_usb]" not in output
     output = driver("timeout")
+    assert output.count("V330 table: 115392 bytes, no reply") == 1
+    assert "V330 recovery: reply received after 512 zero bytes" in output
     assert output.count("scanner driver before the failure") == 1
     assert output.count("Scan offset") == 1 and "(timeout, 0)" in output
     assert "Scan size" in output and "Line counter" in output and "1c 47" in output
@@ -144,6 +149,12 @@ def test_log_only_for_the_failed_scan(driver):
     assert "opening the device" not in output and "raw USB bytes" not in output
     for line in output.splitlines():
         assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[.,]\d{3} ", line)
+
+
+def test_table_is_logged_for_a_good_scan(driver):
+    # The log reader runs in a thread. The failed scan waits for it to catch up.
+    output = driver("ok") + driver("timeout")
+    assert output.count("V330 table: 124128 bytes, reply received") == 1
 
 
 @pytest.mark.parametrize("driver", [True], indirect=True)

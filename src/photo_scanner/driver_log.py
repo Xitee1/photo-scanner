@@ -15,6 +15,8 @@ _BEGIN = b"\0begin\n"
 _IMAGE = b"\0image\n"
 _END = b"\0end\n"
 _MESSAGE = re.compile(rb"[\w./-]+\.c:\d+: \[epkowa\]")
+_TABLE = re.compile(rb"V330 table: \d+ bytes, (?:reply received|no reply|not observed)\n")
+_RECOVERY = re.compile(rb"V330 recovery: (?:reply received|no reply) after \d+ zero bytes\n")
 _SIZE = re.compile(
     rb"\[sanei_usb\] sanei_usb_(?:read|write)_bulk: "
     rb"(?:trying to (?:read|write) \d+ bytes|wanted \d+ bytes, (?:got|wrote) \d+ bytes)\n"
@@ -69,6 +71,10 @@ class DriverLog:
                     self._done.set()
                 elif not active:
                     continue
+                elif _TABLE.fullmatch(line):
+                    log.info("%s", line.decode().rstrip())
+                elif _RECOVERY.fullmatch(line):
+                    log.warning("%s", line.decode().rstrip())
                 elif image:
                     if _SIZE.fullmatch(line):
                         self._image.append((time.time(), line))

@@ -169,19 +169,67 @@
 --- a/backend/epkowa_ip.c
 +++ b/backend/epkowa_ip.c
 @@ -63,1 +63,2 @@
- #include "sane/sanei_usb.h"
+-#include "sane/sanei_usb.h"
++#include "sane/sanei_usb.h"
 +#include "v330.h"
 @@ -149,2 +150,3 @@
    device->interpreter->_device = device;
 +  device->interpreter->v330 = usb_product_id == 0x0142;
    device->interpreter->_module = _load (next->library, device);
-@@ -367,4 +369,6 @@
+@@ -290,5 +292,7 @@
+   /* ASSUMPTION: Interpreter does NOT change buffer's content.
+    */
+-  if (device->interpreter->_write ((void *)buffer, size))
++  if (device->interpreter->v330
++      ? v330_command (device->interpreter->_write, (void *)buffer, size)
++      : device->interpreter->_write ((void *)buffer, size))
+   {
+     *status = SANE_STATUS_GOOD;
+@@ -342,2 +346,8 @@
++  if (v330.active)
++  {
++    int nread = v330_read (g_epson->fd, buffer, size);
++    if (nread >= 0)
++      return nread;
++  }
+   if (SANE_STATUS_GOOD == sanei_usb_read_bulk (g_epson->fd, buffer, &n))
+   {
+@@ -365,6 +375,10 @@
++  if (v330.active && v330.timed_out)
++    return 0;
+   if (SANE_STATUS_GOOD == sanei_usb_write_bulk (g_epson->fd, buffer, &n))
+   {
      if (size != n)
        err_minor ("Did not read number of bytes requested");
 +    if (g_epson->interpreter->v330)
 +      v330_written (n);
      return n;
    }
+--- a/sanei/sanei_usb.c
++++ b/sanei/sanei_usb.c
+@@ -2328,3 +2328,22 @@
++/* One bounded transfer for the V330 table. The usual error path also
++   clears the halt on timeouts, which can block for longer than a poll. */
++int
++v330_transfer (int dn, int input, unsigned char *data, int size, int timeout)
++{
++  int status, transferred = 0;
++  device_list_type *device;
++  if (dn < 0 || dn >= device_number || !devices[dn].open)
++    return -EIO;
++  device = &devices[dn];
++  status = libusb_bulk_transfer (device->lu_handle,
++                                 input ? device->bulk_in_ep : device->bulk_out_ep,
++                                 data, size, &transferred, timeout);
++  if (status == LIBUSB_ERROR_TIMEOUT && !transferred)
++    return -ETIMEDOUT;
++  if (status && status != LIBUSB_ERROR_TIMEOUT)
++    return -EIO;
++  return transferred;
++}
+ void
+ sanei_usb_set_timeout (SANE_Int timeout)
+ {
 --- a/lib/pngstream.cc
 +++ b/lib/pngstream.cc
 @@ -83,7 +83,12 @@
