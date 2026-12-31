@@ -124,6 +124,10 @@ class KeepBody(NamesBody):
     keep: bool
 
 
+class DoneBody(NamesBody):
+    done: bool
+
+
 class DescribeBody(NamesBody):
     taken: str = ""
     note: str = ""
@@ -605,6 +609,11 @@ def _post_describe(body: DescribeBody) -> None:
 @app.put("/api/photos/keep_scans", status_code=204)
 def _put_keep_scans(body: KeepBody) -> None:
     service.keep_scans(body.names, body.keep)
+
+
+@app.put("/api/photos/done", status_code=204)
+def _put_done(body: DoneBody) -> None:
+    service.set_done(body.names, body.done)
 
 
 @app.post("/api/photos/delete_raws", status_code=202)

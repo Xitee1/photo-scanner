@@ -115,6 +115,7 @@ class Sidecar(TypedDict, total=False):
     stamped: str  # the date if it comes from the stamp of the photo lab
     dismissed: list[str]  # dates from the notes that are not wanted
     keep_scans: bool  # they are left out when raw scans are deleted
+    done: bool  # somebody has looked at the photo and needs nothing more
     tags: list[str]
     master: MasterEntry
     master_file: list[int]  # bytes and time of the master that the app has written
@@ -367,6 +368,7 @@ def write(path: Path, data: Sidecar, old: Path | None = None, content: bytes | N
         "stamped",
         "dismissed",
         "keep_scans",
+        "done",
         "tags",
         "master",
         "master_file",

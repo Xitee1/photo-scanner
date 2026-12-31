@@ -56,8 +56,10 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   and deleted if they are empty.
 - **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
   at once.
+- **Tick off photos** that you are done with, in the open photo also with the key `E`, or several at
+  once. Only you set and remove this mark.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
-  lack a date or tags, that are not freshened up, or that have something to check.
+  lack a date or tags, that are not freshened up or not done, or that have something to check.
 - **Sorting** by the last scan, the date taken or the name, in both directions. A photo stays in its
   place if it gets another scan.
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
@@ -153,7 +155,7 @@ but you can still enter the address of the scanner.
 | `foto-0004.tif` | Master, combined from all scans |
 | `foto-0004-1.tif`, `foto-0004-2.tif` | Scans with the paper border and a small margin |
 | `foto-0004-note-1.tif` | Scanned note |
-| `foto-0004.tif.xmp` | Your note, date, tags, rotation, crop and details of every scan |
+| `foto-0004.tif.xmp` | Your note, date, tags, mark, rotation, crop and details of every scan |
 
 All images are saved without loss. The scans hold what the scanner delivers as sRGB, nothing else is
 changed.

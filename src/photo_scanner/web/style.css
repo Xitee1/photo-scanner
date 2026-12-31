@@ -782,6 +782,12 @@ input[type='range'] {
     gap: 0;
     padding: 0 4px;
   }
+  .selection .icon-button {
+    width: 36px;
+  }
+  .selection .button {
+    padding: 0 6px;
+  }
 }
 
 /* Scanner */
@@ -1409,7 +1415,10 @@ input[type='range'] {
 }
 .badges {
   position: absolute;
+  left: 40px; /* the button to select is there */
   right: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   top: 6px;
   color: #fff;
   display: flex;
@@ -1427,9 +1436,12 @@ input[type='range'] {
   border-radius: 8px;
   background: #303036b3;
 }
-.badges .freshened {
+:is(.badges .freshened, .badges .done) {
   cursor: pointer;
   pointer-events: auto; /* for its title, a click opens the photo as well */
+}
+.badges .done {
+  background: #1b7f3b;
 }
 .badges .icon {
   width: 18px;
@@ -1487,6 +1499,9 @@ input[type='range'] {
   pointer-events: auto;
 }
 @container (max-width: 90px) {
+  .badges {
+    left: 6px;
+  }
   .badges .freshened {
     display: none;
   }
@@ -1550,6 +1565,11 @@ input[type='range'] {
     width: 24px;
     height: 24px;
     margin: 0;
+  }
+}
+@container (max-width: 480px) {
+  .viewer .toolbar :is(.icon-button, .button) {
+    width: 34px;
   }
 }
 .warning {

@@ -1303,8 +1303,49 @@ def test_photos_that_are_not_freshened_up(app, page):
     expect(row.locator("xpath=following-sibling::dd[1]")).to_have_text("Yes")
 
 
+def test_photos_are_ticked_off_one_after_the_other(app, page):
+    for number in range(1, 5):
+        os.utime(put(app, f"foto-{number:04}", number), (10**9, 10**9))
+    app.emit_photos()
+    items, signs = page.locator(".item"), page.locator(".item .badges .done")
+    title, done = page.locator(".toolbar b"), page.get_by_role("button", name="Done", exact=True)
+    page.get_by_role("button", name="Not done").click()
+    expect(items).to_have_count(4)
+    tile(page, "foto-0001").click()
+    page.keyboard.press("e")
+    expect(done).to_have_attribute("aria-pressed", "true")
+    expect(title).to_have_text("foto-0001.tif")  # it stays open
+    app.set_done(["foto-0002"], True)  # in another window
+    app.emit_photos()
+    until(lambda: photos(app)["foto-0002"]["done"], "it is not saved")
+    page.wait_for_timeout(300)
+    page.keyboard.press("ArrowRight")
+    expect(title).to_have_text("foto-0003.tif")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    expect(title).to_have_text("foto-0001.tif")
+    done.click()  # it was a mistake
+    expect(done).to_have_attribute("aria-pressed", "false")
+    page.keyboard.press("Escape")
+    expect(items).to_have_count(3)
+    page.get_by_role("button", name="Select", exact=True).first.click()
+    page.get_by_role("button", name="Select all").click()
+    done.click()
+    expect(items).to_have_count(0)
+    message = page.locator("#snackbar")
+    expect(message).to_contain_text("3 photos marked as done")
+    page.get_by_role("button", name="Not done").click()
+    expect(signs).to_have_count(4)
+    message.get_by_role("button", name="Undo").click()
+    expect(signs).to_have_count(1)
+
+
 @pytest.mark.parametrize("locale", ["de-DE", "en-GB"])
-def test_the_filters_fit(browser, address, locale):
+def test_the_filters_fit(app, browser, address, locale):
+    app.scanner.lay(draw_photo(), 2)
+    app.request(Request("photo"))
+    wait(app)
+    put(app, "foto-0002")
     context = browser.new_context(locale=locale)
     page = context.new_page()
     page.goto(address)
@@ -1312,11 +1353,11 @@ def test_the_filters_fit(browser, address, locale):
         page.set_viewport_size({"width": width, "height": 700})
         menu = page.locator(".filter-menu .chip")
         expect(menu).to_have_count(int(width < 1240))
-        expect(page.locator(".filters .chip")).to_have_count(4 if width >= 1240 else 0)
+        expect(page.locator(".filters .chip")).to_have_count(5 if width >= 1240 else 0)
         if width == 800:
             size = menu.bounding_box()
             menu.click()
-            expect(page.get_by_role("menuitemcheckbox")).to_have_count(4)
+            expect(page.get_by_role("menuitemcheckbox")).to_have_count(5)
             for number in (0, 1):
                 page.get_by_role("menuitemcheckbox").nth(number).click()
             expect(menu).to_have_text("Filter (2)")
@@ -1332,6 +1373,20 @@ def test_the_filters_fit(browser, address, locale):
             for other_left, other_right, other_top, other_bottom in boxes[:n]:
                 is_beside = left >= other_right or right <= other_left
                 assert is_beside or top >= other_bottom or bottom <= other_top, width
+    page.set_viewport_size({"width": 720, "height": 700})
+    for number in (0, 1):
+        page.locator(".pick").nth(number).click(force=True)
+    selection = page.locator(".selection")
+    expect(selection).to_be_visible()
+    assert selection.evaluate("bar => bar.scrollWidth <= bar.clientWidth")
+    page.locator("[data-action=clear-selection]").click()
+    page.locator('.open[data-value="foto-0001"]').click()
+    toolbar = page.locator(".toolbar")
+    expect(toolbar.locator("[data-action=freshen]")).to_be_visible()
+    assert toolbar.evaluate("bar => bar.scrollWidth <= bar.clientWidth")
+    page.keyboard.press("i")
+    expect(page.locator(".details")).to_be_visible()
+    assert toolbar.evaluate("bar => bar.scrollWidth <= bar.clientWidth")
     context.close()
 
 

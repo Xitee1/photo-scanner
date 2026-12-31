@@ -990,8 +990,12 @@ function rememberFocus(element) {
 /** Photos that still have scans which can be kept. */
 const selectedWithScans = () =>
   server.photos.filter(({ name, scans }) => scans.length && view.selection.has(name));
+const selectedPhotos = () => server.photos.filter(({ name }) => view.selection.has(name));
 const pinButton = (action, isKept, reason = '') =>
   iconButton(action, isKept ? 'pinned' : 'pin', t('keep_scans'), `aria-pressed="${isKept}"`, reason);
+
+const doneButton = (action, isDone, attributes = '', reason = '') =>
+  iconButton(action, 'doneAll', t('is_done'), `aria-pressed="${isDone}" ${attributes}`, reason);
 
 function renderTop() {
   const zoom = `<div class="zoom" title="${t('zoom')}">${icon('image')}
@@ -1015,6 +1019,7 @@ function renderTop() {
         ? pinButton('keep-selection', selectedWithScans().every((photo) => photo.keep_scans))
         : ''
     }
+    ${doneButton('done-selection', selectedPhotos().every(({ done }) => done))}
     ${iconButton('ask-move', 'move', t('move'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'layers', t('merge'), '', lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
@@ -1504,6 +1509,7 @@ function gridItem(photo) {
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${photo.freshened ? `<span class="freshened" title="${t('freshened')}" data-action="open" ${id}>${icon('magic')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
+        ${photo.done ? `<span class="done" title="${t('is_done')}" data-action="open" ${id}>${icon('doneAll')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
       ${showsBusy(photo) && !turned ? photoBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
     </div>
@@ -2233,6 +2239,7 @@ const LACKS = {
   taken: ({ taken }) => !taken,
   tags: ({ tags }) => !tags.length,
   freshened: ({ freshened }) => freshened === false,
+  done: ({ done }) => !done,
 };
 
 /** A photo is found if it has all words of the search and lacks what is missing. */
@@ -2360,6 +2367,7 @@ function viewer(photo) {
   return `<div class="viewer">
     <div class="toolbar">${iconButton('home', 'back', t('back'))}
       <b>${title}</b><span class="spacer"></span>${view.slot || !shown ? '' : tools}
+      ${view.slot ? '' : doneButton('done', Boolean(photo.done), 'aria-keyshortcuts="e"', lockedName)}
       ${view.slot || !scans.length ? '' : pinButton('keep', Boolean(photo.keep_scans), lockedName)}
       ${view.slot || !shown ? '' : iconButton('download', 'download', t('download'), '', lockedName)}
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
@@ -4263,7 +4271,9 @@ function nextPhoto(offset) {
   const { order, photo } = view;
   const from = order.indexOf(photo);
   const others = offset > 0 ? order.slice(from + 1) : order.slice(0, from).reverse();
-  const there = new Set(allPhotos().map(({ name }) => name));
+  // Going on leads to what is still to be done, going back to all that were there.
+  const isLeft = ({ done }) => !(offset > 0 && view.missing.has('done') && done);
+  const there = new Set(allPhotos().filter(isLeft).map(({ name }) => name));
   return others.find((name) => there.has(name));
 }
 
@@ -4486,6 +4496,8 @@ const actions = {
   keep: () => keepScans([currentPhoto()]),
   'keep-photo': (name) => keepScans(server.photos.filter((photo) => photo.name === name)),
   'keep-selection': () => keepScans(selectedWithScans()),
+  done: () => setDone([currentPhoto()]),
+  'done-selection': () => setDone(selectedPhotos()),
   'turn-selection'(degrees) {
     for (const name of view.selection) turn(name, Number(degrees));
   },
@@ -4950,6 +4962,11 @@ function keepScans(photos) {
   return api('PUT', 'photos/keep_scans', { names, keep });
 }
 
+function setDone(photos) {
+  const names = photos.map(({ name }) => name);
+  return api('PUT', 'photos/done', { names, done: !photos.every(({ done }) => done) });
+}
+
 function askDeletePhoto(name, isOnlyScan = false) {
   view.dialog = {
     kind: 'confirm',
@@ -5139,8 +5156,10 @@ document.addEventListener('keydown', (event) => {
   else if (!view.photo && view.selection.size) keys.Delete = 'ask-delete-selection';
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
-    if (!view.slot && !isWaiting(view.photo))
+    if (!view.slot && !isWaiting(view.photo)) {
+      keys.e = 'done';
       keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
+    }
   }
   const [action, value] = [keys[event.key]].flat();
   if (!action || (event.key === 'Enter' && event.target.matches('button'))) return;

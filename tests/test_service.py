@@ -1832,6 +1832,62 @@ def test_streaks_of_a_photo_between_others(app):
     assert corrected.mean(axis=(0, 2)) == pytest.approx(clean.mean(axis=(0, 2)), rel=0.01)
 
 
+def test_photos_are_ticked_off(app):
+    def done(folder: str = "") -> dict[str, bool]:
+        return {one["name"]: one["done"] for one in app.photos_state(folder)["photos"]}
+
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    before = {name: photo.master.stat() for name, photo in app.library.photos().items()}
+    app.set_done(["foto-0001", "foto-0002"], True)
+    assert done() == {"foto-0001": True, "foto-0002": True}
+    now = {name: photo.master.stat() for name, photo in app.library.photos().items()}
+    assert now == before  # Immich would look at it again
+    app.undo(last_undo(app))
+    assert not any(done().values())
+    app.set_done(["foto-0001"], True)
+    app.scanner.lay(draw_photo(), 181)
+    scan(app, "scan", "foto-0001")
+    app.turn("foto-0001", 90)
+    wait(app)
+    app.update_photo("foto-0001", "Rome", "Anna")
+    app.new_folder("", "Oma")
+    app.move(["Rome"], "Oma")
+    assert done("Oma") == {"Oma/Rome": True}
+    app.undo(last_undo(app))
+    app.delete_photos(["Rome"])
+    app.undo(last_undo(app))
+    assert done() == {"Rome": True, "foto-0002": False}
+    app.merge(["Rome", "foto-0002"])
+    wait(app)
+    assert done() == {"Rome": False}
+    app.undo(last_undo(app))
+    wait(app)
+    assert done() == {"Rome": True, "foto-0002": False}
+    app.set_done(["foto-0002"], True)
+    app.merge(["Rome", "foto-0002"])
+    wait(app)
+    assert done() == {"Rome": True}
+    app.split("Rome", "Rome-3.tif")
+    wait(app)
+    assert len(done()) == 2 and not any(done().values())
+
+
+def test_all_photos_of_a_separated_scan_have_to_be_looked_at(app):
+    known, new = draw_photo(), draw_photo(seed=7)
+    lay_together(app, (known, 80, 60, 0))
+    scan(app, "photo")
+    save_together(app, "foto-0001", (known, 80, 60, 1), (new, 82, 60 + 45 + 6, 2))
+    app.set_done(["foto-0001"], True)
+    app.separate("foto-0001", "foto-0001-2.tif")
+    wait(app)
+    assert [one["done"] for one in app.photos_state()["photos"]] == [False, False]
+    app.undo(last_undo(app))
+    wait(app)
+    assert [one["done"] for one in app.photos_state()["photos"]] == [True]
+
+
 def test_tells_when_a_photo_was_scanned_first(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

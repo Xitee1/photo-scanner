@@ -389,6 +389,7 @@ def _merging(sidecar: Sidecar) -> dict:
     marks = {
         "dismissed": sidecar.get("dismissed", []),
         "keep_scans": sidecar.get("keep_scans", False),
+        "done": sidecar.get("done", False),
     }
     return _described(sidecar) | marks
 
@@ -1329,6 +1330,7 @@ class Service:
             "tags": sidecar.get("tags", []),
             "freshened": self._is_freshened(photo, sidecar),
             "keep_scans": sidecar.get("keep_scans", False),
+            "done": sidecar.get("done", False),
             "raws": self._raws_state(photo, sidecar, album.files),
             "busy": photo.name in self._waiting
             or photo.name in self._moving
@@ -3656,7 +3658,8 @@ class Service:
         sidecars = at_once(self.library.read_sidecar, photos)
         for photo, sidecar in zip(photos, sidecars, strict=True):
             was, now = changed[photo.name]
-            if _described(sidecar) == now:
+            state = _merging(sidecar)
+            if all(state[key] == value for key, value in now.items()):
                 before, sidecar = _texts(sidecar), sidecar | was
                 self._enter_waiting(photo, sidecar)
                 restored.append((photo, sidecar, before))
@@ -3726,6 +3729,25 @@ class Service:
             for photo, sidecar in zip(photos, sidecars, strict=True)
             if sidecar.get("keep_scans", False) != keep
         )
+        self.emit_photos()
+
+    @_alone
+    def set_done(self, names: list[str], done: bool) -> None:
+        """Only somebody who has looked at the photos says this, the app never does."""
+        photos = self._photos(self._from_one_folder(names), calculating=names)
+        sidecars = at_once(self.library.read_sidecar, photos)
+        changed = [
+            (photo, sidecar | {"done": done})
+            for photo, sidecar in zip(photos, sidecars, strict=True)
+            if sidecar.get("done", False) != done
+        ]
+        self._write(changed)
+        if len(photos) > 1 and changed:  # the button takes back a single one
+            key = f"done-{uuid4().hex}"
+            self._described[key] = {
+                photo.name: ({"done": not done}, {"done": done}) for photo, _ in changed
+            }
+            self._message("done" if done else "not_done", key, n=len(changed))
         self.emit_photos()
 
     @_alone
@@ -4895,6 +4917,7 @@ class Service:
         if not is_other:
             new_sidecar["tags"] = sidecar.get("tags", [])
             new_sidecar["keep_scans"] = sidecar.get("keep_scans", False)
+            sidecar.pop("done", None)  # somebody has to look at both
         # The master does not change if the scan is not in it.
         changed = [new_name] if entry.get("used") is False else [name, new_name]
         with self._change(masters=changed) as change:
@@ -4946,7 +4969,7 @@ class Service:
         for one in (name, new_name):
             self._check_raws(self._photo(one, calculating=True))
         change, is_waiting = self._changes[new_name] + 1, new_name in self._waiting
-        self._merge(name, new_name)
+        self._merge(name, new_name, is_back=True)
         if is_waiting:  # its master is being made, this ends it
             self._waiting.add(new_name)  # no second job for this name until then
             self._changes[new_name] = self._made[new_name] = change
@@ -5310,6 +5333,7 @@ class Service:
             "scans": [scan.name for scan in photo.scans.values()],
             "options": options,
             "parts": [],
+            "done": sidecar.pop("done", False),  # somebody has to look at all of them
         }
         if "first" in sidecar["master"] and "first" not in before:
             place = trash.file(key, path.name).relative_to(path.parent)
@@ -5420,6 +5444,8 @@ class Service:
             sidecar.setdefault("scans", []).append({**details["entry"], "file": path.name})
         if is_same:
             sidecar["master"] = _named(details["master"], details["photo"], title)
+        if details.get("done"):
+            sidecar["done"] = True
         own_master = details.get("file_of_master")
         with self._change(masters=[name, *changed]) as change:
             for old in taken:
@@ -5457,7 +5483,7 @@ class Service:
     @staticmethod
     def _is_untouched(photo: Photo, sidecar: Sidecar, part: dict, details: dict) -> bool:
         after = details.get("masters_after", {}).get(part["photo"])
-        texts = ("note", "taken", "tags", "note_scans", "keep_scans")
+        texts = ("note", "taken", "tags", "note_scans", "keep_scans", "done")
         is_same = sidecar.get("master") in (details["options"], after)
         is_same = is_same and (not photo.master or _is_own(photo.master, sidecar))
         is_alone = len(photo.scans) == 1 and not photo.notes  # also without an entry for them
@@ -5490,7 +5516,8 @@ class Service:
         typed = [one for one in dated if one["taken"] != one.get("stamped")]
         return next(iter([*typed, *dated]), {})
 
-    def _merge(self, target: str, *others: str) -> None:
+    def _merge(self, target: str, *others: str, is_back: bool = False) -> None:
+        """``is_back`` tells that a scan comes back that was a photo of its own for a moment."""
         photos = self.library.photos(folder_of(target))
         sidecar = self.library.read_sidecar(photos[target])
         own_id, before = _identify(sidecar), copy.deepcopy(sidecar)
@@ -5507,6 +5534,7 @@ class Service:
             dismissed = [*dismissed, *other.get("dismissed", [])]
             tags = [*tags, *other.get("tags", [])]
             sidecar["keep_scans"] = bool(sidecar.get("keep_scans") or other.get("keep_scans"))
+            sidecar["done"] = bool(sidecar.get("done") and (is_back or other.get("done")))
             for group, key, infix in (("scans", "scans", ""), ("notes", "note_scans", "note-")):
                 own_files = getattr(photos[target], group)
                 entries = {entry["file"]: entry for entry in other.get(key, [])}
