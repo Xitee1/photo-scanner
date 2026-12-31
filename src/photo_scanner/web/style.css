@@ -2058,8 +2058,8 @@ img.missing {
   content: '';
   position: absolute;
   inset: 11px 0;
-  background: #fff;
-  box-shadow: 0 0 0 1px #0009;
+  background: #4250af;
+  box-shadow: 0 0 0 1px #fff;
 }
 .line i {
   position: absolute;
@@ -2079,11 +2079,11 @@ img.missing {
 }
 .line i::after {
   content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 5px;
-  background: #fff;
-  box-shadow: 0 0 0 1px #0009;
+  width: 12px;
+  height: 12px;
+  border-radius: 6px;
+  background: #4250af;
+  box-shadow: 0 0 0 2px #fff;
 }
 .edit {
   padding: 8px 16px 16px;
