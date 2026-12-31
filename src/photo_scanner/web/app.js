@@ -1585,8 +1585,10 @@ function details(photo) {
       add('combined_from', n === 1 ? t('scan_1') : t('scans', { n }));
     }
     if (shown.dpi) add('resolution', `${[...new Set([shown.dpi].flat())].join(' × ')} dpi`);
-    if (shown.color)
-      add('color', `${t(`color_${shown.color}`)}, ${t('bits', { n: shown.depth })}`);
+    if (shown.color) {
+      const gray = shown.color === 'gray' ? [t('color_gray')] : [];
+      add('color', [...gray, t('bits', { n: shown.depth })].join(', '));
+    }
     if (shown.angle_on_glass !== undefined) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
     if (shown.size_mm) add('size', millimetres(shown.size_mm));
     if (shown.angle !== undefined) {
