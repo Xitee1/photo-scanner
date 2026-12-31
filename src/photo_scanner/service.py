@@ -50,7 +50,7 @@ RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 # What the scan before the next one has met with, it stays visible until then
-LASTING = {"nothing_found", "too_close", "at_the_edge", "scan_failed"}
+LASTING = {"too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
 WAITING = {"not_saved", "not_safe", "scan_waits"}  # as long as there are such scans
 # Parts of what the drivers say, and what helps then
 FAULTS = {
@@ -1942,7 +1942,7 @@ class Service:
             else:
                 self._too_large.add(name)  # until the app gets more
                 gigabytes = {"need": math.ceil(need / 1e9), "most": math.floor(most / 1e9)}
-                self._message("too_large", name=name, **gigabytes)
+                self._warn("too_large", name=name, **gigabytes)
 
     @staticmethod
     def _memory_for(scans: Iterable[Path]) -> int:

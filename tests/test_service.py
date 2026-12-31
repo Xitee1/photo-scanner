@@ -293,6 +293,21 @@ def test_a_scan_added_to_the_wrong_photo_becomes_one(app):
         app.undo(left["undo"])
 
 
+def test_a_scan_in_the_wrong_photo_is_noticed_after_a_restart(app, monkeypatch):
+    """The app has ended after the scan was saved, but before anything else was done with it."""
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    ask = app._ask_rebuild
+    monkeypatch.setattr(app, "_ask_rebuild", lambda name: None)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(app, "scan", "foto-0001")
+    assert names_and_scans(app) == {"foto-0001": 2}
+    monkeypatch.setattr(app, "_ask_rebuild", ask)
+    app._resume()
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 1, "foto-0002": 1}
+
+
 def test_undo_while_the_master_of_the_new_photo_is_made(app, monkeypatch):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
@@ -1579,7 +1594,7 @@ def test_a_photo_that_needs_more_memory_than_there_is(app, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(service, "all_memory", lambda: 100_000_000)
         scan(app, "photo")
-    assert [event["key"] for event in app.events] == ["too_large"]
+    assert troubles(app) == ["too_large"]
     assert state(app)["master"] is None and not state(app)["busy"]
     assert app._unfinished == {"foto-0001"}  # it is tried again after the next start
     app._ask_rebuild("foto-0001")
