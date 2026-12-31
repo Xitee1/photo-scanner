@@ -1561,8 +1561,10 @@ function details(photo) {
       add('color', `${t(`color_${shown.color}`)}, ${t('bits', { n: shown.depth })}`);
     if (shown.angle_on_glass !== undefined) add('on_glass', `${number(shown.angle_on_glass, 1)}°`);
     if (shown.size_mm) add('size', millimetres(shown.size_mm));
-    if (shown.angle !== undefined)
-      add('turned', `${number((Number((shown.turn + shown.angle).toFixed(1)) + 360) % 360, 1)}°`);
+    if (shown.angle !== undefined) {
+      const angle = ((((shown.turn + shown.angle + 180) % 360) + 360) % 360) - 180;
+      add('turned', `${number(Number(angle.toFixed(1)) || 0, 1).replace('-', '−')}°`); // never -0
+    }
     add('file', megabytes(shown.bytes));
   }
   let title = t('master');
