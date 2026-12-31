@@ -1981,6 +1981,12 @@ img.missing {
   max-height: 92%;
   overflow: auto;
 }
+/* Its top stays where it is when something is added below. */
+.dialog.steady {
+  align-self: start;
+  margin-top: 6vh;
+  max-height: 88%;
+}
 .dialog .actions {
   position: sticky;
   bottom: -24px; /* the padding of the dialog */
@@ -2085,7 +2091,9 @@ img.missing {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  margin-top: 16px;
+}
+.searching {
+  margin-top: 20px;
 }
 .address .field {
   flex: 1 1 200px;

@@ -2700,7 +2700,7 @@ function setupDialog({ step: current, measured, streaks = [] }) {
     2: '',
     3: button('save-setup', t('save'), 'filled'),
   }[current];
-  return `<div class="dialog" role="dialog" tabindex="-1" aria-label="${t('setup')}"><h2>${t('setup')}</h2>
+  return `<div class="dialog steady" role="dialog" tabindex="-1" aria-label="${t('setup')}"><h2>${t('setup')}</h2>
     <ol class="steps">${steps}</ol>${content}
     <div class="actions">
       ${current === 3 ? `${button('save-no-streaks', t('no_streaks'), 'text')}<span class="spacer"></span>` : ''}
@@ -2819,7 +2819,7 @@ const confirmDialog = ({ title, text, action, label = t('delete') }) =>
     </div></div>`;
 
 const describeDialog = () =>
-  `<div class="dialog small" role="dialog" tabindex="-1" aria-label="${t('describe')}">
+  `<div class="dialog small steady" role="dialog" tabindex="-1" aria-label="${t('describe')}">
     <h2>${view.dialog.names.length > 1 ? t('describe_photos', { n: view.dialog.names.length }) : t('describe_photo')}</h2>
     ${dateField('dialog', '')}
     <div class="caption replaces" data-replaces hidden></div>
@@ -2848,16 +2848,16 @@ function networkDialog({ found, isAdding }) {
     return row(network, button('remove-scanner', t('remove'), 'text danger', { attributes }), note);
   });
   const title = t('add_network_scanner');
-  return `<div class="dialog" role="dialog" tabindex="-1" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
-    <div class="caption">${t('searching_network')}</div>
-    ${endlessBar}
-    <ul class="scanners">${others.join('')}</ul>
+  return `<div class="dialog steady" role="dialog" tabindex="-1" aria-label="${title}" data-scroll="network"><h2>${title}</h2>
     <div class="address">
       <label class="field"><span>${t('address')}</span>
         <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
       ${button('add-address', t(isAdding ? 'connecting_to_address' : 'add'), 'filled', {
         attributes: isAdding ? 'disabled' : '',
       })}</div>
+    <div class="caption searching">${t('searching_network')}</div>
+    ${endlessBar}
+    <ul class="scanners">${others.join('')}</ul>
     ${known.length ? `<div class="heading">${t('added')}</div>` : ''}
     <ul class="scanners">${known.join('')}</ul>
     <div class="actions">${button('close-dialog', t('done'), 'text')}</div></div>`;
