@@ -3789,6 +3789,7 @@ document.addEventListener('keydown', (event) => {
   else if (view.glass) keys = { Escape: 'glass' };
   else if (view.trash) keys = { Escape: 'trash' };
   else if (view.review) keys = { Escape: 'review' };
+  else if (!view.photo && view.selection.size) keys.Delete = 'ask-delete-selection';
   else if (view.photo) {
     keys = { Escape: 'home', ArrowLeft: ['step', -1], ArrowRight: ['step', 1], i: 'details' };
     if (!view.slot) keys.Delete = view.file ? 'ask-delete-file' : 'ask-delete-photo';
