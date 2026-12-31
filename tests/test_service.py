@@ -990,6 +990,28 @@ def test_tells_how_a_scan_has_ended(app):
     assert list(dict.fromkeys(results)) == [(False, False), (True, False), (False, True)]
 
 
+def test_chooses_the_photo_for_a_note(app):
+    lay_together(app, (draw_photo(), 80, 60, 0), (draw_photo(seed=7), 80, 160, 0))
+    scan(app, "photo")
+    shown = app.photos_state()
+    assert (shown["last"], shown["noted"]) == (["foto-0001", "foto-0002"], "foto-0002")
+    buttons = {"3": "note"}
+    app.update_scanner_settings(app.profile.settings.model_copy(update={"buttons": buttons}))
+    app.choose_for_note("foto-0001")
+    app.update_photo("foto-0001", "Garden", None, None, None)
+    assert app.photos_state()["noted"] == "Garden"
+    app._on_button("3")
+    wait(app)
+    assert [len(photo["notes"]) for photo in app.photos_state()["photos"]] == [1, 0]
+    app.choose_for_note(None)
+    assert app.photos_state()["noted"] == "foto-0002"
+    app.choose_for_note("Garden")
+    app.scanner.lay(draw_photo(seed=9), 2)
+    scan(app, "photo")
+    shown = app.photos_state()
+    assert (shown["last"], shown["noted"]) == (["foto-0003"], "foto-0003")
+
+
 def test_tells_when_the_next_photo_can_be_placed(app):
     ready = []
 

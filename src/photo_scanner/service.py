@@ -203,6 +203,7 @@ class Service:
         self._seen: dict[str, NetworkScanner] = {}  # in the network just now, by their addresses
         self.profile: Profile | None = None  # of the scanner in use, or of the last one
         self._status: dict = {"phase": "idle"}
+        self._noted: str | None = None  # photo that was chosen for the next note
         self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
         self._stopping = False
@@ -308,7 +309,8 @@ class Service:
                 "type": "photos",
                 "photos": [self._photo_state(photo) for photo in photos.values()],
                 "pending": [str(scan) for scan in self._unassigned],  # belong to no photo yet
-                "last": self._last_photo(),
+                "last": self._last_photos(),  # those of the last scan
+                "noted": self._photo_for_note(),
             }
 
     def emit_photos(self) -> None:
@@ -411,7 +413,7 @@ class Service:
         action = self.profile.settings.buttons.get(name, "none")
         if action == "none":
             return
-        last = self._last_photo()
+        last = self._photo_for_note() if action == "note" else self._last_photo()
         try:
             if action in ("auto", "photo"):
                 self.request(Request(action))
@@ -429,12 +431,28 @@ class Service:
 
     def _last_photo(self) -> str | None:
         """The photo that was scanned last."""
-        scanned = [
+        return next(reversed(self._last_photos()), None)
+
+    def _last_photos(self) -> list[str]:
+        """All photos of the last scan, there may have been several on the glass."""
+        scanned = {
             (entry.get("scanned", ""), photo.name)
             for photo in self.library.photos().values()
             for entry in self.library.read_sidecar(photo).get("scans", [])
-        ]
-        return max(scanned)[1] if scanned else None
+        }
+        latest = max(scanned)[0] if scanned else None
+        return sorted(name for when, name in scanned if when == latest)
+
+    def choose_for_note(self, name: str | None) -> None:
+        """The photo that the next note belongs to, None for the one that was scanned last."""
+        with self._lock:
+            if name and name not in self.library.photos():
+                raise RequestError("unknown_photo", name=name)
+            self._noted = name
+        self.emit_photos()
+
+    def _photo_for_note(self) -> str | None:
+        return self._noted if self._noted in self.library.photos() else self._last_photo()
 
     def request(self, request: Request) -> None:
         """Start a scan, or remember it while the carriage moves back."""
@@ -888,6 +906,8 @@ class Service:
 
     def _place(self, scan: Unsaved, target: str | None, pictures: Pictures, replace: bool) -> None:
         scan.is_new, scan.photo = not target, target or self._next_name()
+        if scan.kind != "note":
+            self._noted = None  # the next note belongs to this photo
         photo = self.library.photo(scan.photo)
         if scan.kind == "note":
             number = max(photo.notes, default=0) + 1
@@ -1498,6 +1518,8 @@ class Service:
                 for old, new in self.library.rename(photo, new_name):
                     self.previews.moved(old, new)
                 self._forget(name)
+                if self._noted == name:
+                    self._noted = new_name
                 for key, (photo_name, day) in self._entered.items():
                     if photo_name == name:
                         self._entered[key] = new_name, day

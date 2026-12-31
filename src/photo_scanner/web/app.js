@@ -12,7 +12,8 @@ const server = {
   scanner: { phase: 'idle', connected: false },
   photos: [],
   pending: [], // scans that belong to no photo yet
-  last: null,
+  last: [], // photos of the last scan
+  noted: null, // the photo that gets the next note
 };
 const view = {
   photo: null, // name of the open photo, null shows the overview
@@ -23,6 +24,7 @@ const view = {
   edit: null,
   selection: new Set(),
   kind: 'photo',
+  noted: undefined, // the open photo as the server knows it
   dialog: null,
   picker: null, // the open calendar for the date
   search: '',
@@ -364,7 +366,7 @@ function renderSide() {
   let label = t(settings.scan_button === 'auto' ? 'scan' : 'scan_new');
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
-  const possible = view.kind === 'photo' || view.photo || server.last;
+  const possible = view.kind === 'photo' || view.photo || server.noted;
   const start = button('scan', label, 'filled', {
     iconName: view.kind === 'note' ? 'note' : 'scanner',
     attributes: scanner.connected && possible ? '' : 'disabled',
@@ -383,6 +385,7 @@ function renderSide() {
         <div data-live></div><div data-hatched></div>${icon('fullscreen')}</button>
       ${(scanner.light && saved) || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
+      ${view.kind === 'note' ? notedPhotos() : ''}
       <div class="columns">${qualitySelects()}</div>
       ${['cut_border', 'turn', 'remove_streaks', 'even_light']
         .map((name) => toggle(name, t(name), options[name]))
@@ -397,6 +400,34 @@ function renderSide() {
   );
   showHatched();
   showProgress();
+}
+
+/** The photo that gets the next note, or those of the last scan to choose from. */
+function notedPhotos() {
+  const chosen = view.photo ?? server.noted;
+  const names = view.photo || !server.last.includes(chosen) ? [chosen] : server.last;
+  const photos = server.photos.filter(({ name }) => names.includes(name));
+  const content = ({ name, master, scans }) =>
+    `<i>${master || scans[0] ? previewImage(master ?? scans[0]) : ''}</i>
+      <span>${escape(name)}</span>`;
+  const items = photos.map((photo) =>
+    photos.length < 2
+      ? `<div>${content(photo)}</div>`
+      : `<button role="radio" aria-checked="${photo.name === chosen}" data-action="note-for"
+          data-value="${escape(photo.name)}">${content(photo)}
+          ${photo.name === chosen ? icon('check') : ''}</button>`,
+  );
+  const role = photos.length < 2 ? 'group' : 'radiogroup';
+  return `<div class="noted" role="${role}" aria-label="${t('note_for')}"
+    title="${t('note_for')}">${items.join('')}</div>`;
+}
+
+/** The button on the scanner uses the open photo as well. */
+function tellNoted() {
+  const { photo } = view;
+  if (!loaded || photo === view.noted || (!photo && view.noted === undefined)) return;
+  view.noted = photo;
+  api('PUT', 'scans/note', { photo });
 }
 
 function showProgress() {
@@ -2094,6 +2125,7 @@ function render() {
   showLive();
   focusPicker();
   if (loaded) updateAddress();
+  tellNoted();
 }
 
 // --- Address ----------------------------------------------------------------
@@ -2237,10 +2269,11 @@ const actions = {
   'remove-area'(index) {
     view.dialog.streaks = view.dialog.streaks.filter((_, other) => other !== Number(index));
   },
+  'note-for': (photo) => api('PUT', 'scans/note', { photo }),
   scan() {
     const { photo } = view;
     if (view.kind === 'note')
-      return api('POST', 'scans', { kind: 'note', photo: photo ?? server.last });
+      return api('POST', 'scans', { kind: 'note', photo: photo ?? server.noted });
     if (photo) return api('POST', 'scans', { kind: 'scan', photo });
     return api('POST', 'scans', { kind: server.settings.scan_button });
   },

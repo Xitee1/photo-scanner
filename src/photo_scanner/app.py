@@ -40,6 +40,10 @@ FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
 LIVE = "/api/scanner/live.jpg"
 
 
+class NoteBody(BaseModel):
+    photo: str | None
+
+
 class ScanBody(BaseModel):
     kind: str = Field(pattern="^(auto|photo|scan|note|setup)$")
     photo: str | None = None
@@ -246,6 +250,11 @@ def _put_scanner_settings(body: ScannerSettings) -> dict:
 @app.post("/api/scans", status_code=202)
 def _post_scan(body: ScanBody) -> None:
     service.request(ScanRequest(body.kind, body.photo, body.replace))
+
+
+@app.put("/api/scans/note", status_code=204)
+def _put_note(body: NoteBody) -> None:
+    service.choose_for_note(body.photo)
 
 
 @app.delete("/api/scans", status_code=202)
