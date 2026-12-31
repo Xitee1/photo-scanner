@@ -797,6 +797,7 @@ input[type='range'] {
 .hatched {
   position: absolute;
   inset: 0 auto;
+  min-width: 6px; /* on the small glass a narrow one would not be seen */
   background: repeating-linear-gradient(135deg, #8d8b98 0 1.5px, #ecebf100 1.5px 6px);
 }
 .live,
