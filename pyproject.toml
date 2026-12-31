@@ -17,6 +17,7 @@ dependencies = [
     "numpy",
     "opencv-python-headless",
     "pyyaml",
+    "rawpy>=0.28.0",
     "tifffile",
     "uvicorn[standard]",
     "watchfiles",

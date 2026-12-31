@@ -12,6 +12,8 @@ import cv2
 import numpy as np
 import tifffile
 
+from photo_scanner import raw
+
 MM_PER_INCH = 25.4
 SCAN_BLOCK = 32 << 20  # bytes of the raw file to read at a time
 _PARTS, _PART_SIZE = 8, 1 << 16  # that are read for a digest
@@ -152,6 +154,8 @@ def read(path: Path) -> np.ndarray:
     """Read an image as (height, width, 1 or 3)."""
     if path.suffix.lower() in (".tif", ".tiff"):
         image = tifffile.imread(path, maxworkers=4)
+    elif path.suffix.lower() in raw.SUFFIXES:
+        return _ENCODE[raw.develop(path)]
     else:
         image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
         if image is None:
@@ -169,6 +173,8 @@ def read_shape(path: Path) -> tuple[int, ...]:
         with tifffile.TiffFile(path) as file:
             page = file.pages[0]
             return (*page.shape, page.dtype.itemsize)
+    if path.suffix.lower() in raw.SUFFIXES:
+        return (*raw.size(path), 3, 2)
     with path.open("rb") as file:
         shape = _png_shape(file) if file.read(8) == _PNG else _jpeg_shape(file)
     if shape:
@@ -235,7 +241,8 @@ def read_dpi(path: Path) -> tuple[float, float] | None:
     if path.suffix.lower() in (".tif", ".tiff"):
         with tifffile.TiffFile(path) as file:
             tags = file.pages[0].tags
-            if "XResolution" in tags and "YResolution" in tags:
+            has_unit = "ResolutionUnit" not in tags or tags["ResolutionUnit"].value != 1
+            if has_unit and "XResolution" in tags and "YResolution" in tags:
                 x, y = tags["XResolution"].value, tags["YResolution"].value
                 return x[0] / x[1], y[0] / y[1]
     elif path.suffix.lower() == ".png":
