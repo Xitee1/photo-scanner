@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 from websockets.sync.client import connect
 
-from photo_scanner import epson
-from tests.conftest import free_port, only_if
+from photo_scanner import epson, images
+from tests.camera import Camera, raw_file, scene
+from tests.conftest import draw_photo, free_port, only_if
 
 WEB = Path(epson.__file__).parent / "web"
 SCANNER = "192.0.2.10"  # an address that belongs to nobody
@@ -116,7 +117,7 @@ def api(port: int, method: str, path: str, body: object = None) -> bytes:
 
 
 def use_app(port: int) -> None:
-    """Scan a photo and a note, freshen the photo up and download it."""
+    """Scan a photo and a note, freshen the photo up, download it and import a raw file."""
     end = time.monotonic() + 60
     while True:
         try:
@@ -152,7 +153,13 @@ def use_app(port: int) -> None:
         look = {"brightness": 10, "contrast": 10, "cast": 10}
         api(port, "PUT", "api/photos/freshen", {"names": ["foto-0001"], "look": look})
         wait(lambda: "freshen" in state["photos"]["photos"][0]["master"] and is_idle())
-    assert api(port, "GET", "api/download?name=foto-0001").startswith(b"\xff\xd8")
+        assert api(port, "GET", "api/download?name=foto-0001").startswith(b"\xff\xd8")
+        view = Camera(330, size=(900, 600))
+        picture = scene("wood", (draw_photo(150, 100), 210, 150, 3), camera=view)
+        send = f"http://127.0.0.1:{port}/api/imports?name=IMG_1.CR2&folder="
+        with urllib.request.urlopen(send, raw_file(images.decode(picture))) as answer:
+            assert "id" in json.loads(answer.read())
+        wait(lambda: len(state["photos"]["photos"]) == 2 and is_idle())
 
 
 without_network = only_if(

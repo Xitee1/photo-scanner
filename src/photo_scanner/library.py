@@ -8,6 +8,7 @@ One photo consists of these files:
 
     foto-0004.tif         master, made from all scans
     foto-0004-1.tif       first scan, untouched apart from quarter turns
+    foto-0004-2.cr2       a picture from a camera instead of a scan, never touched
     foto-0004-note-1.tif  scanned note, for example the back of the photo
     foto-0004.tif.xmp     sidecar with the note, rotation, crop and details of the scans
 """
@@ -51,7 +52,7 @@ log = logging.getLogger(__name__)
 UNFINISHED = "unfinished.json"
 LEAST_SPACE = 20_000_000  # bytes, below that not even the lists of the app may fit
 LONGEST = 255  # bytes in the name of a file
-IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
+IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2"}
 _GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
 _NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
 ALBUMS_KEPT = 5

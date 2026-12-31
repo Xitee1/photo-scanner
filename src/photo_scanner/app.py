@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.datastructures import MutableHeaders
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from watchfiles import awatch
 
@@ -33,6 +34,7 @@ from photo_scanner import guard, health, images, workers
 from photo_scanner.changes import Unsettled
 from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
+from photo_scanner.imports import Arriving, not_kept
 from photo_scanner.library import folder_of, renamed, title_of
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
@@ -137,6 +139,10 @@ class DescribeBody(NamesBody):
 class TurnBody(BaseModel):
     degrees: int = Field(multiple_of=90)
     file: str | None = None
+
+
+class CameraBody(BaseModel):
+    on: bool
 
 
 class SplitBody(BaseModel):
@@ -515,6 +521,77 @@ def _delete_scan() -> None:
     service.stop()
 
 
+@asynccontextmanager
+async def _arrived(request: Request, name: str) -> AsyncIterator[tuple[Arriving, str]]:
+    """The file in the body of a request once all of it is on the disk, and its digest. Whoever does
+    not take it leaves nothing behind."""
+    try:
+        arriving = await asyncio.to_thread(service.imports.begin, name)
+    except OSError as error:
+        raise not_kept(name, error) from error
+    try:
+        try:
+            async for part in request.stream():
+                await asyncio.to_thread(arriving.write, part)
+            digest = await asyncio.to_thread(arriving.finish)
+        except ClientDisconnect:
+            log.info("the upload of %s was cut off", name)
+            raise
+        except OSError as error:
+            raise not_kept(name, error) from error
+        yield arriving, digest
+    finally:
+        await asyncio.to_thread(arriving.forget)
+
+
+@app.post("/api/imports")
+async def _post_import(
+    request: Request,
+    name: Annotated[str, Query(min_length=1, max_length=255)],
+    folder: str,
+    kind: Literal["photo", "scan", "note"] = "photo",
+    photo: str | None = None,
+    anyway: bool = False,
+) -> dict:
+    """Take a picture from a camera, the body is the file. The answer comes once it is safe.
+
+    If the folder has the same file already, nothing happens and the answer names the photo.
+    """
+    imports = service.imports
+    target = await asyncio.to_thread(service.check_import, kind, folder, photo)
+    async with _arrived(request, name) as (arriving, digest):
+        if not anyway and (known := await asyncio.to_thread(imports.known, digest, folder)):
+            return {"known": known}
+        return {"id": await asyncio.to_thread(imports.take, arriving, digest, kind, folder, target)}
+
+
+@app.post("/api/cameras/sheet")
+async def _post_sheet(
+    request: Request, name: Annotated[str, Query(min_length=1, max_length=255)]
+) -> dict:
+    """What a picture of a white sheet tells about the camera. It is not saved yet."""
+    async with _arrived(request, name) as (arriving, _):
+        return await asyncio.to_thread(service.imports.measure, arriving)
+
+
+@app.get("/api/cameras/sheet.jpg")
+def _get_camera_sheet() -> Response:
+    if not (picture := service.imports.sheet):
+        raise HTTPException(404)
+    return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/cameras/sheet", status_code=204)
+def _put_camera_sheet() -> None:
+    service.finish_camera()
+
+
+@app.put("/api/cameras/{camera}", status_code=204)
+def _put_camera(camera: str, body: CameraBody) -> None:
+    """Whether what was measured holds for new pictures."""
+    service.switch_camera(camera, body.on)
+
+
 @app.get(LIVE)
 def _get_live() -> Response:
     """The picture, and in the headers what belongs to exactly this one."""
@@ -752,8 +829,9 @@ def _path(file: str) -> Path:
 
 
 @app.get("/api/files/{file:path}/preview.jpg")
-def _get_preview(file: str, size: int = SMALL) -> Response:
-    """Answers at once. If there is no preview yet, an event tells when to ask again."""
+def _get_preview(file: str, size: int = SMALL, turn: Literal[0, 90, 180, 270] = 0) -> Response:
+    """Answers at once. If there is no preview yet, an event tells when to ask again. ``turn`` is
+    for the files of cameras, which are never turned themselves."""
     if size not in (SMALL, LARGE):
         raise HTTPException(404)
     path = service.library.folder / file
@@ -761,6 +839,7 @@ def _get_preview(file: str, size: int = SMALL) -> Response:
     if data is None:
         # Nothing is wrong, so this is no error, but without a picture the browser takes it for one.
         return Response(status_code=202, headers={"Cache-Control": "no-store"})
+    data = images.turned_jpeg(data, turn) if turn else data
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
@@ -783,7 +862,7 @@ def _get_pending(scan: int, size: Literal["400", "2000"] = "400") -> Response:
 @app.get("/api/files/{file:path}/full.jpg")
 def _get_full(file: str) -> Response:
     with _full:  # whoever goes from photo to photo quickly would have many of them in the memory
-        data = images.full_size(images.read(_path(file)))
+        data = images.full_size(service.picture(_path(file)))
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 

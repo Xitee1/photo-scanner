@@ -80,6 +80,7 @@ class MasterEntry(TypedDict, total=False):
     combined_from: list[str]
     dpi: int
     size_mm: list[float]
+    no_size: bool  # they are only a guess, like the resolution
     color: str
     depth: int
 
@@ -106,6 +107,16 @@ class ScanEntry(TypedDict, total=False):
     known_text: str  # the same after that, another photo may still want it
     written: list[int]  # bytes and time of the file when the master was made from it
     streaks: str  # if there is too little lid around the photo to measure them
+    # Of a picture from a camera, see camera.py. Its file is never changed.
+    original: str  # the digest of the file
+    view: list[float]  # corners of what is shown as the scan, in pixels of the file
+    pixels: list[int]  # width and height of this
+    paper_mm: list[float]  # corners of the photo in it, if they are clear
+    light: str  # how it falls on the photo
+    camera_setup: str  # when the white sheet was photographed
+    no_size: bool  # nobody knows how large the photo is, so the mm are only a guess
+    unclear: bool  # the photo is not where it should be after the white sheet
+    finished: bool  # a note, it is shown with an even light
 
 
 class Sidecar(TypedDict, total=False):

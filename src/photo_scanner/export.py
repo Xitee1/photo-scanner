@@ -17,12 +17,18 @@ QUALITY = 90
 _XMP_HEADER = b"http://ns.adobe.com/xap/1.0/\0"
 
 
-def jpg(path: Path, data: Sidecar, matrix: list[float] | None = None) -> bytes:
+def jpg(
+    path: Path,
+    data: Sidecar,
+    matrix: list[float] | None = None,
+    image: np.ndarray | None = None,
+) -> bytes:
     """A JPG of an image file that is never larger than the image.
 
-    ``matrix`` is needed for a scan whose colours are still those of the sensor.
+    ``matrix`` is needed for a scan whose colours are still those of the sensor, and ``image`` if
+    the file does not show what is wanted.
     """
-    image = images.read(path)
+    image = images.read(path) if image is None else image
     if matrix and image.shape[2] == 3:
         linear = images.decode(image)
         image = images.encode(images.apply_matrix(linear, np.float32(matrix).reshape(3, 3)))

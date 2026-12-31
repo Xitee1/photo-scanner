@@ -27,9 +27,15 @@ _EMPTY = images.jpeg(np.full((3, 4, 3), 128, np.uint8))
 
 
 class Previews:
-    def __init__(self, folder: Path, on_ready: Callable[[Path], None]) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        on_ready: Callable[[Path], None],
+        read: Callable[[Path], np.ndarray] | None = None,
+    ) -> None:
         self._folder = folder
         self._on_ready = on_ready  # gets the path of the file
+        self._read = read  # shows a file, if not all of it is meant
         self._shown: dict[Path, Pictures] = {}  # of scans that have no file yet
         self._wanted: dict[Path, tuple[bool, int]] = {}  # selected ones first, then the latest
         self._count = 0
@@ -179,7 +185,11 @@ class Previews:
                 key = self._key(path, info)
                 try:
                     if not all(self._file(key, size).exists() for size in (SMALL, LARGE)):
-                        self.add(path, info, self.make(images.read(path), images.read_dpi(path)))
+                        self.add(
+                            path,
+                            info,
+                            self.make((self._read or images.read)(path), images.read_dpi(path)),
+                        )
                 except Exception as error:  # whatever is wrong with a file from somewhere else
                     log.warning("no preview of %s: %s", path.name, error)
                     self._broken.add(key)

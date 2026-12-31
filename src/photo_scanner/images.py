@@ -279,6 +279,12 @@ def jpeg(image: np.ndarray, quality: int = 88) -> bytes:
     return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
 
 
+def turned_jpeg(picture: bytes, degrees: int) -> bytes:
+    """A preview after it was turned clockwise."""
+    image = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR_RGB)
+    return jpeg(np.ascontiguousarray(np.rot90(image, -degrees // 90)))
+
+
 def preview(
     image: np.ndarray, dpi: tuple[float, float] | None, size: int, quality: int = 88
 ) -> bytes:

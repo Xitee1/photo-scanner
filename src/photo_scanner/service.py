@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import threading
 import time
 from collections import Counter, defaultdict
@@ -25,6 +26,7 @@ import numpy as np
 import yaml
 
 from photo_scanner import (
+    camera,
     changes,
     dates,
     export,
@@ -55,6 +57,7 @@ from photo_scanner.discovery import Search
 from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
+from photo_scanner.imports import Imports, Upload
 from photo_scanner.library import (
     LONGEST,
     NO_ALBUM,
@@ -91,14 +94,24 @@ from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 log = logging.getLogger(__name__)
 
 # Details of a scan that the browser does not need
-HIDDEN = ("file", "streaks", "written", "known_text")
+HIDDEN = (
+    "file",
+    "streaks",
+    "written",
+    "known_text",
+    "original",
+    "view",
+    "pixels",
+    "paper_mm",
+    "light",
+)
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
 # What the scan before the next one has met with, it stays visible until then
 LASTING = {"scan_broken", "too_large", "nothing_found", "too_close", "at_the_edge", "scan_failed"}
 LASTING |= {"already_scanned", "already_scanned_n"}
-HERE = {"not_saved", "scan_needs_space", "scan_waits"}
+HERE = {"not_saved", "scan_needs_space", "scan_waits", "import_waits"}
 WAITING = {*HERE, "not_safe", "scan_elsewhere"}  # as long as there are such scans
 # Parts of what the drivers say, and what helps then
 FAULTS = {
@@ -112,6 +125,7 @@ MASTER_FILE = ("master_file", "master_digest")  # tell which file the app has wr
 LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
+OF_CAMERA = ("original", "camera_setup")
 ASSIGNED_KEPT = 50  # scans whose photos are remembered for those that follow them
 PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
 # Bytes of small versions of photos to recognise them when they are scanned again, and of the
@@ -462,8 +476,14 @@ def _version(photo: Photo, sidecar: Sidecar, size: Callable[[Path], int]) -> str
 
 def _has_version(path: Path, version: str) -> bool:
     """Whether a file is still the one that was shown with this version. A new file always has
-    another time, but it may be only a second later."""
-    return size_and_time(path)[1] == int(version)
+    another time, but it may be only a second later. See also ``_shown_version``."""
+    return 0 <= int(version) - size_and_time(path)[1] < 4
+
+
+def _shown_version(changed: int, entry: ScanEntry) -> str:
+    """Another one for every picture that is shown of a file. That of a camera stays the same when
+    its photo is turned."""
+    return str(changed + entry.get("turn", 0) // 90 if "view" in entry else changed)
 
 
 def _places(entries: Iterable[ScanEntry]) -> list[tuple]:
@@ -635,7 +655,9 @@ class Service:
         self.previews = Previews(
             settings.CONFIG_DIR / "previews",
             lambda path: self.emit({"type": "preview", "file": self.library.name(path)}),
+            lambda path: self.picture(path, is_turned=False),
         )
+        self.imports = Imports(self, settings.CONFIG_DIR)
         self.setup: Setup | None = None
         self.scanner = Scanner(self._on_button, self._on_scanner, self._on_change)
         self.scanner.wanted = self.settings.scanner
@@ -673,7 +695,7 @@ class Service:
         self._unassigned: dict[int, Unsaved] = {}  # it is not clear yet which photo they are
         self._assigned: dict[int, str] = {}  # the photos of the last scans
         self._last_run: dict[str, list[str]] = {}  # captures of the last scan, by folders
-        self._shelf = Shelf(settings.CONFIG_DIR / "unsaved")
+        self._shelf = Shelf(settings.CONFIG_DIR / "unsaved", self.imports.is_uploaded)
         self._version = self._shelf.last_version()
         self._references: dict[str, Scan] = Kept(REFERENCES_KEPT, lambda scan: scan.image.nbytes)
         self._moving: set[str] = set()  # photos whose files are being changed by a job
@@ -754,6 +776,7 @@ class Service:
                 self.destination = self.library.nearest(self._folders.current)
                 self._finish_renaming()
                 self._resume()
+                self.imports.resume()
             except OSError as error:
                 log.warning("cannot open the folder with the photos: %s", error)
                 self.is_open = False
@@ -821,6 +844,7 @@ class Service:
         scanner.start()
         for jobs in (self._recognising, self._saving, self._notes, self._tidying):
             jobs.shutdown(wait=False, cancel_futures=True)
+        self.imports.close()
         self._masters.close()
         self._showing.shutdown(wait=False, cancel_futures=True)
         for scan in [*self._unassigned.values(), *self._unsaved.values()]:
@@ -833,7 +857,7 @@ class Service:
         with self._lock:  # one job may ask for the next one
             scans = [*self._unsaved.values(), *self._unassigned.values()]
             is_saving = any(not scan.is_late for scan in scans)
-            return bool(is_saving or self._waiting or self._moving)
+            return bool(is_saving or self._waiting or self._moving or self.imports.is_busy)
 
     def _late(self) -> list[Unsaved]:
         """Scans that could not be saved yet, the oldest first."""
@@ -1000,7 +1024,7 @@ class Service:
             raise RequestError("scanner_busy")
         scans = [*self._unsaved.values(), *self._unassigned.values()]
         busy = [*self._waiting, *self._moving, *self._tidied, *self._erasing]
-        if is_inside(*busy, *(scan.place for scan in scans)):
+        if is_inside(*busy, *self.imports.places, *(scan.place for scan in scans)):
             raise RequestError("still_working")
 
     def _finish_renaming(self) -> None:
@@ -1152,6 +1176,8 @@ class Service:
             and {"measured": self.setup.measured, "streaks": self.setup.streaks},
             "live": self.live.version,
             "reading": self.live.edge is not None,
+            "imports": self.imports.state(),
+            "cameras": self.imports.cameras.state(),
             "troubles": self._troubles,
             "question": self._question and {"id": self._question.id, "keys": self._question.keys},
             **self._status,
@@ -1305,13 +1331,15 @@ class Service:
             if not unsaved and path.name not in album.files:
                 raise FileNotFoundError(path)
             size, changed = (0, 0) if unsaved else album.files[path.name]
+            entry = details.get(path.name, {})
             return {
                 "file": path.name,
                 "number": number,
-                "version": str(unsaved.version if unsaved else changed),
+                "version": str(unsaved.version) if unsaved else _shown_version(changed, entry),
                 "bytes": unsaved.image.nbytes if unsaved else size,
                 "saving": bool(unsaved),
-                **{k: v for k, v in details.get(path.name, {}).items() if k not in HIDDEN},
+                "imported": "view" in entry,
+                **{k: v for k, v in entry.items() if k not in HIDDEN},
             }
 
         master, files = None, {*photo.scans.values(), *photo.notes.values()}
@@ -1419,7 +1447,8 @@ class Service:
             if self.is_open:  # before that nobody knows what lies on the disk of the computer
                 are_from_here = {self._is_from_here(scan) for scan in scans}
                 over |= {"scan_elsewhere"} if False not in are_from_here else set()
-                over |= HERE if True not in are_from_here else set()
+                over |= HERE - {"import_waits"} if True not in are_from_here else set()
+            over |= set() if self.imports.state()["waiting"] else {"import_waits"}
             self._troubles = [one for one in self._troubles if one["key"] not in over]
 
     def _ask(self, doubts: dict[str, dict], request: Request, seen: Seen) -> None:
@@ -1702,6 +1731,11 @@ class Service:
         if not self.library.is_folder(folder):
             self._choose_destination(self.library.nearest(folder))
             raise RequestError("folder_gone", folder=folder)
+        self._check_target(request)
+        return replace(request, folder=folder)
+
+    def _check_target(self, request: Request) -> None:
+        """Whether the photo can get another scan or note."""
         if request.photo:
             photo = self.library.find(request.photo)
             if not photo:
@@ -1716,7 +1750,6 @@ class Service:
                 self._check_raws(photo)
                 if photo.master and not photo.scans:  # the only original of this picture
                     raise RequestError("no_scans", name=photo.name)
-        return replace(request, folder=folder)
 
     def _find_candidates(self, request: Request) -> None:
         """In the background, because it reads many files."""
@@ -2112,6 +2145,95 @@ class Service:
         self._emit_scanner()
         self._message("set_up")
 
+    # --- Pictures from a camera ----------------------------------------------------------
+
+    def check_import(self, kind: str, folder: str, photo: str | None) -> str | None:
+        """Whether a picture can be taken. Returns the photo that gets it."""
+        self.look_at_library()
+        if self.wrong:
+            raise RequestError(f"folder_{self.wrong}")
+        self._check_open()
+        with self._lock:
+            if not self.library.is_folder(folder):
+                raise RequestError("folder_gone", folder=folder)
+            if kind == "photo":
+                return None
+            if not photo:
+                raise RequestError("no_photo_yet")
+            if folder_of(photo) != folder:
+                raise RequestError("unknown_photo", name=photo)
+            self._check_target(Request(kind, photo))
+        return photo
+
+    def photo_with(self, digest: str, folder: str) -> str | None:
+        """The photo in a folder that was made from the same file."""
+        with self._lock:
+            view = self._view(folder)
+            for photo in view.photos.values():
+                data = self._data_of(photo, view.album) or {}
+                files = {path.name for path in (*photo.scans.values(), *photo.notes.values())}
+                for entry in [*data.get("scans", []), *data.get("note_scans", [])]:
+                    if entry.get("original") == digest and entry["file"] in files:
+                        return photo.name
+        return None
+
+    def has_capture(self, folder: str, capture: str) -> bool:
+        """Whether a photo from an upload is here already, the app may have ended right after it."""
+        with self._lock:
+            scans = [*self._unsaved.values(), *self._unassigned.values()]
+            if any(_capture(scan.entry) == capture for scan in scans):
+                return True
+            for photo in self.library.photos(folder).values():
+                with contextlib.suppress(RequestError):
+                    data = self.library.read_sidecar(photo)
+                    entries = [*data.get("scans", []), *data.get("note_scans", [])]
+                    if any(_capture(entry) == capture for entry in entries):
+                        return True
+        return False
+
+    def captures_of(self, name: str) -> list[str]:
+        return list(self._captures_of(self.library.photo(name)).values())
+
+    def finish_for(self, kind: str) -> dict:
+        """What is done with a picture. A camera has no streaks."""
+        finish = getattr(self.settings, "note" if kind == "note" else "photo")
+        finish = finish.model_copy(update={"remove_streaks": False})
+        return ScanSettings(**finish.model_dump(), dpi_x=1, dpi_y=1, depth=16).model_dump()
+
+    def reference(self, name: str) -> Scan | None:
+        return self._reference(name)
+
+    def room(self, need: int, patience: float) -> contextlib.AbstractContextManager:
+        return self._masters.room(need, patience)
+
+    def take_import(self, upload: Upload, image: np.ndarray, entry: ScanEntry, path: Path) -> None:
+        """One of the photos in an upload goes the way of a scan from here."""
+        options = ScanSettings(**upload.options)
+        if upload.kind != "note":
+            entry["upright"] = self._first_look(image) if options.turn else 0
+        request = Request(upload.kind, upload.photo, folder=upload.place, others=(*upload.others,))
+        self._take(request, image, entry, options, [], [], path, upload.library)
+
+    def tell_import_waits(self) -> None:
+        if not self.wrong:  # otherwise this is shown already
+            self._warn("import_waits")
+
+    def tell(self, error: RequestError) -> None:
+        self._tell(error)
+
+    def emit_all(self) -> None:
+        self._end_warnings()
+        self._emit_all()
+
+    def switch_camera(self, camera_id: str, is_on: bool) -> None:
+        self.imports.cameras.switch(camera_id, is_on)
+        self._emit_scanner()
+
+    def finish_camera(self) -> None:
+        self.imports.finish_setup()
+        self._emit_scanner()
+        self._message("camera_set_up")
+
     # --- Jobs in the background --------------------------------------------------------
 
     def _start(self, jobs: Executor, job: Callable, *args: object) -> None:
@@ -2152,9 +2274,7 @@ class Service:
         ``pictures`` are the previews if there are some already. With ``is_checked`` it is read
         again, because another file goes away for it.
         """
-        self._check_open()
-        if not self.library.is_folder(self.library.trash.folder_of(path)):
-            raise FileNotFoundError(2, "The folder is not there", str(path.parent))
+        self._check_place(path)
         temporary = staging(path.parent, path.suffix)
         with self._staged([temporary]):
             images.write(temporary, image, dpi, self._format(path))
@@ -2163,12 +2283,37 @@ class Service:
             set_time(temporary, path)
             if is_checked and not np.array_equal(images.read(temporary), image):
                 raise OSError(f"{path.name} was not written correctly")
+        # The picture is still in the memory.
+        self._add_preview(path, temporary, pictures or self.previews.make(image, dpi))
+        return temporary
+
+    def _check_place(self, path: Path) -> None:
+        """Whether a new file can be written there."""
+        self._check_open()
+        if not self.library.is_folder(self.library.trash.folder_of(path)):
+            raise FileNotFoundError(2, "The folder is not there", str(path.parent))
+
+    def _add_preview(self, path: Path, temporary: Path, pictures: Pictures) -> None:
         try:
-            # The picture is still in the memory.
-            pictures = pictures or self.previews.make(image, dpi)
             self.previews.add(path, temporary.stat(), pictures)
         except OSError as error:
             log.warning("cannot save the preview of %s: %s", path.name, error)
+
+    def _prepare_original(self, path: Path, scan: Unsaved, pictures: Pictures) -> Path:
+        """The same for the file of a camera, it stays exactly as it is."""
+        self._check_place(path)
+        temporary, digest = staging(path.parent, path.suffix), hashlib.sha256()
+        with self._staged([temporary]):
+            shutil.copyfile(self._shelf.source(scan), temporary)
+            own(temporary)
+            set_time(temporary)
+            changes.flush(temporary)
+            with temporary.open("rb") as file:
+                while part := file.read(1 << 20):
+                    digest.update(part)
+            if digest.hexdigest() != scan.entry["original"]:
+                raise OSError(f"{path.name} was not written correctly")
+        self._add_preview(path, temporary, pictures)
         return temporary
 
     def _format(self, path: Path) -> str:
@@ -2214,12 +2359,14 @@ class Service:
             return known
         path = self.library.photo(name).master or self._emptied.get(name)
         if path and path.exists():
-            return Scan(images.read(path), images.read_dpi(path) or (300, 300))
+            master = self.library.read_sidecar(self.library.photo(name)).get("master", {})
+            dpi = (master["dpi"],) * 2 if master.get("no_size") else images.read_dpi(path)
+            return Scan(images.read(path), dpi or (300, 300), has_size=not master.get("no_size"))
         for scan in self.library.saved_scans(name).values():  # its master is not ready yet
             sidecar = self.library.read_sidecar(self.library.photo(name))
             entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
             entry = entries.get(scan.name) or {"dpi": [300, 300]}
-            return self._remember(name, images.read(scan), entry)
+            return self._remember(name, self._read_scan(scan, entry), entry)
         return None
 
     def _remember(self, name: str, image: np.ndarray, entry: ScanEntry) -> Scan:
@@ -2239,9 +2386,9 @@ class Service:
         size = round(width * dpi[0] / entry["dpi"][0]), round(height * dpi[1] / entry["dpi"][1])
         small = images.resize(np.ascontiguousarray(turned), *size)
         scan = self._prepare(small, {**entry, "dpi": dpi}, streaks=True, light=True)
-        geometry = processing.find_geometry(scan, True)
+        geometry = self._edges_of(scan, True)
         picture, square = processing.build_master([scan], [None], geometry)
-        return Scan(images.to_bits(picture, 8), (square, square))
+        return Scan(images.to_bits(picture, 8), (square, square), has_size=scan.has_size)
 
     # --- New scans ---------------------------------------------------------------------
 
@@ -2253,27 +2400,33 @@ class Service:
         options: ScanSettings,
         recent: list[str],
         run: list[str],
+        source: Path | None = None,
+        library: str | None = None,
     ) -> None:
         """Show a new scan at once. Everything else follows in the background.
 
-        ``run`` gets the captures of all photos that lie on the glass.
+        ``run`` gets the captures of all photos that lie on the glass. ``source`` is the file of a
+        camera, and ``library`` the id of the base for which it was meant.
         """
         self._version = max(time.time_ns(), self._version + 1)  # also if the clock is set back
         scan = Unsaved(
             request.kind,
             image,
-            {**entry, "capture": uuid4().hex},
+            {"capture": uuid4().hex, **entry},
             options.model_dump(),
             str(self.library.folder),
             self._version,
-            self.library.usual.known,
+            self.library.usual.known if library is None else library,
             request.folder,
             request.photo,
             request.after,
             request.replaces,
             others=list(request.others),
+            source=str(source) if source else None,
         )
         if not self._keep(scan):  # before anything can fail
+            if source:  # its file is still where it was
+                raise OSError("there is no place for the picture")
             self._warn("not_safe")
         pictures = self.previews.make(image, tuple(entry["dpi"]))
         with self._lock:
@@ -2284,6 +2437,10 @@ class Service:
                 self._last_run[scan.place] = run
             self._unassigned[scan.version] = scan
             self.previews.show(self.pending_path(scan.version), pictures)
+            if not self._is_from_here(scan):  # the drive was changed since the upload
+                scan.is_old = True
+                self._wait_with(scan, None)
+                return
             if not scan.after and scan.kind != "auto":
                 self._assign_to(scan, scan.photo)
                 return
@@ -2368,7 +2525,8 @@ class Service:
         group = photo.notes if is_note else photo.scans
         scan.photo, scan.others = photo.name, _captures(self._read(photo))
         number, infix = self.library.next_number(group), "note-" if is_note else ""
-        scan.file = f"{scan.photo}-{infix}{number}{self.settings.suffix}"
+        suffix = Path(scan.source).suffix if scan.source else self.settings.suffix
+        scan.file = f"{scan.photo}-{infix}{number}{suffix}"
 
     def _find_meant(self, scan: Unsaved, target: str | None) -> Photo | None:
         """The photo that somebody meant, also if it is called differently since."""
@@ -2427,6 +2585,7 @@ class Service:
             scans = [*self._unassigned.values(), *self._unsaved.values()]
             is_noted = all(scan.is_noted for scan in scans)
             is_left = self._halted or self._shelf.left or changes.litter
+            is_left = is_left or self.imports.has_late
             if self._late() or is_left or not (is_open and is_noted):
                 try:
                     self.try_again()
@@ -2445,6 +2604,7 @@ class Service:
             self._end_warnings()
             self._shelf.tidy()
             self._check_open()
+            self.imports.resume()
             self.library.changes.settle()
             for path in list(changes.litter):
                 forget_staging(path)
@@ -2556,9 +2716,13 @@ class Service:
 
     def _save_scan(self, scan: Unsaved) -> Callable[[], None]:
         path, entry, name = self.library.folder / scan.file, scan.entry, scan.photo
-        image = images.to_bits(scan.image, entry["depth"])
         pictures = self.previews.shown(path)
-        temporary = self._prepare_file(path, image, tuple(entry["dpi"]), pictures)
+        if scan.source:
+            pictures = pictures or self.previews.make(scan.image, None)
+            temporary = self._prepare_original(path, scan, pictures)
+        else:
+            image = images.to_bits(scan.image, entry["depth"])
+            temporary = self._prepare_file(path, image, tuple(entry["dpi"]), pictures)
         with self._lock, self._staged([temporary]):
             photo = self.library.photo(name)
             sidecar = self.library.read_sidecar(photo)
@@ -2626,17 +2790,23 @@ class Service:
     def _save_note(self, scan: Unsaved) -> Callable[[], None]:
         options, entry = ScanSettings(**scan.options), scan.entry
         prepared = self._prepare(scan.image, entry, options.remove_streaks, options.even_light)
-        geometry = processing.find_geometry(prepared, options.cut_border)
+        geometry = self._edges_of(prepared, options.cut_border)
         result, dpi = processing.build_master([prepared], [None], geometry)
+        turn = 0
         if options.turn:
             turn, confidence = orientation.detect(images.to_float(result))
-            if confidence >= orientation.SURE:
-                result = np.rot90(result, -turn // 90)
+            turn = turn if confidence >= orientation.SURE else 0
+            result = np.rot90(result, -turn // 90)
         path = self.library.folder / scan.file
-        image = images.to_bits(result, entry["depth"])
-        temporary = self._prepare_file(path, image, (dpi, dpi))
-        applied = ("position_mm", "matrix")
-        entry = {k: v for k, v in entry.items() if k not in applied} | {"dpi": [dpi, dpi]}
+        if scan.source:  # its file stays as it is
+            entry = camera.cropped(entry, geometry) | ({"turn": turn} if turn else {})
+            pictures = self.previews.make(np.rot90(result, turn // 90), None)
+            temporary = self._prepare_original(path, scan, pictures)
+        else:
+            image = images.to_bits(result, entry["depth"])
+            temporary = self._prepare_file(path, image, (dpi, dpi))
+            applied = ("position_mm", "matrix")
+            entry = {k: v for k, v in entry.items() if k not in applied} | {"dpi": [dpi, dpi]}
         with self._lock, self._staged([temporary]):
             photo, place = self.library.photo(scan.photo), self._free_place(path)
             sidecar = self.library.read_sidecar(photo)
@@ -2787,7 +2957,37 @@ class Service:
         self._message("undone")
         self.emit_photos()
 
+    @staticmethod
+    def _edges_of(scan: Scan, cut_border: bool) -> Geometry:
+        """Straighten a photo and find its edges, on the glass or on a table."""
+        is_photographed = isinstance(scan, camera.Photographed)
+        return (camera if is_photographed else processing).find_geometry(scan, cut_border)
+
+    @staticmethod
+    def _read_scan(path: Path, entry: ScanEntry | None) -> np.ndarray:
+        """A scan or note as it is shown."""
+        image = images.read(path)
+        return camera.shown(image, entry) if entry and "view" in entry else image
+
+    def picture(self, path: Path, *, is_turned: bool = True) -> np.ndarray:
+        """Any file as it is shown. Without ``is_turned`` that of a camera is as it lay there."""
+        entry = self._entry_of(path)
+        if entry and not is_turned:
+            entry = {**entry, "turn": 0}
+        return self._read_scan(path, entry)
+
+    def _entry_of(self, path: Path) -> ScanEntry | None:
+        """What the sidecar says about a scan or note."""
+        folder = self.library.trash.folder_of(path)
+        for data in filter(None, self.library.look(folder).sidecars.values()):
+            for entry in [*data.get("scans", []), *data.get("note_scans", [])]:
+                if entry["file"] == path.name:
+                    return entry
+        return None
+
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
+        if "view" in entry:
+            return camera.scan_of(image, entry, light)
         scan = Scan(image, tuple(entry["dpi"]), *entry.get("position_mm", (0, 0)))
         scanner = entry.get("scanner") or (self.profile and self.profile.id)
         if light and scanner and (measured := load_light(scanner)):
@@ -2804,7 +3004,7 @@ class Service:
         """A scan as it lay on the glass."""
         entry = entry or {"dpi": self._dpi_of(path)}
         return self._prepare(
-            images.turned(images.read(path), entry.get("turn", 0) // 90),
+            images.turned(self._read_scan(path, entry), entry.get("turn", 0) // 90),
             entry,
             master.get("remove_streaks", True),
             master.get("even_light", True),
@@ -2873,7 +3073,7 @@ class Service:
             if not first:
                 first, frame = (path, small), (scan.width, scan.height)
                 self._hand_on(master, first)
-                automatic = processing.find_geometry(scan, master.get("cut_border", True))
+                automatic = self._edges_of(scan, master.get("cut_border", True))
                 geometry = automatic
                 if master.get("edited"):
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
@@ -2909,7 +3109,7 @@ class Service:
     def _is_same(first: Scan, geometry: Geometry, other: Scan) -> bool:
         """Whether two scans show the same photo, not only one from the same place."""
         picture, dpi = processing.build_master([first], [None], geometry)
-        known = Scan(images.to_bits(picture, 8), (dpi, dpi))
+        known = Scan(images.to_bits(picture, 8), (dpi, dpi), has_size=first.has_size)
         try:
             alignment = processing.align(known, other)
         except processing.NoMatchError:
@@ -3112,8 +3312,14 @@ class Service:
             result = plain.apply(result, master["freshen"])
         master_path = self.library.folder / f"{name}{self.settings.suffix}"
         image = images.to_bits(result, depth)
-        new.files[master_path] = self._prepare_file(master_path, image, (dpi, dpi))
+        first = next(one for one in sidecar["scans"] if one["file"] == combined.used[0])
+        has_size = not first.get("no_size")
+        own_dpi = (dpi, dpi) if has_size else None  # nobody may take a guess for the real one
+        new.files[master_path] = self._prepare_file(master_path, image, own_dpi)
         digest = images.digest(new.files[master_path])  # reads all of it, so without the lock
+        master.pop("no_size", None)
+        if not has_size:
+            master["no_size"] = True
         check()
 
         master.update(
@@ -3253,6 +3459,9 @@ class Service:
     def _put_upright(self, path: Path, scan: Scan, entry: ScanEntry, new: New) -> None:
         """Turn the file of a scan in steps of 90 degrees, this loses nothing."""
         turn = -round(entry["angle_on_glass"] / 90) * 90 % 360
+        if "view" in entry:  # the file of a camera is never written again
+            entry["turn"] = turn
+            return
         if turn == entry.get("turn", 0) or path.suffix.lower() in (".jpg", ".jpeg"):
             return
         dpi = scan.dpi[::-1] if turn % 180 else scan.dpi
@@ -3682,11 +3891,22 @@ class Service:
                 self._put_sidecar(change, photo, sidecar)
             self._ask_rebuild(name)
             return
+        if note and (entry := self._camera_note(sidecar, note)):
+            entry["turn"] = (entry.get("turn", 0) + degrees) % 360
+            self._write([(photo, sidecar)])
+            self.emit_photos()
+            return
         path = note or photo.master
         if not path or path.suffix.lower() in (".jpg", ".jpeg"):
             raise RequestError("cannot_turn", name=name)
         self._moving.add(name)
         self._start(self._notes, self._turn_file, name, path, degrees)
+
+    @staticmethod
+    def _camera_note(sidecar: Sidecar, path: Path) -> ScanEntry | None:
+        """The entry of a note if it is the file of a camera."""
+        entries = sidecar.get("note_scans", [])
+        return next((one for one in entries if one["file"] == path.name and "view" in one), None)
 
     def _turn_file(self, name: str, path: Path, degrees: int) -> None:
         try:
@@ -3809,7 +4029,7 @@ class Service:
         master, paths = sidecar.get("master", {}), list(photo.scans.values())
         entry = self._entries(sidecar, paths)[paths.index(path)]
         scan = self._load_scan(path, entry, master)
-        return processing.find_geometry(scan, master.get("cut_border", True))
+        return self._edges_of(scan, master.get("cut_border", True))
 
     @_alone
     def detect_crops(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
@@ -4018,13 +4238,14 @@ class Service:
         for name in dict.fromkeys(names):
             photo = self.library.photo(name)
             sidecar = self.library.read_sidecar(photo)
-            path, matrix = photo.master, None
+            path, matrix, image = photo.master, None, None
             if not path and not self._is_busy(name):  # somebody has removed the master
                 path = next(iter(photo.scans.values()), None)
                 entries = [scan for scan in sidecar.get("scans", []) if path.name == scan["file"]]
                 matrix = entries[0].get("matrix") if entries else None
+                image = self._read_scan(path, entries[0]) if entries else None
             if path:
-                yield f"{title_of(name)}.jpg", export.jpg(path, sidecar, matrix)
+                yield f"{title_of(name)}.jpg", export.jpg(path, sidecar, matrix, image)
 
     # --- Deleting and undoing it -------------------------------------------------------
 
@@ -4984,13 +5205,13 @@ class Service:
         sidecar = self.library.read_sidecar(photo)
         entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
         entry = entries.pop(file, None) or {"dpi": self._dpi_of(path)}
-        for read in ("dates", "text", "known_text"):
+        for read in ("dates", "text", "known_text", "finished"):
             entry.pop(read, None)
         new_name = self.library.free_name(self._next_name(folder_of(name)))
         new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
         finish = self.settings.photo
         master = {"cut_border": finish.cut_border, "detect_turn": finish.turn}
-        master |= {"remove_streaks": False, "even_light": False}
+        master |= {"remove_streaks": False, "even_light": "view" in entry}
         new_sidecar = {"master": master, "scans": [{**entry, "file": new_path.name}]}
         sidecar["note_scans"] = list(entries.values())
         with self._change(masters=[new_name]) as change:
@@ -5166,7 +5387,11 @@ class Service:
         entry = self._entries(copy.deepcopy(before), [path])[0]
         known = self._other_scan(name, path)
         scan = self._load_scan(path, entry, {})
-        cuts = self._cut_along(scan, entry, line) if line else self._cut_apart(scan, entry)
+        is_camera = isinstance(scan, camera.Photographed)
+        if is_camera:
+            cuts = self._parts_of(path, scan, entry, line)
+        else:
+            cuts = self._cut_along(scan, entry, line) if line else self._cut_apart(scan, entry)
         if len(cuts) < 2:
             line = self._likely_line(scan, entry)
             self._message("only_one_photo", name=name, file=file, version=str(read[1]), line=line)
@@ -5179,7 +5404,10 @@ class Service:
             dpi = tuple(own_entry["dpi"])
             parts.append(Part(temporary, own_entry, self._small(image, own_entry)))
             parts[-1].pictures = self.previews.make(image, dpi)
-            images.write(temporary, image, dpi, self._format(path))
+            if is_camera:  # each gets the whole file, and only what is shown of it differs
+                shutil.copyfile(path, temporary)
+            else:
+                images.write(temporary, image, dpi, self._format(path))
             own(temporary)
             set_time(temporary)
         del scan, cuts, image  # the memory gets free
@@ -5196,8 +5424,19 @@ class Service:
         entries = {entry["file"]: entry for entry in scans}
         for other in self.library.saved_scans(name).values():
             if other != path and entries.get(other.name, {}).get("used"):
-                return self._small(images.read(other), entries[other.name])
+                return self._small(self._read_scan(other, entries[other.name]), entries[other.name])
         return None
+
+    @staticmethod
+    def _parts_of(
+        path: Path, scan: camera.Photographed, entry: ScanEntry, line: list[float] | None
+    ) -> list[tuple[np.ndarray, ScanEntry]]:
+        """The same for a picture from a camera."""
+        ends = _turned_line(line, entry.get("turn", 0)) if line else None
+        kept = {key: entry[key] for key in (*RAW_DETAILS, *OF_CAMERA) if key in entry}
+        entries = [kept | own for own in camera.apart(scan, entry, ends)]
+        file = images.read(path) if entries else None
+        return [(camera.shown(file, own), own) for own in entries]
 
     def _cut_apart(self, scan: Scan, entry: ScanEntry) -> list[tuple[np.ndarray, ScanEntry]]:
         """Every photo with the lid around it, without any change to the pixels."""

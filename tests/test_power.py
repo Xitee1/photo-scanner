@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import changes, images, service, settings, trash
+from photo_scanner import camera, changes, images, imports, service, settings, trash
 from photo_scanner.changes import Unsettled
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
@@ -227,6 +227,69 @@ def test_nothing_is_lost(app, monkeypatch, tmp_path, name, how):
 
 def _remember(app: Service, key: str, undo: str | None = None, **params: object) -> None:
     app.events.append({"key": key, "undo": undo, "params": params})
+
+
+@pytest.mark.parametrize("how", ["cut", "cut twice", "error", "lost answer"])
+def test_an_import_is_complete_or_was_never_confirmed(app, monkeypatch, tmp_path, how):
+    """Two photos on a picture. Whenever it stops, both are there in the end with the same file."""
+    monkeypatch.setattr(Service, "_ask_rebuild", lambda self, name: None)
+    monkeypatch.setattr(Service, "_message", _remember)
+    corners = np.array([[0, 0], [60, 0], [60, 60], [0, 60]], float)
+    both = [camera.View(corners + (n, 0), (60, 60), 100, (n, 0)) for n in (0, 40)]
+    monkeypatch.setattr(camera, "views", lambda *_: both)
+    source = tmp_path / "source.png"
+    images.write(source, np.full((120, 120, 3), 90, np.uint8), None, "png")
+    original = source.read_bytes()
+    steps, number, confirmed = Steps(monkeypatch, tmp_path), 0, []
+    monkeypatch.setattr(imports.Imports, "_start", lambda self, upload: None)  # see below
+
+    def work(app: Service) -> None:
+        for upload in list(app.imports._waiting.values()):
+            app.imports._run(upload)
+        wait(app)
+
+    while True:
+        number, folder = number + 1, tmp_path / f"photos {number}"
+        monkeypatch.setattr(settings, "PHOTOS_DIR", folder)
+        monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / f"config {number}")
+        one = start()
+        begin_here(one)
+        steps.go_wrong(how.split()[0] if "cut" in how else how, number)
+        told, arriving = False, None
+        try:
+            arriving = one.imports.begin("a.png")
+            arriving.write(original)
+            one.imports.take(arriving, arriving.finish(), "photo", "", None)
+            told = True
+            work(one)
+        except (OSError, RequestError, Cut):
+            pass
+        wait(one)
+        used = steps.go_right()
+        if how == "cut twice":
+            steps.go_wrong("cut", 1 + number * 5 % 13)
+            again = None
+            with contextlib.suppress(Cut):
+                again = start()
+                again.open_library()
+                work(again)
+            if again:
+                wait(again)  # nothing goes on without power
+            steps.go_right()
+        again = start() if "cut" in how else one
+        for _ in range(2):  # what has failed is tried again
+            again.try_again()
+            work(again)
+        files = [path.read_bytes() for path in folder.glob("foto-*-1.png")]
+        assert files == [original] * (2 if told or files else 0)
+        assert not told or len(files) == 2
+        left = [*again._shelf._folder.glob("[!.]*.*"), *again.imports._folder.glob("[!.]*")]
+        assert not left or not told, left
+        assert not again._shelf.broken
+        confirmed.append(told)
+        if used < number:
+            break
+    assert len(confirmed) > 10 and confirmed == sorted(confirmed)
 
 
 @pytest.mark.parametrize("how", ["cut", "error", "lost answer"])
