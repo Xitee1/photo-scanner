@@ -51,8 +51,14 @@ PASSING = ("image", "is_kept", "is_late", "is_told", "is_old", "is_unsure", "is_
 
 
 class Shelf:
-    def __init__(self, folder: Path, is_uploaded: Callable[[str], bool] = lambda _: False) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        is_uploaded: Callable[[str], bool] = lambda _: False,
+        show: Callable[[Path, dict], np.ndarray] | None = None,
+    ) -> None:
         self._folder = folder
+        self._show = show  # makes the picture again from the file of a camera and its entry
         self._is_uploaded = is_uploaded  # if a photo of a camera, by its capture, can come again
         self.left: set[int] = set()  # are saved, but could not be removed here yet
         self.broken: list[str] = []  # names of files that were not complete, they are put aside
@@ -110,7 +116,7 @@ class Shelf:
     def source(self, scan: Unsaved) -> Path:
         return self._folder / scan.source
 
-    def _files(self, version: int) -> list[Path]:
+    def _files(self, version: int | str) -> list[Path]:
         """The record comes last."""
         found = self._folder.glob(f"{version}.*")
         return sorted(found, key=lambda path: path.suffix == ".json")
@@ -146,7 +152,7 @@ class Shelf:
                 if details["folder"] == folder:
                     if source := details.get("source"):
                         (self._folder / source).stat()
-                    image = np.load(path.with_suffix(".npy"), mmap_mode="r")
+                    image = self._load(path.with_suffix(".npy"), details)
                     details = {key: value for key, value in details.items() if key in known}
                     others = details.get("others", [])  # those of earlier versions were lists
                     details["others"] = [one for one in others if isinstance(one, str)]
@@ -154,10 +160,10 @@ class Shelf:
             except (ValueError, TypeError, KeyError, EOFError, FileNotFoundError) as error:
                 entry = details.get("entry") if isinstance(details, dict) else None
                 if entry and details.get("source") and self._is_uploaded(entry.get("capture", "")):
-                    for unfinished in self._files(int(path.stem)):  # it is made again
+                    for unfinished in self._files(path.stem):  # it is made again
                         unfinished.unlink(missing_ok=True)
                     continue
-                self._put_aside(path, path.with_suffix(".npy"), reason=error)
+                self._put_aside(*reversed(self._files(path.stem)), reason=error)
             except OSError as error:  # it may be readable the next time
                 log.warning("cannot read %s: %s", path, error)
         for path in self._folder.glob("[!.]*.npy"):
@@ -167,6 +173,27 @@ class Shelf:
             is_source = path.is_file() and path.suffix not in (".json", ".npy")
             if is_source and not path.with_suffix(".json").exists():
                 path.unlink(missing_ok=True)  # its photo is saved, or the upload is still there
+
+    def _load(self, path: Path, details: dict) -> np.ndarray:
+        try:
+            return np.load(path, mmap_mode="r")
+        except (ValueError, EOFError, FileNotFoundError) as error:
+            source = details.get("source")
+            if not source or not self._show or self._is_uploaded(details["entry"]["capture"]):
+                raise
+            log.warning("%s is made again from the file of the camera: %s", path, error)
+        try:
+            image = self._show(self._folder / source, details["entry"])
+        except OSError:
+            raise
+        except Exception as error:  # whatever is wrong with a file from somewhere else
+            raise ValueError("the file of the camera is damaged as well") from error
+        with path.open("wb") as file:
+            np.save(file, image)
+            file.flush()
+            os.fsync(file.fileno())
+        own(path)
+        return np.load(path, mmap_mode="r")
 
     def _put_aside(self, *paths: Path, reason: object) -> None:
         """The app has ended while a scan was written. Somebody may still want to look at it."""

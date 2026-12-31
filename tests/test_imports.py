@@ -2,6 +2,7 @@
 
 import hashlib
 import struct
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -263,6 +264,34 @@ def test_what_is_not_clear_is_kept_and_marked(app):
         upload(app, b"%PDF-1.7 not a picture", "IMG_3.JPG")
     with pytest.raises(RequestError, match="no_picture"):
         upload(app, b"anything", "film.mov")
+
+
+@pytest.mark.parametrize("damaged", ["picture", "both", "record"])
+def test_a_damaged_shelf_never_takes_the_file_of_a_camera_along(app, monkeypatch, damaged):
+    """The upload is gone already, and the drive is missing. Then this is the only one here."""
+    monkeypatch.setattr(app, "_find_place", Mock(side_effect=OSError("the drive is gone")))
+    view = Camera(330)
+    data = file_of(scene("wood", (PRINT, 200, 150, 5), camera=view, **LAMP), view)
+    upload(app, data)
+    soon(lambda: app.imports._jobs.submit(lambda: None).result(), 60)
+    shelf = app._shelf._folder
+    (picture,), (record,), (original,) = (shelf.glob(f"*.{end}") for end in ("npy", "json", "jpg"))
+    assert not any(app.imports._folder.iterdir())
+    before = np.load(picture)
+    if damaged != "record":
+        picture.write_bytes(picture.read_bytes()[:1000])
+    if damaged == "both":
+        original.write_bytes(data[:300])  # nothing can be made of it any more
+    if damaged == "record":
+        record.write_text("{")
+    scans = list(app._shelf.scans(str(app.library.folder)))
+    if damaged == "picture":
+        assert np.array_equal(scans[0].image, before) and original.read_bytes() == data
+        assert not app._shelf.broken
+    else:
+        assert not scans and app._shelf.broken
+        aside = (shelf / "broken" / original.name).read_bytes()
+        assert aside == (data if damaged == "record" else data[:300])
 
 
 def test_a_raw_file_is_developed_without_any_improvement(app):

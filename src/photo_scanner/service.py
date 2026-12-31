@@ -696,7 +696,11 @@ class Service:
         self._unassigned: dict[int, Unsaved] = {}  # it is not clear yet which photo they are
         self._assigned: dict[int, str] = {}  # the photos of the last scans
         self._last_run: dict[str, list[str]] = {}  # captures of the last scan, by folders
-        self._shelf = Shelf(settings.CONFIG_DIR / "unsaved", self.imports.is_uploaded)
+        self._shelf = Shelf(
+            settings.CONFIG_DIR / "unsaved",
+            self.imports.is_uploaded,
+            lambda path, entry: camera.shown(images.read(path), entry),
+        )
         self._version = self._shelf.last_version()
         self._references: dict[str, Scan] = Kept(REFERENCES_KEPT, lambda scan: scan.image.nbytes)
         self._moving: set[str] = set()  # photos whose files are being changed by a job
