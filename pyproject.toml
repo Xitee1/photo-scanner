@@ -30,7 +30,7 @@ dependencies = [
 photo-scanner = "photo_scanner.app:main"
 
 [dependency-groups]
-dev = ["httpx", "pytest", "ruff"]
+dev = ["httpx", "pytest", "pytest-xdist", "ruff"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/photo_scanner"]

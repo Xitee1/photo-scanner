@@ -1,5 +1,6 @@
 """The whole way from the glass to the files, with a drawn glass instead of a scanner."""
 
+import gc
 import threading
 import time
 from collections.abc import Iterator
@@ -19,7 +20,8 @@ from photo_scanner.live import LiveView
 from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
-from tests.conftest import DPI, draw_photo, place
+from tests import conftest
+from tests.conftest import DPI, place
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -44,6 +46,11 @@ SIMPLE = Capabilities(
     buttons=[],
     linear=False,
 )
+
+
+def draw_photo(width: float = 60, height: float = 45, *, seed: int = 1) -> np.ndarray:
+    """A small one, because the time grows with the area and only the files matter here."""
+    return conftest.draw_photo(width, height, seed=seed)
 
 
 class DrawnScanner:
@@ -107,6 +114,7 @@ def connect(app: Service, capabilities: Capabilities, name: str = "drawn") -> No
 
 @pytest.fixture
 def app(tmp_path, monkeypatch) -> Iterator[Service]:
+    gc.collect()  # the pictures of the test before take much memory
     monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(orientation, "detect", lambda image: (0, 1.0))
@@ -391,7 +399,7 @@ def test_scanner_with_few_abilities(app):
     photo = state(app)
     assert photo["scans"][0]["dpi"] == [300, 300]
     assert photo["scans"][0]["scanner"] == "simple"
-    assert photo["master"]["size_mm"] == pytest.approx([91.5, 61.5], abs=1)
+    assert photo["master"]["size_mm"] == pytest.approx([51.5, 36.5], abs=1)
 
 
 def test_every_scanner_keeps_its_settings(app):
@@ -552,7 +560,7 @@ def test_undo_deleting_a_scan(app, number):
     scan(app, "photo")
     app.scanner.lay(draw_photo(), 91)
     scan(app, "scan", "foto-0001")
-    app.edit("foto-0001", 90, 1.5, [20, 18, 60, 40])
+    app.edit("foto-0001", 90, 1.5, [14, 12, 40, 28])
     wait(app)
     before, pictures = state(app), files(app)
     app.delete_file("foto-0001", f"foto-0001-{number}.tif")
@@ -665,7 +673,7 @@ def test_shows_a_scan_before_it_is_saved(app, monkeypatch):
         assert not path.exists()
         pictures = [np.frombuffer(app.previews.get(path, size), np.uint8) for size in (400, 2000)]
         sizes = [max(cv2.imdecode(data, cv2.IMREAD_COLOR).shape) for data in pictures]
-        assert sizes[0] == 400 and sizes[1] > 1000
+        assert sizes[0] == 400 and sizes[1] > 700
         with pytest.raises(RequestError, match="photo_busy"):
             app.delete_file("foto-0001", shown["file"])
     gate.set()
@@ -822,7 +830,7 @@ def test_only_scan_is_replaced_by_a_new_one(app, kind, ends):
     scan(app, "photo")
     scan(app, "note", "foto-0001")
     app.update_photo("foto-0001", None, "Oma", "1965", ["Family"])
-    app.edit("foto-0001", 90, 2.0, [20, 18, 60, 40])
+    app.edit("foto-0001", 90, 2.0, [14, 12, 40, 28])
     wait(app)
     before = files(app)
     app.scanner.lay(draw_photo(), 91)
@@ -850,7 +858,7 @@ def test_only_scan_is_replaced_by_a_new_one(app, kind, ends):
     assert app.scanner_state()["expected"] == []
     if ends == "well":
         assert len(now["scans"]) == 1
-        assert now["master"]["size_mm"] == pytest.approx([40, 60], abs=0.3)  # the crop is kept
+        assert now["master"]["size_mm"] == pytest.approx([28, 40], abs=0.3)  # the crop is kept
     else:
         assert not now["scans"]
     app.undo(last_undo(app))
