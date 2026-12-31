@@ -225,3 +225,37 @@ def test_nothing_is_lost(app, monkeypatch, tmp_path, name, how):
 
 def _remember(app: Service, key: str, undo: str | None = None, **params: object) -> None:
     app.events.append({"key": key, "undo": undo, "params": params})
+
+
+@pytest.mark.parametrize("how", ["cut", "error", "lost answer"])
+def test_turning_a_picture_without_scans_loses_nothing(tmp_path, monkeypatch, how):
+    """For a moment there is no file with its name, but always the old one as it was."""
+    steps, number, results = Steps(monkeypatch, tmp_path), 0, set()
+    while True:
+        number += 1
+        monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / f"photos {number}")
+        monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / f"config {number}")
+        one = start()
+        begin_here(one)
+        one.open_library()
+        path = one.library.folder / "a.tif"
+        picture = np.arange(12, dtype=np.uint8).reshape(3, 4, 1).repeat(3, 2)
+        images.write(path, picture, None, "tiff")
+        original = path.read_bytes()
+        steps.go_wrong(how, number)
+        with contextlib.suppress(OSError, RequestError, Cut):
+            one._turn_file("a", path, 90)
+        used = steps.go_right()
+        kept = [file.read_bytes() for file in one.library.folder.rglob("*") if file.is_file()]
+        assert original in kept
+        again = start() if how == "cut" else one
+        again.try_again()
+        now = images.read(path)
+        is_turned = now.shape != picture.shape
+        assert np.array_equal(now, np.rot90(picture, -1) if is_turned else picture)
+        files = [path for path in one.library.folder.rglob("*.tif") if path.name[0] != "."]
+        assert original in [file.read_bytes() for file in files] and len(files) == 1 + is_turned
+        results.add(is_turned)
+        if used < number:
+            break
+    assert results == {True, False}

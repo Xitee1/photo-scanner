@@ -327,7 +327,8 @@ def renaming(app, page, monkeypatch):
 
 
 def pixels(app, name: str) -> list[int]:
-    return images.read(app.library.folder / f"{name}.tif")[..., 0].ravel().tolist()
+    with app._lock:  # while a file is replaced, the old one is in the trash already
+        return images.read(app.library.folder / f"{name}.tif")[..., 0].ravel().tolist()
 
 
 @pytest.mark.parametrize("is_renamed", [True, False])
