@@ -581,6 +581,7 @@ class Scanner:
                         case "failed":
                             raise ScannerError(event["message"])
                         case "finished":
-                            samples = np.fromfile(path, kind).reshape(-1, *line)
+                            # Stays on the disk and is gone with the last use of it.
+                            samples = np.memmap(path, kind, "r").reshape(-1, *line)
                             on_progress(samples, len(samples))
                             return samples

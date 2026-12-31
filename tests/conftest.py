@@ -4,13 +4,15 @@ import cv2
 import numpy as np
 import pytest
 
-from photo_scanner import images
+from photo_scanner import images, workers
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.processing import Scan
 
 DPI = 300
 LID = (0.942, 0.950, 0.944)
 PAPER = (0.93, 0.90, 0.83)
+
+workers.be_modest()
 
 
 def draw_photo(

@@ -35,6 +35,9 @@ dev = ["httpx", "pytest", "ruff"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/photo_scanner"]
 
+[tool.pytest.ini_options]
+tmp_path_retention_policy = "failed" # the pictures are large
+
 [tool.ruff]
 line-length = 100
 

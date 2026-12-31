@@ -39,6 +39,7 @@ class Library:
     def __init__(self, folder: Path, suffix: str) -> None:
         self.folder = folder
         self.suffix = suffix  # of new files
+        self.unsaved: set[Path] = set()  # belong to a photo already, but are not written yet
         folder.mkdir(parents=True, exist_ok=True)
         own(folder)
         self.trash = Trash(folder)
@@ -55,6 +56,7 @@ class Library:
             elif path.suffix.lower() == ".xmp" and Path(path.stem).suffix.lower() in IMAGE_SUFFIXES:
                 sidecars[Path(path.stem).stem] = path
 
+        images |= {path.stem: path for path in sorted(self.unsaved)}
         photos: dict[str, Photo] = {}
         for stem, path in images.items():
             part = _PART.match(stem)
@@ -74,6 +76,10 @@ class Library:
             photo.scans = dict(sorted(photo.scans.items()))
             photo.notes = dict(sorted(photo.notes.items()))
         return dict(sorted(photos.items()))
+
+    def saved_scans(self, name: str) -> dict[int, Path]:
+        scans = self.photo(name).scans
+        return {number: path for number, path in scans.items() if path not in self.unsaved}
 
     def photo(self, name: str) -> Photo:
         return self.photos().get(name, Photo(name))

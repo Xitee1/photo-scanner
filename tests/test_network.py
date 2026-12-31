@@ -97,7 +97,7 @@ def test_no_scanner_and_no_flatbed(device, monkeypatch):
 
 
 def test_added_scanners_are_kept(device, monkeypatch, tmp_path):
-    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
 
     def app() -> Service:

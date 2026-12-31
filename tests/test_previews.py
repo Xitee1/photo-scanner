@@ -95,7 +95,7 @@ def test_forgets_what_was_not_used_for_long(files, tmp_path, monkeypatch):
     folder = tmp_path / "previews"
 
     def add(name: str) -> None:
-        app.add(files[name], files[name].stat(), picture, None)
+        app.add(files[name], files[name].stat(), app.make(picture, None))
 
     add("a")
     size = sum(file.stat().st_size for file in folder.iterdir())

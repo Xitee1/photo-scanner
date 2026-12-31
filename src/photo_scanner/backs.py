@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -22,11 +23,13 @@ import numpy as np
 
 from photo_scanner import dates, images
 from photo_scanner.images import MM_PER_INCH
+from photo_scanner.workers import free_memory
 
 log = logging.getLogger(__name__)
 
 SIZE, DPI = 2000, 300  # of the picture for the recognition, at most
 SECONDS = 180  # that it may take
+MEMORY = 900_000_000  # that has to be free, it needs about 600 MB
 CONFIDENT = 0.9
 _THREADS = 2
 # How far the dots of a dot matrix printer are enlarged in pixels, so that they touch each other.
@@ -264,6 +267,8 @@ class Reader:
     def _run(self) -> None:
         while True:
             mark, picture, dpi = self._pictures.get()
+            while free_memory() < MEMORY and not self._is_closed:
+                time.sleep(1)
             try:
                 self._on_read(mark, self._read(picture, dpi))
             except Exception:

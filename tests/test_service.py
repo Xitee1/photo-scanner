@@ -2,6 +2,7 @@
 
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from photo_scanner.images import MM_PER_INCH
 from photo_scanner.live import LiveView
 from photo_scanner.scanner import Area, Found, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
+from photo_scanner.workers import Heavy
 from tests.conftest import DPI, draw_photo, place
 
 PX = DPI / MM_PER_INCH
@@ -104,15 +106,17 @@ def connect(app: Service, capabilities: Capabilities, name: str = "drawn") -> No
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch) -> Service:
-    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path)
+def app(tmp_path, monkeypatch) -> Iterator[Service]:
+    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(orientation, "detect", lambda image: (0, 1.0))
     app = Service(lambda event: app.events.append(event) if event["type"] == "message" else None)
     app.events = []
+    app._masters.start()
     connect(app, LINEAR)
     change_photo(app, dpi_x=600, dpi_y=300)
-    return app
+    yield app
+    app._masters.close()  # its threads would keep everything in the memory
 
 
 def change_photo(app: Service, **quality: object) -> None:
@@ -124,7 +128,14 @@ def change_photo(app: Service, **quality: object) -> None:
 def wait(app: Service) -> None:
     while app.scanner_state()["phase"] != "idle":
         time.sleep(0.01)
-    app._jobs.submit(lambda: None).result()
+    for jobs in (
+        app._recognising,
+        app._saving,
+        app._notes,
+    ):  # in the order of their jobs
+        jobs.submit(lambda: None).result()
+    while app.is_working:
+        time.sleep(0.01)
 
 
 def scan(app: Service, *args: str) -> None:
@@ -611,6 +622,123 @@ def two_scans(app: Service) -> dict[str, bytes]:
     return files(app)
 
 
+def test_note_does_not_wait_for_the_master(app, monkeypatch):
+    """Nothing gets lost that comes while a master is made."""
+    slow = SlowFiles(monkeypatch)
+    slow.stop()
+    app.scanner.lay(draw_photo(), 2)
+    app.request(Request("photo"))
+    assert slow.waits.wait(20)  # the master is being made now
+    while app.scanner_state()["phase"] != "idle":
+        time.sleep(0.01)
+    app.request(Request("note", "foto-0001"))
+    while not state(app)["notes"] or state(app)["notes"][0]["saving"]:
+        time.sleep(0.01)
+    assert state(app)["busy"] and not state(app)["master"]
+    app._on_back(("foto-0001-note-1.tif", 0, 0), Reading(["1996-04"], True))
+    app.update_photo("foto-0001", note="Oma", tags=["Family"])
+    app.request(Request("scan", "foto-0001"))
+    while len(state(app)["scans"]) < 2 or state(app)["scans"][1]["saving"]:
+        time.sleep(0.01)
+    slow.gate.set()
+    wait(app)
+    photo = state(app)
+    assert photo["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
+    assert (photo["note"], photo["tags"], photo["taken"]) == ("Oma", ["Family"], "1996-04")
+    assert photo["notes"][0]["dpi"] and not photo["busy"]
+    masters = [event for event in app.events if event["params"].get("file") == "foto-0001.tif"]
+    assert len(masters) == 1  # the first one was given up
+
+
+def test_shows_a_scan_before_it_is_saved(app, monkeypatch):
+    gate = threading.Event()
+    real = images.write
+    monkeypatch.setattr(images, "write", lambda *args: (gate.wait(20), real(*args)))
+    app.scanner.lay(draw_photo(), 2)
+    for kind in ("photo", "note"):
+        app.request(Request(kind, "foto-0001" if kind == "note" else None))
+        while app.scanner_state()["phase"] != "idle":
+            time.sleep(0.01)
+        shown = state(app)["scans" if kind == "photo" else "notes"][0]
+        assert shown["saving"]
+        path = app.library.folder / shown["file"]
+        assert not path.exists()
+        pictures = [np.frombuffer(app.previews.get(path, size), np.uint8) for size in (400, 2000)]
+        sizes = [max(cv2.imdecode(data, cv2.IMREAD_COLOR).shape) for data in pictures]
+        assert sizes[0] == 400 and sizes[1] > 1000
+        with pytest.raises(RequestError, match="photo_busy"):
+            app.delete_file("foto-0001", shown["file"])
+    gate.set()
+    wait(app)
+    assert {"foto-0001.tif", "foto-0001-1.tif", "foto-0001-note-1.tif"} < files(app).keys()
+    assert not state(app)["scans"][0]["saving"]
+
+
+def test_recognises_a_photo_without_its_master(app, monkeypatch):
+    app._masters = Heavy(app._make, lambda: None)  # does not begin yet
+    app.scanner.lay(draw_photo(), 2)
+    app.request(Request("photo"))
+    while app.scanner_state()["phase"] != "idle":
+        time.sleep(0.01)
+    slow = SlowFiles(monkeypatch)
+    app.scanner.lay(draw_photo(), 181)
+    app.request(Request("auto"))
+    while app.scanner_state()["phase"] != "idle":
+        time.sleep(0.01)
+    app._recognising.submit(lambda: None).result()
+    assert not slow.names  # it was still in the memory
+    app._masters.start()
+    wait(app)
+    assert names_and_scans(app) == {"foto-0001": 2}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_unsaved_scans_survive_the_end(app, monkeypatch, fails):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    app.update_photo("foto-0001", note="Oma")
+    gate = threading.Event()
+    real = images.write
+
+    def write(*args: object) -> None:
+        gate.wait(20)
+        raise OSError(28, "no space")
+
+    monkeypatch.setattr(images, "write", write)
+    if fails:
+        gate.set()
+    for request in (Request("scan", "foto-0001"), Request("note", "foto-0001"), Request("photo")):
+        app.request(request)
+        while app.scanner_state()["phase"] != "idle":
+            time.sleep(0.01)
+    if fails:
+        wait(app)
+        assert app.events[-1]["key"] == "not_saved"
+    app.scanner.close = lambda: None
+    app.close()
+    gate.set()
+    for jobs in (app._saving, app._notes):
+        jobs.shutdown(wait=True)
+    assert "foto-0001-2.tif" not in files(app)
+
+    monkeypatch.setattr(images, "write", real)
+    (app.library.folder / "foto-0001.tif").unlink()  # a master is missing as well
+    again = Service(lambda event: None)
+    again._masters.start()
+    connect(again, LINEAR)
+    again._resume()
+    wait(again)
+    found = photos(again)
+    assert {name: len(photo["scans"]) for name, photo in found.items()} == {
+        "foto-0001": 2,
+        "foto-0002": 1,
+    }
+    assert found["foto-0001"]["note"] == "Oma" and len(found["foto-0001"]["notes"]) == 1
+    assert all(photo["master"]["combined_from"] for photo in found.values())
+    assert len(found["foto-0001"]["master"]["combined_from"]) == 2
+    assert not list((settings.CONFIG_DIR / "unsaved").iterdir())
+
+
 def shown_scans(app: Service) -> list[str]:
     """What the browser has got last, nobody watches the folder here."""
     return [entry["file"] for entry in app.sent[-1]["photos"][0]["scans"]]
@@ -654,16 +782,15 @@ def test_undo_before_the_master_is_begun(sending, monkeypatch):
     app = sending
     before = two_scans(app)
     slow = SlowFiles(monkeypatch)
-    for other in ("foto-0001-1.tif", "foto-0001-2.tif"):  # another job keeps the thread busy
-        go_on = threading.Event()
-        app._jobs.submit(go_on.wait, 20)
-        app.delete_file("foto-0001", other)
-        assert len(shown_scans(app)) == 1
-        app.undo(last_undo(app))
-        go_on.set()
+    for other in ("foto-0001-1.tif", "foto-0001-2.tif"):
+        with app._masters._changed:  # no job is begun meanwhile
+            app.delete_file("foto-0001", other)
+            assert len(shown_scans(app)) == 1
+            app.undo(last_undo(app))
         wait(app)
     assert not slow.names
-    assert not app.sent[-1]["photos"][0]["busy"]
+    while app.sent[-1]["photos"][0]["busy"]:  # until the last event has come
+        time.sleep(0.01)
     now = files(app)
     assert {name: now[name] for name in now if name.endswith(".tif")} == {
         name: before[name] for name in before if name.endswith(".tif")
@@ -956,9 +1083,9 @@ def test_same_look_for_several_photos(app):
     # The colour cast makes no difference for the grey one, but is kept with it.
     more = look | {"cast": 90}
     assert calculated(names, more, more) == {"foto-0001", "foto-0002"}
-    app._hold("foto-0002")  # is being calculated, the others still get the settings
+    app._moving.add("foto-0002")  # is being calculated, the others still get the settings
     app.freshen(names, ORIGINAL)
-    app._release("foto-0002")
+    app._moving.discard("foto-0002")
     assert "photo_busy" in [event.get("key") for event in app.events]
     wait(app)
     assert [name for name in names if "freshen" in photos(app)[name]["master"]] == ["foto-0002"]

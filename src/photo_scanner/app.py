@@ -31,6 +31,7 @@ from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
 from photo_scanner.settings import ScannerSettings, Settings, Streaks
+from photo_scanner.workers import be_modest
 
 WEB = Path(__file__).parent / "web"
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
@@ -389,10 +390,20 @@ def _get_preview(file: str, size: int = SMALL) -> Response:
     """Answers at once. If there is no preview yet, an event tells when to ask again."""
     if size not in (SMALL, LARGE):
         raise HTTPException(404)
-    data = service.previews.get(_path(file), size)
+    path = service.library.folder / file
+    data = service.previews.get(path if service.previews.is_shown(path) else _path(file), size)
     if data is None:
         raise HTTPException(503, headers={"Cache-Control": "no-store"})
     return Response(data, media_type="image/jpeg", headers=FOREVER)
+
+
+@app.get("/api/pending/{scan}/preview.jpg")
+def _get_pending(scan: int) -> Response:
+    """A scan while it is not clear yet which photo it is."""
+    path = service.pending_path(scan)
+    if not service.previews.is_shown(path):
+        raise HTTPException(404)
+    return Response(service.previews.get(path, SMALL), media_type="image/jpeg", headers=FOREVER)
 
 
 @app.get("/api/files/{file}/full.jpg")
@@ -413,6 +424,7 @@ app.mount("/", StaticFiles(directory=WEB, html=True))
 
 
 def main() -> None:
+    be_modest()
     level = os.environ.get("LOG_LEVEL", "info")
     logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("watchfiles").setLevel(logging.WARNING)

@@ -51,7 +51,7 @@ def test_scan_with_other_resolutions_gets_square_pixels(tmp_path):
 
 @pytest.fixture
 def service(tmp_path, monkeypatch) -> Service:
-    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
     web = importlib.import_module("photo_scanner.app")  # makes its folders at once
     service = Service(lambda event: None)
@@ -79,7 +79,7 @@ def test_downloads_one_photo(client):
 def test_downloads_several_photos(client, service):
     folder = service.library.folder
     before = sorted(path.name for path in folder.iterdir())
-    service._busy["foto-0002"] = 1  # has a master, so it is not left out
+    service._waiting.add("foto-0002")  # has a master, so it is not left out
     write(folder / "foto-0004-1.tif", 60, 40)
     service.library.write_sidecar("foto-0004", {"scans": [{"file": "foto-0004-1.tif"}]})
     names = ["Käfer", "foto-0002", "foto-0004"]
@@ -89,7 +89,7 @@ def test_downloads_several_photos(client, service):
         assert file.testzip() is None
         assert file.namelist() == ["Käfer.jpg", "foto-0002.jpg", "foto-0004.jpg"]
         assert cv2.imdecode(np.frombuffer(file.read("foto-0002.jpg"), np.uint8), 1).shape[1] == 60
-    service._busy["foto-0004"] = 1  # its first master is being calculated
+    service._waiting.add("foto-0004")  # its first master is being calculated
     archive = client.get("/api/download", params={"name": names})
     with zipfile.ZipFile(io.BytesIO(archive.content)) as file:
         assert file.namelist() == ["Käfer.jpg", "foto-0002.jpg"]

@@ -11,7 +11,7 @@ const server = {
   settings: null,
   scanner: { phase: 'idle', connected: false },
   photos: [],
-  pending: 0,
+  pending: [], // scans that belong to no photo yet
   last: null,
 };
 const view = {
@@ -514,15 +514,17 @@ function gridItem(photo) {
   </div>`;
 }
 
+const pendingImage = (scan) => `<img alt="" src="api/pending/${scan}/preview.jpg" />`;
+
 /** Stands for a scan until it is clear which photo it is. */
-const pendingItem = () =>
-  `<div class="item"><div class="thumb">${busyBox(t('busy'))}</div></div>`;
+const pendingItem = (scan) =>
+  `<div class="item"><div class="thumb">${pendingImage(scan)}${busyBox(t('busy'))}</div></div>`;
 
 const overview = () =>
   `<div class="grid ${view.selection.size ? 'selecting' : ''}" data-scroll="grid">
     ${[
       ...server.photos.filter(isFound).map(gridItem),
-      ...Array(server.pending).fill(pendingItem()),
+      ...server.pending.map(pendingItem),
     ].join('') || `<div class="empty">${t(server.photos.length ? 'not_found' : 'empty')}</div>`}</div>`;
 
 // --- Search -----------------------------------------------------------------
@@ -589,7 +591,7 @@ function viewer(photo) {
       aria-current="${!view.slot && (file ?? null) === (entry === master ? null : entry)}"
       title="${title}">
       <div>${entry ? previewImage(entry) : ''}
-        ${isRaw(photo, entry) ? busyBox() : overlay}</div>
+        ${entry?.saving || isRaw(photo, entry) ? busyBox() : overlay}</div>
       <span class="caption">${label}${caption ? `<br />${caption}` : ''}</span></button>`;
   const scanTiles = scans.map((scan) => {
     if (scan.used === false)
@@ -602,8 +604,10 @@ function viewer(photo) {
       deg === null ? '' : t('angle_tooltip', { deg }),
     );
   });
-  const pendingTile = `<div class="tile"><div>${busyBox()}</div>
-    <span class="caption">${t('busy')}</span></div>`;
+  const pendingTiles = server.pending.map(
+    (scan) => `<div class="tile"><div>${pendingImage(scan)}${busyBox()}</div>
+      <span class="caption">${t('busy')}</span></div>`,
+  );
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
       aria-current="${view.slot === kind}">
@@ -635,7 +639,7 @@ function viewer(photo) {
     </div>
     <div class="strip" data-scroll="strip">
       ${tile(master, t(busy ? 'master_busy' : 'master'), '', '', '', busy ? busyBox() : '')}<hr />
-      ${scanTiles.join('')}${pendingTile.repeat(server.pending)}
+      ${scanTiles.join('')}${pendingTiles.join('')}
       ${addTile('scan', 'add', t('add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
       ${addTile('note', 'note', t('scan_note'))}

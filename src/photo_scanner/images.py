@@ -75,6 +75,22 @@ def resize(image: np.ndarray, width: int, height: int) -> np.ndarray:
     return result if result.ndim == 3 else result[..., None]
 
 
+def turned(image: np.ndarray, quarters: int) -> np.ndarray:
+    """Like np.rot90, but the picture that is given is used up to need less memory."""
+    if quarters % 4 != 2:
+        return np.ascontiguousarray(np.rot90(image, quarters)) if quarters % 4 else image
+    height = len(image)
+    for row in range(0, height // 2, 256):
+        end = min(row + 256, height // 2)
+        other = slice(height - end, height - row)
+        upper = image[row:end, ::-1][::-1].copy()
+        image[row:end] = image[other][::-1, ::-1]
+        image[other] = upper
+    if height % 2:
+        image[height // 2] = image[height // 2, ::-1].copy()
+    return image
+
+
 def write(path: Path, image: np.ndarray, dpi: tuple[float, float] | None, file_format: str) -> None:
     """Write (height, width, channels) without loss."""
     if file_format == "png":
@@ -121,6 +137,16 @@ def read(path: Path) -> np.ndarray:
     if image.ndim == 2:
         return image[..., None]
     return image[..., :3]
+
+
+def read_shape(path: Path) -> tuple[int, ...]:
+    """Height, width, channels and bytes per sample, without reading the pixels if possible."""
+    if path.suffix.lower() in (".tif", ".tiff"):
+        with tifffile.TiffFile(path) as file:
+            page = file.pages[0]
+            return (*page.shape, page.dtype.itemsize)
+    image = read(path)
+    return (*image.shape, image.itemsize)
 
 
 def read_dpi(path: Path) -> tuple[float, float] | None:

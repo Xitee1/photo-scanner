@@ -1,7 +1,7 @@
 """Finds photos on the glass and turns one or more scans into a master image."""
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -19,6 +19,8 @@ MIN_CONTRAST = 0.015  # below, a block is too plain to be compared
 MIN_BLOCKS = 15
 SAME_PHOTO = 0.9  # similarity from which two scans show the same photo
 TILE = 768
+FLOW_ROWS, FLOW_OVERLAP = 900, 300
+WIDE_TILE = 1536  # to combine scans, they overlap here
 MIN_PHOTO_MM = 15
 LINE_WIDTH_MM = 8  # structures narrower than this count as streaks
 SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
@@ -528,6 +530,19 @@ def _features(image: np.ndarray) -> tuple:
     return cv2.SIFT_create(6000).detectAndCompute(cv2.createCLAHE(3, (8, 8)).apply(gray), None)
 
 
+def _flow(first: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """The remaining shift for every pixel, in strips because it needs much memory."""
+    height = len(first)
+    flow = np.empty((*first.shape, 2), np.float32)
+    for y0 in range(0, height, FLOW_ROWS):
+        y1 = min(height, y0 + FLOW_ROWS)
+        top, bottom = max(0, y0 - FLOW_OVERLAP), min(height, y1 + FLOW_OVERLAP)
+        strips = first[top:bottom], other[top:bottom]
+        part = cv2.calcOpticalFlowFarneback(*strips, None, 0.5, 3, 61, 4, 7, 1.5, 0)
+        flow[y0:y1] = part[y0 - top : y1 - top]
+    return flow
+
+
 def align(first: Scan, other: Scan) -> Alignment:
     """Find out how ``other`` lies compared to ``first``, whatever its rotation."""
     points_a, features_a = _features(first.overview(ANALYSIS_DPI, true_colors=True))
@@ -561,9 +576,9 @@ def align(first: Scan, other: Scan) -> Alignment:
         borderMode=cv2.BORDER_REPLICATE,
     )
     as_bytes = [np.clip(_blur(i, 1.2) * 255, 0, 255).astype(np.uint8) for i in (a, warped)]
-    flow = cv2.calcOpticalFlowFarneback(*as_bytes, None, 0.5, 3, 61, 4, 7, 1.5, 0)
-    flow = _blur(np.clip(flow, -0.5 * px, 0.5 * px), 1.5 * px)
-    shift = (flow / px) @ matrix[:, :2].T
+    del a, b, warped
+    flow = _blur(np.clip(_flow(*as_bytes), -0.5 * px, 0.5 * px), 1.5 * px)
+    shift = (flow / np.float32(px)) @ matrix[:, :2].T.astype(np.float32)
     return Alignment(matrix, shift.astype(np.float32))
 
 
@@ -624,15 +639,28 @@ def normalised(geometry: Geometry, scan: Scan) -> tuple[Geometry, int]:
     return Geometry(geometry.angle - quarters, crop), quarters
 
 
-def _resample(
+def shrunk(scan: Scan) -> Scan:
+    """A small version, enough to compare it with others and to find out how it lies."""
+    dpi = tuple(min(ALIGN_DPI, own) for own in scan.dpi)
+    size = round(scan.width / MM_PER_INCH * dpi[0]), round(scan.height / MM_PER_INCH * dpi[1])
+    small = replace(scan, image=images.resize(scan.image, *size), dpi=dpi)
+    if scan.streaks is not None:
+        small.streaks = images.resize(scan.streaks[None], size[0], 1)[0]
+    return small
+
+
+def resample(
     scan: Scan,
-    frame: Scan,
+    frame: tuple[float, float],
     geometry: Geometry,
     dpi: int,
     alignment: Alignment | None,
     matrix: np.ndarray | None,
 ) -> np.ndarray:
-    """One scan on the grid of the master, as square roots of linear values in 16 bit."""
+    """One scan on the grid of the master, as square roots of linear values in 16 bit.
+
+    ``frame`` is the size in mm of the first scan, which the geometry belongs to.
+    """
     left, top, width, height = geometry.crop
     out_w, out_h = (max(1, round(v / MM_PER_INCH * dpi)) for v in (width, height))
     result = np.empty((out_h, out_w, scan.channels), np.uint16)
@@ -644,11 +672,11 @@ def _resample(
         for x0 in range(0, out_w, TILE):
             y1, x1 = min(out_h, y0 + TILE), min(out_w, x0 + TILE)
             u, v = np.meshgrid(
-                left + (np.arange(x0 * fine, x1 * fine) + 0.5) * step - frame.width / 2,
-                top + (np.arange(y0 * fine, y1 * fine) + 0.5) * step - frame.height / 2,
+                left + (np.arange(x0 * fine, x1 * fine) + 0.5) * step - frame[0] / 2,
+                top + (np.arange(y0 * fine, y1 * fine) + 0.5) * step - frame[1] / 2,
             )
-            x = cos * u - sin * v + frame.width / 2
-            y = sin * u + cos * v + frame.height / 2
+            x = cos * u - sin * v + frame[0] / 2
+            y = sin * u + cos * v + frame[1] / 2
             if alignment:
                 x, y = alignment(x, y)
             x = x / MM_PER_INCH * scan.dpi[0] - 0.5
@@ -671,68 +699,95 @@ def _resample(
     return result
 
 
-def _combine(layers: list[np.ndarray], dpi: int, matrix: np.ndarray | None) -> np.ndarray:
-    """Average the layers and leave out scratches and dust that only some of them show."""
-    height = layers[0].shape[0]
-    if len(layers) == 1:
-        result = np.empty_like(layers[0])
-        for y0 in range(0, height, TILE):
-            linear = (layers[0][y0 : y0 + TILE].astype(np.float32) / 65535) ** 2
-            result[y0 : y0 + TILE] = images.encode(images.apply_matrix(linear, matrix))
-        return result
-    scale = dpi / 1200
+def combine(layers: list[np.ndarray], dpi: int, matrix: np.ndarray | None) -> np.ndarray:
+    """Average the layers and leave out scratches and dust that only some of them show.
+
+    Returns 16-bit sRGB samples.
+    """
+    height, width = layers[0].shape[:2]
     nearby = 0.4 * dpi / MM_PER_INCH  # larger than dust, smaller than most of the picture
-    overlap = round(8 * nearby)
+    overlap = round(8 * nearby) if len(layers) > 1 else 0
     result = np.empty_like(layers[0])
     for y0 in range(0, height, TILE):
-        y1 = min(height, y0 + TILE)
-        top, bottom = max(0, y0 - overlap), min(height, y1 + overlap)
-        parts = [layer[top:bottom].astype(np.float32) / 65535 for layer in layers]
-        gray = [_blur(part.mean(axis=2), 0.6 * scale + 0.2) for part in parts]
-        # Bring all layers to the local brightness of the first one.
-        for index in range(1, len(parts)):
-            offset = _blur(gray[index] - gray[0], 2.5 * nearby)
-            parts[index] = parts[index] - offset[..., None]
-            gray[index] = gray[index] - offset
-        stack = np.stack(gray)
-        if len(parts) == 2:
-            # Keep the value that fits its surroundings better.
-            around = _blur(stack.mean(axis=0), nearby)
-            distance = np.abs(stack - around)
-            reference = np.where(distance[0] <= distance[1], stack[0], stack[1])
-        else:
-            reference = np.median(stack, axis=0)
-        off = np.abs(stack - reference)
-        noise = 1.4826 * np.median(np.abs(stack[1:] - stack[0])) + 1e-6
-        weights = 1 - np.clip((off - 2 * noise) / (2 * noise), 0, 1)
-        total = np.maximum(weights.sum(axis=0), 1e-6)
-        mixed = (
-            sum(w[..., None] * p for w, p in zip(weights, parts, strict=True)) / total[..., None]
-        )
-        linear = np.clip(mixed[y0 - top : y1 - top], 0, 1) ** 2
-        result[y0:y1] = images.encode(images.apply_matrix(linear, matrix))
+        for x0 in range(0, width, WIDE_TILE):
+            y1, x1 = min(height, y0 + TILE), min(width, x0 + WIDE_TILE)
+            top, left = max(0, y0 - overlap), max(0, x0 - overlap)
+            area = slice(top, min(height, y1 + overlap)), slice(left, min(width, x1 + overlap))
+            parts = [layer[area].astype(np.float32) / 65535 for layer in layers]
+            mixed = _without_dust(parts, dpi, nearby) if len(parts) > 1 else parts[0]
+            linear = np.clip(mixed[y0 - top : y1 - top, x0 - left : x1 - left], 0, 1) ** 2
+            result[y0:y1, x0:x1] = images.encode(images.apply_matrix(linear, matrix))
     return result
 
 
-def master_dpi(scans: list[Scan]) -> int:
-    return max(min(scan.dpi) for scan in scans)
+def _without_dust(parts: list[np.ndarray], dpi: int, nearby: float) -> np.ndarray:
+    gray = [_blur(part.mean(axis=2), 0.6 * dpi / 1200 + 0.2) for part in parts]
+    # Bring all layers to the local brightness of the first one.
+    for index in range(1, len(parts)):
+        offset = _blur(gray[index] - gray[0], 2.5 * nearby)
+        parts[index] = parts[index] - offset[..., None]
+        gray[index] = gray[index] - offset
+    stack = np.stack(gray)
+    if len(parts) == 2:
+        # Keep the value that fits its surroundings better.
+        around = _blur(stack.mean(axis=0), nearby)
+        distance = np.abs(stack - around)
+        reference = np.where(distance[0] <= distance[1], stack[0], stack[1])
+    else:
+        reference = np.median(stack, axis=0)
+    off = np.abs(stack - reference)
+    noise = 1.4826 * np.median(np.abs(stack[1:] - stack[0])) + 1e-6
+    weights = 1 - np.clip((off - 2 * noise) / (2 * noise), 0, 1)
+    total = np.maximum(weights.sum(axis=0), 1e-6)
+    return sum(w[..., None] * p for w, p in zip(weights, parts, strict=True)) / total[..., None]
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What all scans of a photo have to know about each other before they are combined."""
+
+    dpi: int
+    channels: int
+    # The colours come last, so that nothing is cut off before. Only if the scans need different
+    # matrices, for example because one of them is grey, each has to get its own before.
+    matrix: np.ndarray | None  # for the end
+    is_shared: bool
+
+
+def plan(scans: list[tuple[tuple[int, int], int, np.ndarray | None]]) -> Plan:
+    """``scans`` holds the resolution, the number of channels and the matrix of each."""
+    matrix = scans[0][2]
+    is_shared = all(np.array_equal(other, matrix) for *_, other in scans)
+    return Plan(
+        max(min(dpi) for dpi, *_ in scans),
+        min(channels for _, channels, _ in scans),
+        matrix if is_shared else None,
+        is_shared,
+    )
+
+
+def make_layer(
+    scan: Scan,
+    frame: tuple[float, float],
+    geometry: Geometry,
+    alignment: Alignment | None,
+    common: Plan,
+) -> np.ndarray:
+    matrix = None if common.is_shared else scan.matrix
+    layer = resample(scan, frame, geometry, common.dpi, alignment, matrix)
+    if layer.shape[2] > common.channels:
+        layer = layer.mean(axis=2, keepdims=True).astype(np.uint16)
+    return layer
 
 
 def build_master(
     scans: list[Scan], alignments: list[Alignment | None], geometry: Geometry
 ) -> tuple[np.ndarray, int]:
     """Combine scans of one photo, returns 16-bit sRGB samples and the resolution."""
-    dpi = master_dpi(scans)
-    channels = min(scan.channels for scan in scans)
-    # The colours come last, so that nothing is cut off before. Only if the scans need different
-    # matrices, for example because one of them is grey, each has to get its own before.
-    matrix = scans[0].matrix
-    is_shared = all(np.array_equal(scan.matrix, matrix) for scan in scans)
-    layers = []
-    for scan, alignment in zip(scans, alignments, strict=True):
-        own = None if is_shared else scan.matrix
-        layer = _resample(scan, scans[0], geometry, dpi, alignment, own)
-        if layer.shape[2] > channels:
-            layer = layer.mean(axis=2, keepdims=True).astype(np.uint16)
-        layers.append(layer)
-    return _combine(layers, dpi, matrix if is_shared else None), dpi
+    common = plan([(scan.dpi, scan.channels, scan.matrix) for scan in scans])
+    frame = scans[0].width, scans[0].height
+    layers = [
+        make_layer(scan, frame, geometry, alignment, common)
+        for scan, alignment in zip(scans, alignments, strict=True)
+    ]
+    return combine(layers, common.dpi, common.matrix), common.dpi

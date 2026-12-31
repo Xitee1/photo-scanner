@@ -19,6 +19,7 @@ from photo_scanner.settings import make_folder, own
 log = logging.getLogger(__name__)
 
 SMALL, LARGE = 400, 2000  # pixels on the longer side
+Pictures = dict[int, bytes]  # by their sizes
 LIMIT = 2_000_000_000  # bytes, those that were not used for the longest time are deleted
 # Shown for a file that cannot be read
 _EMPTY = images.jpeg(np.full((3, 4, 3), 128, np.uint8))
@@ -28,6 +29,7 @@ class Previews:
     def __init__(self, folder: Path, on_ready: Callable[[str], None]) -> None:
         self._folder = folder
         self._on_ready = on_ready  # gets the name of the file
+        self._shown: dict[Path, Pictures] = {}  # of scans that have no file yet
         self._wanted: dict[Path, tuple[bool, int]] = {}  # selected ones first, then the latest
         self._count = 0
         self._running: set[Path] = set()
@@ -45,6 +47,8 @@ class Previews:
 
         The large one is for the picture that was selected.
         """
+        if shown := self._shown.get(path):
+            return shown[size]
         key = self._key(path, path.stat())
         file = self._file(key, size)
         try:
@@ -57,17 +61,35 @@ class Previews:
             return None
         return data
 
-    def add(self, path: Path, info: os.stat_result, image: np.ndarray, dpi: tuple | None) -> None:
-        """Make all sizes from a picture in the memory. ``info`` belongs to its file."""
+    @staticmethod
+    def make(image: np.ndarray, dpi: tuple | None, quarters: int = 0) -> Pictures:
+        """``quarters`` are turns that the file has, but not the picture, like for np.rot90."""
         large = images.shrink(np.ascontiguousarray(image), dpi, LARGE)
-        small = images.shrink(large, None, SMALL)
+        large = np.ascontiguousarray(np.rot90(large, quarters))
+        return {SMALL: images.jpeg(images.shrink(large, None, SMALL)), LARGE: images.jpeg(large)}
+
+    def show(self, path: Path, pictures: Pictures) -> None:
+        """Until ``hide``, although there is no such file."""
+        self._shown[path] = pictures
+
+    def hide(self, path: Path) -> None:
+        self._shown.pop(path, None)
+
+    def shown(self, path: Path) -> Pictures | None:
+        return self._shown.get(path)
+
+    def is_shown(self, path: Path) -> bool:
+        return path in self._shown
+
+    def add(self, path: Path, info: os.stat_result, pictures: Pictures) -> None:
+        """Keep the pictures of a file, ``info`` belongs to it."""
         key = self._key(path, info)
         with self._writing:
             make_folder(self._folder)
-            for size, picture in ((SMALL, small), (LARGE, large)):
+            for size, picture in pictures.items():
                 file = self._file(key, size)
                 part = file.with_suffix(".part")
-                part.write_bytes(images.jpeg(picture))
+                part.write_bytes(picture)
                 own(part)
                 part.replace(file)
             self._clean()
@@ -126,7 +148,7 @@ class Previews:
                 key = self._key(path, info)
                 try:
                     if not all(self._file(key, size).exists() for size in (SMALL, LARGE)):
-                        self.add(path, info, images.read(path), images.read_dpi(path))
+                        self.add(path, info, self.make(images.read(path), images.read_dpi(path)))
                 except Exception as error:  # whatever is wrong with a file from somewhere else
                     log.warning("no preview of %s: %s", path.name, error)
                     self._broken.add(key)
