@@ -991,7 +991,7 @@ def test_what_is_typed_stays_when_a_photo_gets_its_name(app, page, recognising, 
         scan(page, app)
         app.update_photo("foto-0001", None, "Old", None, ["Ulla"])
         recognising.clear()
-    app.scanner.lay(draw_photo(), 2)
+    app.scanner.lay(draw_photo(), 182)
     page.locator("#side").get_by_role("button", name="Scan", exact=True).last.click()
     scans_wait(app, 1)
     page.get_by_role("button", name="Open Photo").click()

@@ -4,11 +4,13 @@ import threading
 
 import pytest
 
+from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
 from tests.conftest import until
 from tests.test_safety import restart
 from tests.test_service import (
+    being_read,
     draw_photo,
     last_undo,
     photos,
@@ -36,9 +38,9 @@ def recognising(app, monkeypatch) -> threading.Event:
     go_on.set()
 
 
-def scan_and_wait(app: Service, seed: int = 1) -> str:
+def scan_and_wait(app: Service, seed: int = 1, angle: float = 2) -> str:
     """Returns the capture of a scan that has no photo yet."""
-    app.scanner.lay(draw_photo(seed=seed), 2)
+    app.scanner.lay(draw_photo(seed=seed), angle)
     app.request(Request("auto"))
     until(lambda: app._unassigned and app.scanner_state()["phase"] == "idle", app.scanner_state)
     return app.photos_state()["pending"][0]["capture"]
@@ -88,13 +90,38 @@ def test_texts_can_be_changed_before_the_scan_is_saved(app, recognising, monkeyp
     assert (state(app)["note"], state(app)["taken"]) == ("Opa", "1965")
 
 
+def test_texts_stay_if_the_photo_gets_the_note_of_another_one(app, recognising, monkeypatch):
+    recognising.set()
+    app.scanner.lay(draw_photo(seed=3), 0)
+    scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    recognising.clear()
+    save, go_on = app._save, threading.Event()
+    monkeypatch.setattr(app, "_save", lambda one: (go_on.wait(60), save(one)))
+    capture = scan_and_wait(app)
+    app.describe_scan(capture, "", "Oma", "1965")
+    recognising.set()
+    until(lambda: app._unsaved)
+    file = app.move_note("foto-0001", "foto-0001-note-1.tif", "foto-0002")
+    key = last_undo(app)
+    app._being_read["mark"] = being_read(app, file)
+    app._on_back("mark", Reading(["1996-04"], True))
+    go_on.set()
+    wait(app)
+    photo = photos(app)["foto-0002"]
+    assert (photo["note"], photo["taken"], len(photo["notes"])) == ("Oma", "1965", 1)
+    app.undo(key)
+    now = photos(app)
+    assert len(now["foto-0001"]["notes"]) == 1 and now["foto-0002"]["note"] == "Oma"
+
+
 def test_nothing_of_a_known_photo_is_replaced(app, recognising):
     recognising.set()
     app.scanner.lay(draw_photo(), 0)
     scan(app, "photo")
     app.update_photo("foto-0001", None, "Old", None, ["Ulla"])
     recognising.clear()
-    capture = scan_and_wait(app)
+    capture = scan_and_wait(app, angle=182)
     app.describe_scan(capture, "", "Oma", tags=["Oma"])
     recognising.set()
     wait(app)

@@ -1369,7 +1369,8 @@ class Service:
         return [scan for scan in scans if scan and scan.texts]
 
     def _enter_waiting(self, photo: Photo, sidecar: Sidecar) -> None:
-        """The texts that wait for the file of a scan are written together with other ones."""
+        """The texts that wait for the file of a scan are written together with other ones. This has
+        to come before ``_save_texts``, they do not wait any more after it."""
         for scan in self._described_scans(photo):
             _enter(sidecar, scan.texts)
 
@@ -2724,6 +2725,7 @@ class Service:
                 return  # it was deleted
             sidecar = self.library.read_sidecar(photo)
             before = _texts(sidecar)
+            self._enter_waiting(photo, sidecar)
             entries = sidecar.get("note_scans", [])
             entry = next((one for one in entries if one["file"] == path.name), None)
             if not entry or _capture(entry) != capture:
@@ -2776,6 +2778,7 @@ class Service:
         before = _texts(sidecar)
         _set_taken(sidecar, "")
         sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
+        self._enter_waiting(photo, sidecar)
         self._save_texts([(photo, sidecar, before)])
         self._message("undone")
         self.emit_photos()
@@ -3652,7 +3655,9 @@ class Service:
         for photo, sidecar in zip(photos, sidecars, strict=True):
             was, now = changed[photo.name]
             if _described(sidecar) == now:
-                restored.append((photo, sidecar | was, _texts(sidecar)))
+                before, sidecar = _texts(sidecar), sidecar | was
+                self._enter_waiting(photo, sidecar)
+                restored.append((photo, sidecar, before))
         self._save_texts(restored)
         if not restored:
             raise RequestError("cannot_undo")
@@ -4991,6 +4996,8 @@ class Service:
         if photos[0].notes[number] in self._unsaved:
             raise RequestError("photo_busy", name=name)
         sidecars = [self.library.read_sidecar(photo) for photo in photos]
+        for photo, sidecar in zip(photos, sidecars, strict=True):
+            self._enter_waiting(photo, sidecar)
         ids = tuple(map(_identify, sidecars))
         entries = {entry["file"]: entry for entry in sidecars[0].get("note_scans", [])}
         entry = entries.get(file, {})
@@ -5053,6 +5060,8 @@ class Service:
             raise RequestError("cannot_undo")
         photo, target = self._photos(names, calculating=names)
         sidecar, other = map(self.library.read_sidecar, (photo, target))
+        self._enter_waiting(photo, sidecar)
+        self._enter_waiting(target, other)
         path = target.notes.get(new_number)
         entries = {entry["file"]: entry for entry in other.get("note_scans", [])}
         entry = entries.get(path.name, {}) if path else {}
