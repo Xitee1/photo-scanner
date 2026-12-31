@@ -1132,14 +1132,17 @@ async function browse(dialog, folder) {
   if (found) Object.assign(dialog, { folder, folders: sortFolders(found.folders) });
 }
 
-/** Show a folder. New scans keep going where they went. */
-function show(folder) {
+const tops = new Map(); // how far the folders were scrolled when they were left
+
+/** Show a folder. New scans keep going where they went. Going back leads to the same place. */
+function show(folder, isBack = false) {
+  tops.set(view.folder, view.top);
   loaded = false;
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
   view.selection.clear();
-  Object.assign(view, { top: 0, seen: null });
+  Object.assign(view, { top: (isBack && tops.get(folder)) || 0, seen: null });
   if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
 }
 
@@ -1147,9 +1150,14 @@ function show(folder) {
 async function goTo(folder) {
   if (folder !== server.scanner.destination && !(await scanTo(folder))) return;
   if (folder === view.folder) return;
-  // The keyboard goes on in the new folder.
-  if (document.activeElement.matches(':focus-visible')) view.returnFocus = '#main';
-  show(folder);
+  const path = folderPath(view.folder);
+  const isBack = path.includes(folder);
+  // The keyboard goes on in the new folder, or at the one that was left.
+  if (document.activeElement.matches(':focus-visible')) {
+    const left = path[path.indexOf(folder) + 1];
+    view.returnFocus = isBack ? `.folder[data-value="${CSS.escape(left)}"]` : '#main';
+  }
+  show(folder, isBack);
   clearSearch();
   updateAddress();
 }
@@ -2384,8 +2392,9 @@ function closePicker() {
 
 /** Move the keyboard into the picker, or back to its button. */
 function focusPicker() {
-  if (view.returnFocus) $(view.returnFocus)?.focus();
-  view.returnFocus = null;
+  const place = view.returnFocus && $(view.returnFocus);
+  place?.focus();
+  if (place || loaded) view.returnFocus = null; // the folder may still be on its way
   if (!view.picker?.grab) return;
   view.picker.grab = false;
   $('.picker .cell[tabindex="0"]')?.focus();
@@ -3031,7 +3040,7 @@ addEventListener('popstate', () => {
   const folder = addressFolder() ?? '';
   if (folder === view.folder) followAddress();
   else {
-    show(folder);
+    show(folder, true);
     if (!isDestination()) scanTo(folder);
   }
   render();

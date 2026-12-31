@@ -271,6 +271,20 @@ def test_goes_back_to_the_same_place(page, album):
     assert in_view(tile(page, "foto-0060"))
 
 
+def test_goes_back_to_the_same_place_among_folders(app, page):
+    for n in range(1, 121):
+        app.new_folder("", f"Album {n}")
+    area = page.locator("[data-scroll=grid]")
+    expect(page.locator(".folder")).to_have_count(120)
+    for go_back in (page.go_back, page.get_by_role("button", name="Up one level").click):
+        area.evaluate("area => area.scrollTo(0, 500)")
+        page.get_by_role("button", name="Album 77", exact=True).evaluate("folder => folder.click()")
+        expect(page.locator("[aria-current=page]")).to_have_text("Album 77")
+        go_back()
+        expect(page.locator(".folder")).to_have_count(120)
+        assert top(area) == pytest.approx(500, abs=1)
+
+
 def test_new_scans_are_in_view(app, page, album):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)
