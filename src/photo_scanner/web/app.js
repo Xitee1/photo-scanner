@@ -107,6 +107,202 @@ const duration = (seconds) =>
     ? t('seconds', { n: seconds })
     : t('minutes', { n: number(seconds / 60, seconds < 600 ? 1 : 0) });
 
+// --- What is under way ------------------------------------------------------
+
+const LATE = 300; // ms, what takes no longer is not shown, so nothing flashes up
+const isLate = (begun) => performance.now() - begun >= LATE;
+
+/** Everything that was begun here and is not over yet, the last one comes last. */
+const tasks = new Set();
+/** Counts the requests that change something, and up to which one the photos are shown. */
+const count = { asked: 0, shown: 0 };
+
+/**
+ * What the actions do, for a while longer than the others. ``names`` are the photos that show it,
+ * otherwise the button does. ``isLasting`` tells that it is only over once the masters are ready,
+ * and nobody waits for it any more if its editor ``edit`` was closed.
+ */
+const shownPhotos = () => Object.keys(view.dialog.photos);
+const WORK = {
+  'edit-automatic': () => ({ text: 'detecting_crop', edit: view.edit }),
+  'freshen-automatic': () => ({ edit: view.edit }),
+  'edit-save': () => ({ names: [view.photo], text: 'master_busy', isLasting: true }),
+  'freshen-save': () => ({ names: view.edit.names, text: 'master_busy', isLasting: true }),
+  'detect-crops': () => ({ names: [...view.selection], text: 'detecting_crop', isLasting: true }),
+  separate: () => ({ names: [view.photo], text: 'searching', isLasting: true }),
+  split: () => ({ names: [view.photo], text: 'saving' }),
+  merge: () => ({ names: shownPhotos(), text: 'combining' }),
+  move: () => ({ names: shownPhotos(), text: 'moving' }),
+  'delete-photos': () => ({ names: shownPhotos(), text: 'deleting' }),
+  'delete-folder': () => ({ text: 'deleting' }),
+  erase: () => ({ text: 'deleting' }),
+  restore: () => ({ text: 'restoring' }),
+  undo: () => ({ text: 'undoing' }),
+};
+/** They show the new state at once, so another click counts. */
+const REPEATED = ['toggle', 'toggle-sound', 'freshen-step'];
+
+const isSame = (action, value) => (task) => task.action === action && task.value === value;
+const taskOf = (name) => [...tasks].findLast(({ open }) => open.includes(name));
+
+/** Do what a button says, and show it there or on the photos until it is over. */
+async function run(action, value, event) {
+  if (!REPEATED.includes(action) && [...tasks].some(isSame(action, value))) return;
+  const task = { action, value, names: [], begun: performance.now(), seen: new Set() };
+  Object.assign(task, WORK[action]?.());
+  task.open = task.names; // those that are not ready yet
+  const answer = actions[action](value, event);
+  if (!(answer instanceof Promise)) return render();
+  tasks.add(task);
+  render();
+  try {
+    task.hasWorked = (await answer) !== undefined;
+  } finally {
+    task.isAnswered = true;
+    task.asked = count.asked;
+    endTasks();
+    render();
+  }
+}
+
+/** A task is over when the photos show what it has done, or as soon as it was refused. */
+function endTasks() {
+  const busy = new Set(server.photos.filter((photo) => photo.busy).map(({ name }) => name));
+  for (const task of tasks) {
+    for (const name of task.names) if (busy.has(name)) task.seen.add(name);
+    const isAhead = count.shown < task.asked || (view.trash && view.isLoadingTrash);
+    const isShown = task.isAnswered && !isAhead;
+    const isReady = (name) => (isShown || task.seen.has(name)) && !busy.has(name);
+    task.open = task.isLasting ? task.names.filter((name) => !isReady(name)) : task.names;
+    const isOver = isShown && !(task.isLasting && task.open.length);
+    if (!task.isAnswered || (task.hasWorked && !isOver)) continue;
+    tasks.delete(task);
+    // For screen readers, why something was refused is in a message.
+    if (isLate(task.begun)) fill($('#spoken'), task.hasWorked && task.text ? t('done') : '');
+  }
+}
+
+/** The app may have started again and counts from the beginning. */
+function startCounting() {
+  Object.assign(count, { asked: 0, shown: 0 });
+  for (const task of tasks) if (task.isAnswered) task.asked = 0;
+}
+
+let lateRender = null;
+/** Many things may begin together, and they are shown together as well. */
+function renderLate() {
+  lateRender ??= setTimeout(() => {
+    lateRender = null;
+    render();
+  }, LATE);
+}
+
+const since = new Map(); // when something began that is shown with ``lasts``
+/** Whether something goes on for long enough to be shown. */
+function lasts(key, isOn) {
+  if (!isOn) return since.delete(key) && false;
+  if (!since.has(key)) since.set(key, performance.now());
+  const isShown = isLate(since.get(key));
+  if (!isShown) renderLate();
+  return isShown;
+}
+
+/** How far the work on several photos is, and everything that nothing else on the page shows. */
+function progressTexts() {
+  const texts = [];
+  const { tidying } = server;
+  if (tidying?.folder === view.folder) texts.push(t('tidying', tidying));
+  const isOpen = ({ name }) => !view.photo || view.photo === name;
+  const visible = view.glass || view.trash ? [] : server.photos.filter(isOpen);
+  for (const task of tasks) {
+    const { names, open, text, isLasting, isAnswered, begun } = task;
+    if (!isLate(begun)) continue;
+    const { length: total } = names;
+    if (isLasting && total > 1)
+      texts.push(t('progress', { text: t(text), done: total - open.length, total }));
+    else if (buttonOf(task) || visible.some(({ name }) => names.includes(name))) task.hidden = null;
+    else if (!isAnswered) {
+      task.hidden ??= text ? begun : performance.now(); // its dialog may close just before the end
+      if (isLate(task.hidden)) texts.push(t(text ?? 'working'));
+      else renderLate();
+    }
+  }
+  if (unsaved.length && !$('[data-saved]') && lasts('unsaved', true)) texts.push(t('saving'));
+  if (!unsaved.length) since.delete('unsaved');
+  return texts;
+}
+
+const buttonOf = ({ action, value }) => {
+  const which = value === undefined ? '' : `[data-value="${CSS.escape(value)}"]`;
+  return [...$$(`[data-action="${action}"]${which}`)].find((one) => one.checkVisibility());
+};
+
+/** Comes after everything that replaces parts of the page. */
+function showTasks() {
+  for (const task of tasks) if (task.edit && task.edit !== view.edit) tasks.delete(task);
+  if ([...tasks].some(({ begun }) => !isLate(begun))) renderLate();
+  const buttons = new Map([...tasks].map((task) => [buttonOf(task), task]));
+  for (const button of $$('[data-task]')) {
+    if (buttons.has(button)) continue;
+    for (const name of ['data-task', 'aria-busy', 'aria-disabled']) button.removeAttribute(name);
+  }
+  for (const [button, { action, begun }] of buttons) {
+    if (!button || REPEATED.includes(action)) continue;
+    const state = isLate(begun) ? 'late' : 'begun';
+    if (button.dataset.task === state) continue;
+    button.dataset.task = state;
+    button.ariaBusy = button.ariaDisabled = 'true';
+  }
+  const over = $('[data-over]'); // the picture in an editor
+  if (over) {
+    const { edit } = view;
+    const isDetecting = [...tasks].some(({ action, begun }) => action === 'edit-automatic' && isLate(begun));
+    const text = isDetecting ? 'detecting_crop' : edit?.waits && isLate(edit.waits) ? 'busy' : null;
+    fill(over, text ? busyBox(t(text)) : '');
+  }
+  showSaving();
+  const texts = progressTexts();
+  let place = $('#progress');
+  if (texts.length && !place) {
+    place = document.createElement('section');
+    Object.assign(place, { id: 'progress', ariaLive: 'off' });
+    $('#snackbar').prepend(place);
+  }
+  if (!texts.length) place?.remove();
+  else fill(place, texts.map((text) => `<div>${circle}<span>${escape(text)}</span></div>`).join(''));
+  const spoken = [...tasks].findLast(({ text, begun }) => text && isLate(begun));
+  if (spoken) fill($('#spoken'), t(spoken.text));
+  keepStep();
+}
+
+function fill(place, html) {
+  if (place.filled === html) return;
+  place.filled = place.innerHTML = html;
+}
+
+/** What moves without an end goes on in the same place when its element was replaced. */
+function keepStep() {
+  if (!$('.endless, .busy, .circle, [data-task=late]')) return;
+  for (const animation of document.getAnimations())
+    if (['busy', 'turning', 'pulse'].includes(animation.animationName)) animation.startTime = 0;
+}
+
+let savedAt = null; // when the last text was saved
+const SAVED = 3000; // ms, how long this is shown
+
+/** Beside the title of the details, for all of its fields. */
+function showSaving() {
+  const place = $('[data-saved]');
+  if (!place) return;
+  const isSaving = unsaved.length > 0;
+  const isUnsure = unsaved.some(({ reason }) => reason);
+  const isSaved = savedAt !== null && performance.now() - savedAt < SAVED;
+  let html = '';
+  if (lasts('unsaved', isSaving)) html = `${circle}${t(isUnsure ? 'not_yet' : 'saving')}`;
+  else if (isSaved && !isSaving) html = `${icon('check')}${t('saved')}`;
+  fill(place, html);
+}
+
 // --- Server -----------------------------------------------------------------
 
 let key = ''; // shows the app that a request comes from its own page
@@ -126,15 +322,20 @@ function setConnected(isOpen) {
 }
 
 /** Returns nothing if the server refuses, ``onError`` gets the reason instead of a message. */
-async function api(method, path, body, onError = (text) => showMessage(text)) {
+async function api(method, path, body, onError = (text) => showMessage(text, { isError: true })) {
   const response = await fetch(`api/${path}`, {
     method,
     headers: { 'Scanner-Key': key, ...(body && { 'Content-Type': 'application/json' }) },
     body: body ? JSON.stringify(body) : undefined,
   }).catch(() => null);
   if (!response) return undefined; // a message tells it as long as there is no connection
-  if (response.ok) return response.status === 200 ? response.json() : null;
-  const error = response.status === 409 ? await response.json() : { key: 'invalid' };
+  if (response.ok) {
+    count.asked = Math.max(count.asked, Number(response.headers.get('Photos-Asked')));
+    return response.status === 200 ? response.json() : null;
+  }
+  const isFault = response.status >= 500;
+  const error =
+    response.status === 409 ? await response.json() : { key: isFault ? 'job_failed' : 'invalid' };
   onError(messageText(error), error.key);
   return undefined;
 }
@@ -163,15 +364,21 @@ const savePhoto = (name, change, onError) => {
   for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
   entered.set(name, known);
   showEntered();
+  showTasks();
   saving = saving.catch(() => {}).then(() => sendChange(entry, onError));
   return saving
     .then((saved) => {
-      if (saved !== undefined) return saved;
+      if (saved !== undefined) {
+        savedAt = performance.now();
+        setTimeout(showSaving, SAVED + 50);
+        return saved;
+      }
       for (const key of Object.keys(change)) if (known[key] === change[key]) delete known[key];
     })
     .finally(() => {
       known.open -= 1;
       unsaved.splice(unsaved.indexOf(entry), 1);
+      showTasks();
       if (turns.size) sendTurns();
     });
 };
@@ -229,6 +436,11 @@ function followRename(from, to) {
   view.order = view.order.map((name) => (name === from ? to : name));
   if (view.anchor === from) view.anchor = to;
   if (view.selection.delete(from)) view.selection.add(to);
+  for (const task of tasks) {
+    for (const key of ['names', 'open'])
+      task[key] = task[key].map((name) => (name === from ? to : name));
+    if (task.seen.has(from)) task.seen.add(to);
+  }
   if (view.edit?.names) view.edit.names = view.edit.names.map((name) => (name === from ? to : name));
 }
 
@@ -258,7 +470,7 @@ async function sendChange(entry, onError) {
       const isUnsure = renames.has(name) && (!change.name || entry.isRepeated);
       if (key === 'unknown_photo' && isUnsure && (tries += 1) < RENAME_TRIES) return;
       if (DRIVE_TROUBLE.includes(key) && !change.name) {
-        if (!entry.reason) showMessage(reason);
+        if (!entry.reason) showMessage(reason, { isError: true });
         entry.reason = `${t('not_yet')} ${reason}`;
         if (view.photo === entry.name && 'taken' in change)
           refuse('taken', change.taken)(entry.reason);
@@ -269,7 +481,7 @@ async function sendChange(entry, onError) {
       if (key === 'unsettled' && renames.has(name)) renames.get(name).isOpen = false;
       else renames.delete(name); // it has its old name
       if (onError) onError(reason, entry.name);
-      else showMessage(reason);
+      else showMessage(reason, { isError: true });
     };
     const saved = await api('PATCH', photoPath(name), change, refused);
     if (saved && change.name) followRename(name, saved.name);
@@ -316,6 +528,7 @@ async function connect() {
   if (answer?.ok) {
     const known = await answer.json();
     ({ key } = known); // a new one whenever the app starts
+    startCounting();
     page ??= known.page;
     isOutdated = known.page !== page;
   }
@@ -335,7 +548,7 @@ const steady = ({ live, done, reading, outlines, ...others }) => JSON.stringify(
 function receive({ type, ...data }) {
   if (type === 'message') {
     if (data.key === 'only_one_photo' && openLine(data.params)) return;
-    showMessage(messageText(data), data.undo);
+    showMessage(messageText(data), { undo: data.undo });
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
     const ratio = `${Math.round(glass().width)} / ${Math.round(glass().height)}`;
@@ -365,7 +578,7 @@ function receive({ type, ...data }) {
     followFolder(data);
   } else if (type === 'tidying') {
     server.tidying = data.done < data.total ? data : null;
-    renderMain();
+    render();
   } else if (type === 'preview') {
     const selector = `img[data-preview="${CSS.escape(data.file)}"]`;
     for (const image of new Set([...$$(selector), ...grid.querySelectorAll(selector)])) {
@@ -385,6 +598,7 @@ function receive({ type, ...data }) {
     sortFolders(data.folders);
     Object.assign(server, data);
     server.photos = inOrder(server.photos);
+    count.shown = data.asked ?? 0;
     showEntered();
     for (const [name, { open }] of entered) if (!open) entered.delete(name);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
@@ -398,6 +612,7 @@ function receive({ type, ...data }) {
     loaded = true;
     stopWaiting();
     if (view.trash) loadTrash();
+    endTasks();
     render();
     if (view.edit?.hasFailed) {
       view.edit.wanted = null; // it was being calculated
@@ -474,6 +689,7 @@ const toggle = (name, label, on, action = 'toggle') =>
   `<button class="switch" role="switch" aria-checked="${on}" data-action="${action}"
     data-value="${name}"><span>${label}</span><i></i></button>`;
 
+const circle = '<i class="circle"></i>';
 const progressBar = '<div class="progress"><i></i></div>';
 const endlessBar = '<div class="progress endless"><i></i></div>';
 const scanProgress = `<div class="caption" data-status></div>
@@ -519,6 +735,7 @@ function update(element, html) {
     if (area) Object.assign(area, { scrollTop: top, scrollLeft: left });
   }
   focused?.(element);
+  showTasks();
   return true;
 }
 
@@ -712,13 +929,15 @@ function renderSide() {
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
-        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible && !view.isAsking ? '' : 'disabled'}
+        attributes: `${view.slot ? 'data-next' : ''} ${canScan && possible ? '' : 'disabled'}
       ${reason ? `title="${reason}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
   const stop = button('stop', t('stop'), 'outlined', {
     iconName: 'stop',
-    attributes: scanner.stopping ? 'disabled' : '',
+    attributes: scanner.stopping
+      ? `aria-busy="true" aria-disabled="true" ${lasts('stopping', true) ? 'data-stopping' : ''}`
+      : lasts('stopping', false) || '',
   });
 
   update(
@@ -961,7 +1180,7 @@ const largeGlass = () => `<div class="viewer">
 // --- Overview ---------------------------------------------------------------
 
 const busyBox = (text = '', style = '') =>
-  `<div class="busy ${style}">${progressBar}${text}</div>`;
+  `<div class="busy ${style}">${progressBar}${text && `<span>${text}</span>`}</div>`;
 
 /** A new scan is not upright until the master is ready. */
 const isRaw = ({ busy, scans }, entry) =>
@@ -969,9 +1188,13 @@ const isRaw = ({ busy, scans }, entry) =>
 
 /** A new scan for this photo is on the way, or it is not clear yet whether it is for this one. */
 const isExpecting = ({ name }) => server.scanner.expected?.includes(name);
-/** Shows the progress. Without any scan it lasts until the new one is there. */
+/** Nothing can be changed. Without any scan it lasts until the new one is there. */
 const isBusy = (photo) =>
-  photo.busy || (!photo.master && !photo.scans.length && isExpecting(photo));
+  photo.busy ||
+  Boolean(taskOf(photo.name)) ||
+  (!photo.master && !photo.scans.length && isExpecting(photo));
+/** Shows the progress. */
+const showsBusy = (photo) => lasts(photo.name, isBusy(photo));
 
 const shapes = new Map(); // of pictures that did not come from a scan, their previews tell them
 
@@ -1013,7 +1236,7 @@ function gridItem(photo) {
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
-      ${isBusy(photo) && !turned ? busyBox(busyText(photo)) : ''}${checkStrip(photo)}
+      ${showsBusy(photo) && !turned ? busyBox(busyText(photo)) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;
   return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(place) };
@@ -1088,7 +1311,8 @@ function followTurns() {
 }
 
 /** A scan that cannot be saved is safe on the computer until the folder is there again. */
-const busyText = ({ waits }, key = 'busy') => t(waits ? 'waits' : key);
+const busyText = ({ name, waits }, key = 'busy') =>
+  t(waits ? 'waits' : (taskOf(name)?.text ?? key));
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
@@ -1208,6 +1432,7 @@ function fillGrid(items) {
     tiles.set(key, { ...item, node });
   });
   layOut();
+  showTasks();
 }
 
 /** Every row gets the height with which its photos fill it, as close as possible to the wanted. */
@@ -1371,19 +1596,13 @@ function openPath() {
     attributes: `title="${t('new_folder')}"`,
   });
   const trash = server.trash ? iconButton('trash', 'delete', t('trash')) : '';
-  const { tidying } = server;
-  const progress =
-    tidying?.folder === view.folder
-      ? `<div class="tidying"><div class="caption">${t('tidying', tidying)}</div>
-          <div class="progress"><i style="width:${(tidying.done / tidying.total) * 100}%"></i></div></div>`
-      : '';
   const tools = `${add}${trash}${folderMenu()}`;
   const { length: total } = server.photos;
   const n = isFiltered() ? server.photos.filter(isFound).length : total;
   const text = n < total ? 'count_found' : total === 1 ? 'count_one' : 'count';
   const count = total ? `<span class="count caption">${t(text, { n, total })}</span>` : '';
   const sort = total ? sortTools() : '';
-  return pathRow(view.folder ?? '', 'folder', count + sort + tools) + progress;
+  return pathRow(view.folder ?? '', 'folder', count + sort + tools);
 }
 
 function folderMenu() {
@@ -1449,6 +1668,7 @@ function show(folder, isBack = false) {
   const nothing = { photo: null, file: null, slot: null, edit: null, dialog: null, picker: null };
   Object.assign(view, { folder, ...nothing, glass: false, trash: null, review: null });
   Object.assign(server, { folders: [], photos: [], pending: [], last: [], noted: null, trash: 0 });
+  startCounting();
   view.selection.clear();
   Object.assign(view, { top: (isBack && tops.get(folder)) || 0, seen: null });
   if (socket?.readyState === WebSocket.OPEN) socket.send(folder);
@@ -1461,7 +1681,7 @@ async function goTo(folder) {
     const timer = setTimeout(() => {
       view.isOpening = true;
       render();
-    }, 400); // mostly the answer is there before
+    }, LATE); // mostly the answer is there before
     const isThere = await scanTo(folder);
     stop();
     clearTimeout(timer);
@@ -1587,12 +1807,18 @@ function reviewItem(photo) {
 
 // --- Trash ------------------------------------------------------------------
 
+let trashLoads = 0;
 async function loadTrash() {
   const { folder } = view;
-  const found = await api('GET', `trash?${new URLSearchParams({ folder })}`);
-  if (!view.trash || view.folder !== folder) return; // it was left meanwhile
-  view.trash = found ?? [];
-  renderMain();
+  const load = (trashLoads += 1);
+  Object.assign(view, { isLoadingTrash: true, noTrash: null });
+  const fail = (reason) => (view.noTrash = reason);
+  const found = await api('GET', `trash?${new URLSearchParams({ folder })}`, undefined, fail);
+  if (load !== trashLoads) return; // it is being loaded again
+  view.isLoadingTrash = false;
+  if (view.trash && view.folder === folder) view.trash = found ?? view.trash;
+  endTasks();
+  render();
 }
 
 /** What was deleted, for example "Scan 2 von foto-0012". */
@@ -1637,10 +1863,12 @@ function trashView() {
     attributes: trash.length ? '' : 'disabled',
   });
   const title = `${t('trash')} – ${escape(folderName(view.folder))}`;
+  const loading = `<div class="loading">${endlessBar}${t('busy_trash')}</div>`;
+  const nothing = `<div class="empty">${escape(view.noTrash ?? t('trash_is_empty'))}</div>`;
   return `<div class="overview"><div class="path">${iconButton('trash', 'back', t('back'))}
       <h1 dir="auto">${title}</h1>${empty}</div>
     <div class="contents trash" data-scroll="trash">
-      ${groups.join('') || `<div class="empty">${t(server.trash ? 'busy_trash' : 'trash_is_empty')}</div>`}
+      ${groups.join('') || (view.isLoadingTrash ? loading : nothing)}
     </div></div>`;
 }
 
@@ -1721,6 +1949,7 @@ function viewer(photo) {
   const { master, scans, notes } = photo;
   const busy = isBusy(photo);
   const file = view.file && findFile(photo, view.file);
+  const isShown = showsBusy(photo) && (!file || taskOf(photo.name));
   const shown = file ?? master ?? scans[0];
   const isNote = notes.includes(file);
   const locked = busy ? 'disabled' : '';
@@ -1776,7 +2005,7 @@ function viewer(photo) {
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
   const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
-    ${busy && !file && !turned ? busyBox(busyText(photo, 'master_busy')) : ''}`;
+    ${isShown && !turned ? busyBox(busyText(photo, 'master_busy')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
 
@@ -1792,7 +2021,7 @@ function viewer(photo) {
       ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
-      ${tile(master, t('master'), '', busy ? t('master_busy') : '', '', busy ? busyBox() : '')}<hr />
+      ${tile(master, t('master'), '', busy ? t('master_busy') : '', '', showsBusy(photo) ? busyBox() : '')}<hr />
       ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }))).join('')}
@@ -1905,7 +2134,7 @@ function details(photo) {
     `<button class="file" data-action="show" data-value="${escape(entry.file)}">
       ${icon(name)}<span>${escape(entry.file)}</span></button>`;
   return `<div class="details" data-scroll="details">
-    <header>${t('details')}<span class="spacer"></span>
+    <header>${t('details')}<span class="spacer"></span><span class="saved" role="status" data-saved></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${unsent ? troubleBox(escape(unsent)) : ''}
     ${input('name', t('name'), titleOf(photo.name))}
@@ -1929,6 +2158,7 @@ function details(photo) {
 const editor = () => `<div class="viewer">
   <div class="toolbar">${iconButton('edit-cancel', 'close', t('cancel'))}<b>${t('crop')}</b></div>
   <div class="stage" style="margin:14px 20px;overflow:visible"></div>
+  <div class="over" data-over></div>
   <div class="edit">
     <div><span>${t('rotation')}</span>
       <input type="range" id="fine" min="-45" max="45" step="0.1" value="${view.edit.fine}"
@@ -1936,11 +2166,13 @@ const editor = () => `<div class="viewer">
       <output>${number(view.edit.fine, 1)}°</output></div>
     <div>${iconButton('edit-turn', 'turnLeft', t('quarter_left'), 'data-value="-90"')}
       ${iconButton('edit-turn', 'turnRight', t('quarter_right'), 'data-value="90"')}
-      ${button('edit-automatic', t('automatic'), 'text', { attributes: view.edit.isDetecting ? 'disabled' : '' })}<span class="spacer"></span>
+      ${button('edit-automatic', t('automatic'), 'text')}<span class="spacer"></span>
       ${button('edit-cancel', t('cancel'), 'text')}
       ${button('edit-save', t('save'), 'filled')}</div>
   </div></div>`;
 
+const SAME_ANGLE = 0.1; // degrees, what differs less looks the same, as for the app
+const SAME_CROP = 0.3; // mm
 const HANDLES = { nw: [0, 0], n: [50, 0], ne: [100, 0], e: [100, 50] };
 Object.assign(HANDLES, { se: [100, 100], s: [50, 100], sw: [0, 100], w: [0, 50] });
 
@@ -2232,8 +2464,9 @@ function freshener() {
       ${iconButton('freshen-help', 'help', t('help'), `aria-expanded="${help}" aria-pressed="${help}"`)}
     </div>
     <div class="freshen ${help ? 'with-help' : ''}">
-      <div class="stage ${picking ? 'picking' : ''}">${shown ? '' : busyBox(t('busy'))}
-        ${stepButtons('freshen-step', (offset) => names[index + offset])}</div>
+      <div class="stage ${picking ? 'picking' : ''}">
+        ${stepButtons('freshen-step', (offset) => names[index + offset])}
+        <div class="over" data-over></div></div>
       ${
         help
           ? `<aside aria-label="${t('help')}" data-scroll="help">${texts.join('')}
@@ -2318,7 +2551,13 @@ async function followSliders() {
   const { edit } = view;
   const name = freshenedName();
   const wanted = JSON.stringify([name, chosenLook(edit)]);
-  if (edit.isLoading || edit.wanted === wanted) return;
+  if (edit.isLoading) return;
+  if (edit.wanted === wanted) {
+    if (!edit.hasFailed) edit.waits = null; // the picture is up to date
+    return showTasks();
+  }
+  edit.waits ??= performance.now();
+  setTimeout(showTasks, LATE);
   Object.assign(edit, { isLoading: true, wanted });
   const isChanged = changesPicture(edit);
   const [original, changed] = await Promise.all([
@@ -3296,7 +3535,7 @@ const describeDialog = () =>
       ${button('describe', t('save'), 'filled')}</div></div>`;
 
 /** The network is searched as long as this is open. */
-function networkDialog({ found, isAdding }) {
+function networkDialog({ found, address, isAdding }) {
   const added = (server.scanner.scanners ?? []).filter(({ network }) => network);
   const row = ({ label, location, host }, tools, note = '') =>
     `<li><div>${escape(label)}<div class="caption">
@@ -3305,7 +3544,7 @@ function networkDialog({ found, isAdding }) {
     .filter(({ url }) => !added.some(({ network }) => network.url === url))
     .map((scanner) => {
       const attributes = `data-value="${escape(scanner.url)}"
-        ${scanner.has_flatbed && !isAdding ? '' : 'disabled'}`;
+        ${scanner.has_flatbed && [null, scanner.url].includes(isAdding) ? '' : 'disabled'}`;
       const note = scanner.has_flatbed ? '' : t('no_flatbed');
       return row(scanner, button('add-scanner', t('add'), 'outlined', { attributes }), note);
     });
@@ -3319,8 +3558,8 @@ function networkDialog({ found, isAdding }) {
     <div class="address">
       <div class="field"><label><span>${t('address')}</span>
         <input name="address" autocomplete="off" autocapitalize="off" spellcheck="false" /></label></div>
-      ${button('add-address', t(isAdding ? 'connecting_to_address' : 'add'), 'filled', {
-        attributes: isAdding ? 'disabled' : '',
+      ${button('add-address', t('add'), 'filled', {
+        attributes: [null, address].includes(isAdding) ? '' : 'disabled',
       })}</div>
     <div class="caption searching">${t('searching_network')}</div>
     ${endlessBar}
@@ -3342,10 +3581,10 @@ function searchNetwork() {
 
 async function addScanner(address, onError) {
   const { dialog } = view;
-  dialog.isAdding = true;
+  dialog.isAdding = address; // the others have to wait
   render();
   const isAdded = (await api('POST', 'network', { address }, onError)) !== undefined;
-  dialog.isAdding = false;
+  dialog.isAdding = null;
   return isAdded;
 }
 
@@ -3422,15 +3661,23 @@ function showReplaced() {
   place.textContent = t(n === 1 ? 'replaces_date' : 'replaces_dates', { n });
 }
 
-/** A new message takes the place of the last one, only those with an undo button stay. */
-function showMessage(text, undo) {
+const READING = 80; // ms for every letter
+
+/**
+ * A new message takes the place of the last one of its kind, only those with an undo button stay.
+ * They stay for as long as it takes to read them, and while the mouse or the keyboard is there.
+ */
+function showMessage(text, { undo, isError = false } = {}) {
   const message = document.createElement('div');
   message.innerHTML = `<span>${escape(text)}</span>
     ${undo ? button('undo', t('undo'), 'text', { attributes: `data-value="${escape(undo)}"` }) : ''}`;
-  message.dataset.undo = undo ?? '';
-  if (!undo) $('#snackbar [data-undo=""]')?.remove();
+  const kind = isError ? 'error' : 'text';
+  Object.assign(message.dataset, { undo: undo ?? '', kind });
+  if (!undo) $(`#snackbar [data-undo=""][data-kind=${kind}]`)?.remove();
   $('#snackbar').append(message);
-  setTimeout(() => message.remove(), undo ? 10000 : 5000);
+  const leave = () =>
+    message.matches(':hover, :focus-within') ? setTimeout(leave, 1000) : message.remove();
+  setTimeout(leave, Math.max(undo || isError ? 10000 : 5000, text.length * READING));
 }
 
 /** Stays until there is a connection again. */
@@ -3496,6 +3743,7 @@ function render() {
   if (loaded) updateAddress();
   tellNoted();
   followUpdate();
+  showTasks();
 }
 
 // --- Address ----------------------------------------------------------------
@@ -3567,13 +3815,23 @@ function saveSettings(change) {
     server.settings,
   );
   change(settings);
-  return api('PUT', 'settings', settings);
+  return showSettings(settings, api('PUT', 'settings', settings));
 }
 
 function saveScannerSettings(change) {
   const settings = structuredClone(server.settings.scanner_settings);
   change(settings);
-  return api('PUT', 'scanner/settings', settings);
+  return showSettings({ scanner_settings: settings }, api('PUT', 'scanner/settings', settings));
+}
+
+/** A switch moves at once, and back if this is refused. */
+async function showSettings(settings, saving) {
+  const before = server.settings;
+  const shown = (server.settings = { ...before, ...settings });
+  render();
+  const answer = await saving;
+  if (answer === undefined && server.settings === shown) server.settings = before;
+  return answer;
 }
 
 function saveSetup(streaks) {
@@ -3662,7 +3920,7 @@ const actions = {
   'toggle-sound': () => saveSettings((settings) => (settings.sound = !settings.sound)),
   setup: () => (view.dialog = { kind: 'setup', step: 1 }),
   network() {
-    view.dialog = { kind: 'network', found: [], address: '', isAdding: false };
+    view.dialog = { kind: 'network', found: [], address: '', isAdding: null };
     searchNetwork();
   },
   'add-scanner': (address) => addScanner(address),
@@ -3917,7 +4175,9 @@ const actions = {
   async move() {
     const { photos, folder } = view.dialog;
     view.dialog = null;
-    if ((await api('POST', 'photos/move', { photos, folder })) !== undefined) view.selection.clear();
+    const done = await api('POST', 'photos/move', { photos, folder });
+    if (done !== undefined) view.selection.clear();
+    return done;
   },
   'ask-merge'() {
     const names = [...view.selection].sort();
@@ -4004,9 +4264,10 @@ const actions = {
     const next = names.includes(view.photo) ? (nextPhoto(1) ?? nextPhoto(-1)) : null;
     const { order } = view;
     const done = await api('POST', 'photos/delete', { photos });
-    if (done === undefined || !next || names.includes(next)) return;
+    if (done === undefined || !next || names.includes(next)) return done;
     open(next);
     view.order = order; // the photo may have been gone before the answer came
+    return done;
   },
   'take-date': (taken) => savePhoto(view.photo, { taken }),
   async 'take-text'(file) {
@@ -4046,7 +4307,7 @@ const actions = {
     const photo = server.photos.find((other) => other.name === name);
     // Something may have come or changed while the question was open.
     if (!photo || findFile(photo, file)?.version !== version)
-      return showMessage(t('message_file_changed', { file }));
+      return showMessage(t('message_file_changed', { file }), { isError: true });
     const { scans, notes } = photo;
     const others = (entries) => entries.filter((entry) => entry.file !== file);
     if (view.file === file) view.file = null;
@@ -4068,7 +4329,6 @@ const actions = {
       angle: master.angle,
       fine: 0,
       crop: [...master.crop_mm],
-      isDetecting: false,
     };
   },
   'edit-cancel': () => (view.edit = null),
@@ -4091,6 +4351,7 @@ const actions = {
     if (!edit.names[edit.index + Number(offset)]) return;
     edit.index += Number(offset);
     Object.assign(edit, { shown: null, original: null, suggested: null });
+    edit.waits = performance.now();
     render();
     if (edit.isAutomatic) await adjustAutomatically({ onlyBrightness: true });
     else followSliders();
@@ -4103,7 +4364,7 @@ const actions = {
     if (isAutomatic && names.length > 1) look.automatic = strength;
     view.edit = null;
     if (!view.photo) view.selection.clear();
-    await api('PUT', 'photos/freshen', { names, look });
+    return api('PUT', 'photos/freshen', { names, look });
   },
   'edit-turn'(degrees) {
     view.edit.turn = (view.edit.turn + Number(degrees) + 360) % 360;
@@ -4111,24 +4372,24 @@ const actions = {
   },
   async 'edit-automatic'() {
     const { edit } = view;
-    edit.isDetecting = true;
-    render();
     const found = await api('GET', `${photoPath(view.photo)}/crop`);
-    edit.isDetecting = false;
-    if (!found) return;
-    edit.crop = [...found.crop_mm];
-    edit.fine = Math.min(45, Math.max(-45, found.angle - edit.angle));
-    if (view.edit === edit) $('#main').source = null;
+    if (!found || view.edit !== edit) return;
+    const fine = Math.min(45, Math.max(-45, found.angle - edit.angle));
+    const isOther = (value, side) => Math.abs(value - edit.crop[side]) > SAME_CROP;
+    const isNew = Math.abs(fine - edit.fine) > SAME_ANGLE || found.crop_mm.some(isOther);
+    Object.assign(edit, { crop: [...found.crop_mm], fine });
+    $('#main').source = null;
+    showMessage(t(isNew ? 'crop_found' : 'crop_same'));
   },
   async 'detect-crops'() {
     const photos = asShown([...view.selection]);
     view.selection.clear();
-    await api('POST', 'photos/crop', { photos });
+    return api('POST', 'photos/crop', { photos });
   },
   async 'edit-save'() {
     const { image, turn, angle, fine, crop } = view.edit;
     view.edit = null;
-    await api('PUT', `${photoPath(view.photo)}/edit`, {
+    return api('PUT', `${photoPath(view.photo)}/edit`, {
       turn,
       angle: Number((angle + fine).toFixed(3)),
       crop_mm: crop.map((value) => Number(value.toFixed(2))),
@@ -4170,8 +4431,7 @@ document.addEventListener('click', async (event) => {
     if (!event.target.closest('.menu')) return render();
   }
   if (!target || target.disabled) return;
-  await actions[target.dataset.action](target.dataset.value, event);
-  render();
+  await run(target.dataset.action, target.dataset.value, event);
 });
 
 document.addEventListener('submit', (event) => event.preventDefault()); // the click does it
@@ -4258,7 +4518,7 @@ document.addEventListener('change', async ({ target }) => {
     if (name === 'name' && !hasName(name, value)) return render();
     await savePhoto(photo, { [name]: value.trim() }, (reason, photo) => {
       if (view.photo === photo && CHECKED.includes(name)) refuse(name, value)(reason);
-      else showMessage(reason);
+      else showMessage(reason, { isError: true });
     });
     $('#main').source = null;
   }
@@ -4284,7 +4544,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.target.name === 'tag') return tagKey(event);
   if (event.target.name === 'address' && event.key === 'Enter')
-    return actions['add-address']().then(render);
+    return run('add-address');
   if (event.target.id === 'search' && event.key === 'Escape') {
     clearSearch();
     return render();
@@ -4328,7 +4588,7 @@ document.addEventListener('keydown', (event) => {
   if (!action || (event.key === 'Enter' && event.target.matches('button'))) return;
   event.preventDefault();
   if (event.target.matches('[type=range]')) event.target.blur(); // it would count as typing
-  Promise.resolve(actions[action](value)).then(render);
+  run(action, value);
 });
 
 addEventListener('resize', () => {

@@ -25,6 +25,8 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from watchfiles import awatch
 
 from photo_scanner import guard, health, images, workers
@@ -272,6 +274,25 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(guard.Guard)
+
+
+class Asked:
+    """Tells after a request which state of the photos shows what it has done."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def tell(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Photos-Asked"] = str(service.asked)
+            await send(message)
+
+        is_change = scope["type"] == "http" and scope["method"] != "GET"
+        await self._app(scope, receive, tell if is_change else send)
+
+
+app.add_middleware(Asked)
 
 
 @app.exception_handler(RequestError)

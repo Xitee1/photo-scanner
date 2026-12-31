@@ -165,6 +165,54 @@ main:focus,
 .switch:active i {
   --state: 16%;
 }
+/* Stays pressed as long as it works, and after a moment it turns a circle in its middle. */
+[data-task]:is(.button, .icon-button)::after {
+  opacity: 0.16;
+}
+[data-task] {
+  cursor: progress;
+}
+.circle,
+[data-task='late']:not(.folder)::before,
+[data-stopping]::before {
+  content: '';
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: turning 0.9s infinite linear;
+}
+[data-task='late']:not(.folder),
+[data-stopping] {
+  position: relative;
+  -webkit-text-fill-color: transparent; /* what it says keeps its place */
+}
+[data-task='late']:not(.folder)::before,
+[data-stopping]::before {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+:is([data-task='late'], [data-stopping]):not(.folder) .icon,
+.folder[data-task='late'] .icon * {
+  opacity: 0;
+}
+.folder[data-task='late'] .icon {
+  width: 18px;
+  height: 18px;
+  margin: 3px;
+  border: 2px solid;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: turning 0.9s infinite linear;
+}
+@keyframes turning {
+  to {
+    rotate: 1turn;
+  }
+}
 .button.filled {
   background: var(--primary);
   color: var(--on-primary);
@@ -980,7 +1028,7 @@ input[type='range'] {
 .loading {
   padding: 0 20px;
   opacity: 0;
-  animation: appear 0.2s 0.4s forwards; /* mostly the folder is there before */
+  animation: appear 0.2s 0.3s forwards; /* mostly the folder is there before */
 }
 @keyframes appear {
   to {
@@ -1116,9 +1164,6 @@ input[type='range'] {
 }
 .item.locked .open {
   cursor: default;
-}
-.tidying {
-  padding: 4px 20px 0;
 }
 /* Trash */
 .path h1 {
@@ -1495,7 +1540,7 @@ input[type='range'] {
 .busy {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  top: 16px; /* the messages are at the bottom */
   transform: translateX(-50%);
   background: #303036;
   color: #f2eff7;
@@ -1530,6 +1575,23 @@ input[type='range'] {
 }
 .stage .waiting {
   width: 200px;
+}
+.busy.waiting {
+  opacity: 0;
+  animation: appear 0.2s 0.3s forwards;
+}
+/* Above the picture in an editor */
+.over {
+  position: relative;
+  pointer-events: none;
+}
+.viewer > .stage,
+.viewer > .over {
+  grid-area: 2 / 1;
+}
+.stage > .over {
+  position: absolute;
+  inset: 0;
 }
 img.missing {
   visibility: hidden;
@@ -1767,6 +1829,24 @@ img.missing {
   .lay,
   .place i {
     animation: none;
+  }
+  /* It still shows that something goes on. */
+  .circle,
+  [data-task='late']::before,
+  [data-stopping]::before,
+  .folder[data-task='late'] .icon,
+  .busy .progress i,
+  .endless i {
+    animation: pulse 1.6s infinite ease-in-out;
+  }
+  .busy .progress i,
+  .endless i {
+    width: 100%;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
   }
 }
 
@@ -2066,7 +2146,32 @@ img.missing {
   white-space: nowrap;
 }
 
+.saved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--on-surface-variant);
+}
+.saved .icon {
+  width: 18px;
+  height: 18px;
+}
+.saved .circle {
+  width: 14px;
+  height: 14px;
+}
+
 /* Dialogs and messages */
+#spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .scrim {
   position: fixed;
   inset: 0;
@@ -2372,7 +2477,12 @@ body:has(.edit) #snackbar {
 .details-open #snackbar {
   left: calc(50% + 140px - 170px);
 }
-#snackbar > div {
+#progress {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+:is(#snackbar, #progress) > div {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2382,6 +2492,10 @@ body:has(.edit) #snackbar {
   border-radius: 4px;
   padding: 4px 16px;
   box-shadow: 0 3px 8px #0005;
+}
+#progress > div {
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 #snackbar .button {
   color: var(--inverse-primary);

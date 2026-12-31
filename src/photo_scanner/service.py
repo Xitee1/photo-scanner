@@ -653,6 +653,7 @@ class Service:
         self.failing: dict[str, OSError] = {}  # folders that cannot be read right now
         self._showing, self._is_showing = queue("photos"), threading.Lock()
         self._is_asked = False  # to show the photos
+        self.asked = 0  # how often, so a browser knows what is shown to it already
         self._tidied: set[str] = set()  # photos whose raw scans are being deleted
         self._erasing: set[str] = set()  # deletions that are being deleted forever
         self._merged: dict[str, Merged] = {}  # by undo keys
@@ -1149,6 +1150,7 @@ class Service:
 
     def emit_photos(self) -> None:
         """Show the folders that are open, soon and in the background. Many calls are one then."""
+        self.asked += 1
         if self.viewed and not self._is_asked:
             self._is_asked = True
             with contextlib.suppress(RuntimeError):  # the app is about to end
@@ -1189,12 +1191,12 @@ class Service:
 
     def _show(self, folder: str, emit: Callable[[dict], None]) -> None:
         for tries_left in reversed(range(TRIES)):
-            version = self.library.version
+            version, asked = self.library.version, self.asked
             album = self.library.look(folder)
             with self._lock:
                 # A scan may have got its file meanwhile, it would be missing for a moment.
                 if version == self.library.version or not tries_left:
-                    emit(self._state_of(folder, album))
+                    emit(self._state_of(folder, album) | {"asked": asked})
                     return
 
     def settings_state(self) -> dict:
