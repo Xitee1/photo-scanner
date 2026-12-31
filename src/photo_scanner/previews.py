@@ -37,6 +37,7 @@ class Previews:
         self._broken: set[str] = set()
         self._changed = threading.Condition()
         self._writing = threading.Lock()
+        self._size: int | None = None  # bytes of all of them, None if they were not counted yet
 
     def start(self) -> None:
         # The second one keeps itself free for the picture that was just selected.
@@ -93,7 +94,10 @@ class Previews:
                 part.write_bytes(picture)
                 own(part)
                 part.replace(file)
-            self._clean()
+                if self._size is not None:  # a bit too much if it was there already
+                    self._size += len(picture)
+            if self._size is None or self._size > LIMIT:
+                self._clean()
 
     def moved(self, old: Path, new: Path) -> None:
         """A file has a new name."""
@@ -137,14 +141,15 @@ class Previews:
         return self._folder / f"{key}-{size}.jpg"
 
     def _clean(self) -> None:
+        """Go through all of them, there may be thousands. So only at first and at the limit."""
         files = [(entry.stat(), entry.path) for entry in os.scandir(self._folder)]
-        total = sum(info.st_size for info, _ in files)
-        if total <= LIMIT:
+        self._size = sum(info.st_size for info, _ in files)
+        if self._size <= LIMIT:
             return
         for info, path in sorted(files, key=lambda file: file[0].st_mtime_ns):
             os.unlink(path)
-            total -= info.st_size
-            if total <= 0.9 * LIMIT:
+            self._size -= info.st_size
+            if self._size <= 0.9 * LIMIT:
                 break
 
     # --- Files without a preview -------------------------------------------------------
