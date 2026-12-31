@@ -1,9 +1,10 @@
 """The whole way from the glass to the files, with a drawn glass instead of a scanner."""
 
 import gc
+import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1024,6 +1025,37 @@ def test_confirms_the_direction(app, monkeypatch):
     app.edit("foto-0001", 0, 2.5, before["crop_mm"])
     wait(app)
     assert not state(app)["master"]["check_turn"]
+
+
+def test_other_programs_notice_changed_entries(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    master = app.library.folder / "foto-0001.tif"
+    pixels, plain = master.read_bytes(), app.plain("foto-0001")
+    monkeypatch.setattr(images, "read", None)  # nothing is read again
+
+    def is_noticed(change: Callable, *args: object) -> bool:
+        long_ago = master.stat().st_mtime_ns - 10**11
+        app.previews.touched(master, set_time(master, long_ago))
+        app._plain = {("foto-0001", long_ago): plain}
+        change(*args)
+        assert all(app.previews.get(master, size) for size in (400, 2000))
+        assert app.plain("foto-0001") is plain
+        assert master.read_bytes() == pixels
+        return master.stat().st_mtime_ns > long_ago
+
+    assert is_noticed(app.update_photo, "foto-0001", None, "Oma")
+    assert is_noticed(app.update_photo, "foto-0001", None, None, "1965")
+    assert not is_noticed(app.update_photo, "foto-0001", None, "Oma", "1965", [])
+    assert is_noticed(app.describe, ["foto-0001"], "", "", ["Album"])
+    assert not is_noticed(app.confirm_turn, "foto-0001")
+
+
+def set_time(path: Path, nanoseconds: int) -> os.stat_result:
+    """Returns what was there before."""
+    before = path.stat()
+    os.utime(path, ns=(nanoseconds, nanoseconds))
+    return before
 
 
 def test_tells_when_the_next_photo_can_be_placed(app):

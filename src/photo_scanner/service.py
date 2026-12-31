@@ -6,6 +6,7 @@ import functools
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -151,6 +152,11 @@ def _suggested(sidecar: Sidecar) -> list[str]:
     return [
         day for day in dict.fromkeys(read) if day not in dismissed and not taken.startswith(day)
     ]
+
+
+def _texts(sidecar: Sidecar) -> tuple:
+    """What other programs read."""
+    return sidecar.get("note", ""), sidecar.get("taken", ""), sidecar.get("tags", [])
 
 
 def _set_taken(sidecar: Sidecar, taken: str) -> None:
@@ -1049,6 +1055,7 @@ class Service:
                 return
             photo, file = found
             sidecar = self.library.read_sidecar(photo)
+            before = _texts(sidecar)
             for entry in sidecar.get("note_scans", []):
                 if entry["file"] == file:
                     entry["dates"] = reading.dates
@@ -1060,7 +1067,7 @@ class Service:
                 sidecar.update(taken=day, stamped=day)
                 key = f"date-{uuid4().hex}"
                 self._entered[key] = photo.name, day
-            self.library.write_sidecar(photo.name, sidecar)
+            self._save_texts(photo.name, sidecar, before)
         if key:
             self._message("date_entered", key, name=photo.name, date=day)
         self.emit_photos()
@@ -1095,9 +1102,10 @@ class Service:
         sidecar = self.library.read_sidecar(photo)
         if not sidecar.get("stamped") == sidecar.get("taken") == day:
             raise RequestError("cannot_undo")
+        before = _texts(sidecar)
         _set_taken(sidecar, "")
         sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
-        self.library.write_sidecar(name, sidecar)
+        self._save_texts(name, sidecar, before)
         self.emit_photos()
 
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
@@ -1505,6 +1513,7 @@ class Service:
     ) -> str:
         photo = self._photo(name, calculating=new_name in (None, name))
         sidecar = self.library.read_sidecar(photo)
+        before = _texts(sidecar)
         if note is not None:
             sidecar["note"] = note
         if taken is not None:
@@ -1527,9 +1536,27 @@ class Service:
                 raise RequestError("name_exists", name=new_name) from error
             self._rename_entries(sidecar, name, new_name)
             name = new_name
-        self.library.write_sidecar(name, sidecar)
+        self._save_texts(name, sidecar, before)
         self.emit_photos()
         return name
+
+    def _save_texts(self, name: str, sidecar: Sidecar, before: tuple) -> None:
+        """Write a sidecar. If its texts are not those of ``before`` any more, the master gets the
+        present time: programs like Immich only look for that to read the sidecar again.
+        """
+        self.library.write_sidecar(name, sidecar)
+        master = self.library.photo(name).master
+        if not master or _texts(sidecar) == before:
+            return
+        info = master.stat()
+        try:
+            os.utime(master)
+        except OSError as error:  # not every folder allows it
+            log.warning("cannot change the time of %s: %s", master.name, error)
+            return
+        self.previews.touched(master, info)
+        if plain := self._plain.pop((name, info.st_mtime_ns), None):
+            self._keep_plain(name, master, plain)
 
     @staticmethod
     def _rename_entries(sidecar: Sidecar, name: str, new_name: str) -> None:
@@ -1555,13 +1582,14 @@ class Service:
         photos = [self._photo(name, calculating=True) for name in names]
         sidecars = {photo.name: self.library.read_sidecar(photo) for photo in photos}
         for name, sidecar in sidecars.items():
+            before = _texts(sidecar)
             if taken:
                 _set_taken(sidecar, taken)
             if note:
                 sidecar["note"] = "\n".join(filter(None, [sidecar.get("note"), note]))
             if tags:
                 sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *tags])
-            self.library.write_sidecar(name, sidecar)
+            self._save_texts(name, sidecar, before)
         self._message("described")
         self.emit_photos()
 

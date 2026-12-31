@@ -148,10 +148,10 @@ programs add to it are kept.
    ```
 
    A photo whose own name ends like that is left out as well, for example `Garden-2`.
-2. Enter dates, notes and tags before you scan the library. Immich reads the XMP files when it
-   imports the photos.
-3. A later scan of the library does not notice if only an XMP file has changed. Click "Sync" for
-   "Sidecar metadata" under Administration → Job Queues then.
+2. If you change a date, a note or tags later, the app gives the master the present time. So Immich
+   reads the XMP file again when it scans the library the next time.
+3. Changes by other programs to an XMP file alone are not noticed. Click "Sync" for "Sidecar
+   metadata" under Administration → Job Queues then.
 
 ## Good to know
 

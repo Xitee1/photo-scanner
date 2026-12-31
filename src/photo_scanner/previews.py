@@ -97,10 +97,17 @@ class Previews:
     def moved(self, old: Path, new: Path) -> None:
         """A file has a new name."""
         info = new.stat()
+        self._keep(self._key(old, info), self._key(new, info))
+
+    def touched(self, path: Path, before: os.stat_result) -> None:
+        """A file has another time, but still shows the same."""
+        self._keep(self._key(path, before), self._key(path, path.stat()))
+
+    def _keep(self, old: str, new: str) -> None:
         for size in (SMALL, LARGE):
-            file = self._file(self._key(old, info), size)
+            file = self._file(old, size)
             if file.exists():
-                file.replace(self._file(self._key(new, info), size))
+                file.replace(self._file(new, size))
 
     @staticmethod
     def _key(path: Path, info: os.stat_result) -> str:
