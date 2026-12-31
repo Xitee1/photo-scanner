@@ -1999,6 +1999,9 @@ img.missing {
   margin-bottom: -24px;
   background: inherit;
 }
+.dialog.has-more .actions {
+  border-top: 1px solid var(--outline-variant);
+}
 .dialog.wide {
   width: min(680px, 92%);
 }

@@ -2916,8 +2916,18 @@ function renderDialog() {
   }
   showWrong();
   showStreaks();
+  showMore();
   keepFocusIn($('#dialog .dialog'));
 }
+
+/** A line above the buttons tells that there is more to see below. */
+function showMore() {
+  const dialog = $('#dialog .dialog');
+  const below = dialog && dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop;
+  dialog?.classList.toggle('has-more', below > 1);
+}
+addEventListener('resize', showMore);
+document.addEventListener('scroll', ({ target }) => target.matches?.('.dialog') && showMore(), true);
 
 let leaveTo; // brings the focus back to where it was before the dialog
 
