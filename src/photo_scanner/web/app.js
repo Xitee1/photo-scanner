@@ -2417,7 +2417,7 @@ function pickerKey(event) {
 const tagField = (tags) => `<div class="field tags"><span id="tags-label">${t('tags')}</span>
   <div class="chips">${tags
     .map(
-      (tag) => `<span class="chip">${escape(tag)}<button data-action="remove-tag"
+      (tag) => `<span class="chip"><span title="${escape(tag)}">${escape(tag)}</span><button data-action="remove-tag"
         data-value="${escape(tag)}" title="${escape(t('remove_tag', { tag }))}"
         aria-label="${escape(t('remove_tag', { tag }))}">${icon('close')}</button></span>`,
     )

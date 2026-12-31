@@ -373,7 +373,12 @@ input[type='range'] {
   width: 18px;
   height: 18px;
 }
+.chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .chip button {
+  flex: none;
   margin-right: -6px;
   border-radius: 9px;
   cursor: pointer;
@@ -496,6 +501,7 @@ input[type='range'] {
   padding: 6px 12px;
 }
 .chip.text button:first-child {
+  flex: 0 1 auto;
   align-items: start;
   text-align: start;
 }
