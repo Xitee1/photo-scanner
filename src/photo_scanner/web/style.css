@@ -1105,6 +1105,25 @@ input[type='range'] {
   object-fit: cover;
   display: block;
 }
+/* A new scan before its file is turned */
+.upright.turn-180 {
+  rotate: 180deg;
+}
+.thumb .upright.turn-90,
+.thumb .upright.turn-270 {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100cqh;
+  height: 100cqw;
+  translate: -50% -50%;
+}
+.upright.turn-90 {
+  rotate: 90deg;
+}
+.upright.turn-270 {
+  rotate: 270deg;
+}
 .thumb::before {
   content: '';
   position: absolute;

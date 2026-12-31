@@ -681,9 +681,14 @@ const isExpecting = ({ name }) => server.scanner.expected?.includes(name);
 const isBusy = (photo) =>
   photo.busy || (!photo.master && !photo.scans.length && isExpecting(photo));
 
-/** Width compared to the height. */
-const shapeOf = ({ size_mm: [width, height] = [1.4, 1] } = {}) =>
-  Math.min(4, Math.max(0.3, width / height));
+/** Width compared to the height. A new scan is turned upright by the browser until the master is
+ * there, if a first look has shown how. */
+function shapeOf({ size_mm: size, upright = 0 } = {}) {
+  if (!size) return 1.4;
+  const [width, height] = upright % 180 ? size.toReversed() : size;
+  return Math.min(4, Math.max(0.3, width / height));
+}
+const uprightStyle = ({ upright } = {}) => (upright ? `class="upright turn-${upright}"` : '');
 
 /** Why somebody should look at a photo, and a button if this can be answered here. */
 const CONFIRMED = { turn: 'turn_is_right', cut_off: 'edges_are_fine' };
@@ -704,7 +709,7 @@ function gridItem(photo) {
   const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
         aria-label="${escape(t('open', { name: titleOf(name) }))}">
-        ${shown ? previewImage(shown, 'loading="lazy"') : ''}</button>
+        ${shown ? previewImage(shown, `loading="lazy" ${uprightStyle(master ? {} : shown)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
@@ -722,7 +727,7 @@ const caption = (title, { note = '', taken = '' } = {}) =>
     <div class="caption">${dateText(taken)}</div>`;
 
 const pendingImage = (entry) =>
-  `<img alt="" src="api/pending/${entry.scan}/preview.jpg" />`;
+  `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
 
 /** Stands for a scan until it is clear which photo it is. */
 const pendingItem = (entry) => ({

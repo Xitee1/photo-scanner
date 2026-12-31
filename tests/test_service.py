@@ -1385,6 +1385,24 @@ def test_a_photo_that_was_cut_off_may_stay(app):
     assert np.array_equal(images.read(app.library.folder / "foto-0001.tif"), np.rot90(before, 2))
 
 
+def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
+    monkeypatch.setattr(orientation, "detect", lambda image: (270, 1.0))
+    seen = []
+    make = app._make_master
+
+    def look(*args: object) -> Callable:
+        seen.append(state(app)["scans"][0])
+        return make(*args)
+
+    monkeypatch.setattr(app, "_make_master", look)
+    app.scanner.lay(draw_photo(60, 45), 90)
+    scan(app, "photo")
+    assert seen[0]["upright"] == 270
+    width, height = seen[0]["size_mm"]
+    assert width == pytest.approx(51, abs=2) and height == pytest.approx(66, abs=2)
+    assert "upright" not in state(app)["scans"][0]
+
+
 def test_tells_if_photos_are_too_close(app):
     lay_together(app, (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90))
     scan(app, "photo")

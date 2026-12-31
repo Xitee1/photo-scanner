@@ -49,7 +49,7 @@ HIDDEN = ("file", "capture", "streaks")  # details of a scan that the browser do
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
-LOOK = ("size_mm",)  # of a scan whose master is not made yet
+LOOK = ("size_mm", "upright")  # of a scan whose master is not made yet
 PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
 ASSIGNED_KEPT = 50  # scans whose photos are remembered for those that follow them
@@ -1102,6 +1102,7 @@ class Service:
                 }
                 if request.kind != "note":
                     entry["size_mm"] = [round(place.width, 1), round(place.height, 1)]
+                    entry["upright"] = self._first_look(part) if options.turn else 0
                 if place.bottom - photo.bottom < margin > photo.top - place.top:
                     whole = Area(place.left, area.top, place.width, area.height)
                     entry |= _streaks_of(_cut(samples, area, whole, dpi), whole, dpi, linear)
@@ -1110,6 +1111,13 @@ class Service:
                 if photo in cut_off:
                     entry["cut_off"] = True
                 self._take(request, part, entry, options, recent)
+
+    @staticmethod
+    def _first_look(image: np.ndarray) -> int:
+        """How a new scan is probably upright, so that it does not lie on its side for long."""
+        small = images.resize(image, 500, 500)  # the shape does not matter for this
+        turn, confidence = orientation.detect(images.to_float(small))
+        return turn if confidence >= orientation.SURE else 0
 
     def _choose(self, request: Request, preview: np.ndarray, wanted: dict[Area, Area]) -> Area:
         """The photo on the glass that belongs to the open one, or else the largest."""
@@ -2012,6 +2020,8 @@ class Service:
             known = {entry["file"] for entry in sidecar["scans"]}
             new = [entry for entry in now.get("scans", []) if entry["file"] not in known]
             added = {entry["file"]: entry.pop("added", None) for entry in sidecar["scans"]}
+            for entry in sidecar["scans"]:
+                entry.pop("upright", None)
             now |= {"master": master, "scans": [*sidecar["scans"], *new]}
             with self._change() as change:
                 if before.master and is_own:

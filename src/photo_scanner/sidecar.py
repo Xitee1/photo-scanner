@@ -97,6 +97,7 @@ class ScanEntry(TypedDict, total=False):
     turn: int  # quarter turns clockwise since the scan, they lose nothing
     used: bool
     added: Literal["by_hand", "recognised"]  # to a photo, until its master is made again
+    upright: int  # turn that a first look has suggested, until its master is made
     cut_off: bool  # it lay over the edge of the glass, until somebody says that this is fine
     angle_on_glass: float
     size_mm: list[float]
