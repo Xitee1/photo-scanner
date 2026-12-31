@@ -1383,7 +1383,7 @@ input[type='range'] {
 .tile .busy {
   inset: 0;
   transform: none;
-  padding: 0 min(20%, 24px);
+  padding: 0 min(8%, 24px);
   border-radius: 0;
   background: #0000008c;
   display: grid;
