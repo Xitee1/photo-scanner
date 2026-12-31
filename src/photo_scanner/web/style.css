@@ -1085,6 +1085,8 @@ input[type='range'] {
   width: 72px;
   height: 56px;
   margin-right: 12px;
+  overflow: hidden;
+  grid-template: 100% / 100%;
   background: var(--surface-high);
   color: var(--on-surface-variant);
 }
