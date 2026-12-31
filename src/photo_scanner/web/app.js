@@ -288,6 +288,12 @@ function scannerSelect(name, label, options, value, reason) {
 /** What was typed stays in the field with the reason why it is refused. */
 const refuse = (name, text) => (reason) => (view.wrong[name] = { text, reason });
 const CHECKED = ['name', 'taken', 'title'];
+/** Whether a name was entered, otherwise the field says so. */
+function hasName(field, text) {
+  if (text.trim()) return true;
+  refuse(field, text)(t('message_name_missing'));
+  return false;
+}
 
 /** Also while something is typed into the next field, when nothing else is replaced. */
 function showWrong() {
@@ -308,7 +314,7 @@ function showWrong() {
 const input = (name, label, value) =>
   `<div class="field"><label><span>${label}</span>
     <input name="${name}" value="${escape(view.wrong[name]?.text ?? value)}"
-      autocomplete="off" /></label></div>`;
+      maxlength="120" autocomplete="off" /></label></div>`;
 
 const toggle = (name, label, on, action = 'toggle') =>
   `<button class="switch" role="switch" aria-checked="${on}" data-action="${action}"
@@ -3227,7 +3233,8 @@ const actions = {
     const { title } = view.dialog;
     view.wrong = {};
     const body = { folder: view.folder, title };
-    const done = await api('PATCH', 'folders', body, refuse('title', title));
+    const done =
+      hasName('title', title) && (await api('PATCH', 'folders', body, refuse('title', title)));
     if (!done) return (view.dialog.isReady = false);
     view.dialog = null;
   },
@@ -3241,7 +3248,9 @@ const actions = {
   async 'make-folder'() {
     const { folder, title, back } = view.dialog;
     view.wrong = {};
-    const made = await api('POST', 'folders', { folder, name: title }, refuse('title', title));
+    const body = { folder, name: title };
+    const made =
+      hasName('title', title) && (await api('POST', 'folders', body, refuse('title', title)));
     if (!made) return (view.dialog.isReady = false); // the name is selected again
     view.dialog = back;
     await (back ? browse(back, made.folder) : goTo(made.folder));
@@ -3698,8 +3707,9 @@ document.addEventListener('change', async ({ target }) => {
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
     const { photo } = view;
-    view.isRenaming = name === 'name';
     delete view.wrong[name];
+    if (name === 'name' && !hasName(name, value)) return render();
+    view.isRenaming = name === 'name';
     const change = { [name]: value.trim() };
     const result = await savePhoto(photo, change, (reason) => {
       if (view.photo === photo && CHECKED.includes(name)) refuse(name, value)(reason);

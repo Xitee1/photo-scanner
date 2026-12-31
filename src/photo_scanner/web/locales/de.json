@@ -298,6 +298,7 @@
   "message_job_failed": "Das hat nicht geklappt. Der Grund steht im Protokoll des Containers.",
   "message_scan_does_not_match": "{file} zeigt ein anderes Foto und fließt nicht in den Master ein.",
   "message_invalid_name": "In Namen sind / \\ : * ? \" < > | nicht erlaubt.",
+  "message_name_missing": "Gib einen Namen ein.",
   "message_name_exists": "{name} gibt es schon.",
   "message_cannot_turn": "JPG-Dateien dreht das Tool nicht, weil dabei Qualität verloren geht.",
   "message_no_scans": "Zu {name} gibt es keine Scans.",

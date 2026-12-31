@@ -298,6 +298,7 @@
   "message_job_failed": "That did not work. The log of the container shows why.",
   "message_scan_does_not_match": "{file} shows a different photo and is not part of the master.",
   "message_invalid_name": "Names must not contain / \\ : * ? \" < > |",
+  "message_name_missing": "Enter a name.",
   "message_name_exists": "{name} already exists.",
   "message_cannot_turn": "JPG files are not rotated because that would lose quality.",
   "message_no_scans": "There are no scans of {name}.",
