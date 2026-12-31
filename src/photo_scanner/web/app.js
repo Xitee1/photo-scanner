@@ -1362,8 +1362,8 @@ function camerasInUse() {
   return cameras
     .filter(({ on }) => on)
     .map((one) => {
-      const text = `${escape(cameraName(one))} · ${date(one.measured)}`;
-      return `<div class="caption camera" title="${text}">${icon('camera')}<span>${text}</span></div>`;
+      const text = `${escape(cameraName(one))} · <time>${date(one.measured)}</time>`;
+      return `<div class="caption camera">${icon('camera')}<span>${text}</span></div>`;
     })
     .join('');
 }

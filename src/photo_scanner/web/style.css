@@ -1039,8 +1039,10 @@ input[type='range'] {
   height: 16px;
 }
 .start .camera span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.start .camera time {
   white-space: nowrap;
 }
 .left {
