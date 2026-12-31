@@ -121,6 +121,7 @@ def begin_here(app: Service) -> None:
     app.library.usual.use()
     app.wrong = ""
     assert app.open_library()
+    app._recognising.submit(lambda: None).result(60)  # it has looked for unfinished masters
 
 
 @pytest.fixture

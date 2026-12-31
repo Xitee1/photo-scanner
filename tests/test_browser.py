@@ -629,6 +629,7 @@ def mixed(app, page):
 def sort_by(page, name: str) -> None:
     page.locator(".sort > .button").click()
     page.get_by_role("menuitemradio", name=name).click()
+    expect(page.locator(".sort .menu")).to_have_count(0)  # the photos have their new places then
 
 
 def test_sorts_the_photos(app, page, mixed):
