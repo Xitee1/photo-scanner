@@ -30,6 +30,7 @@ const view = {
   menu: null, // the open one, that of the folder or 'sort'
   trash: null, // what was deleted in the folder, while it is shown
   edit: null,
+  asked: null, // the photo and the scan in which the app looks for several photos
   selection: new Set(),
   anchor: null, // the photo that was chosen last, a range begins there
   review: null, // the raw scans of the selected photos will be deleted
@@ -333,6 +334,7 @@ const steady = ({ live, done, reading, outlines, ...others }) => JSON.stringify(
 
 function receive({ type, ...data }) {
   if (type === 'message') {
+    if (data.key === 'only_one_photo' && openLine(data.params)) return;
     showMessage(messageText(data), data.undo);
   } else if (type === 'settings') {
     server.settings = { label: server.settings?.label, ...data };
@@ -1773,17 +1775,7 @@ function viewer(photo) {
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
-  const image = `${
-    shown
-      ? previewImage(
-          shown,
-          `draggable="false" decoding="sync" data-sharp="${imageUrl(shown, 2000)}"
-            data-full="${fullUrl(shown)}" data-file="${escape(shown.file)}"
-            data-size="${isNote ? '' : (shown.size_mm ?? '')}"
-            ${uprightStyle({ upright: turned })}`,
-        )
-      : ''
-  }
+  const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
     ${busy && !file && !turned ? busyBox(busyText(photo, 'master_busy')) : ''}`;
   let title = escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
@@ -1808,6 +1800,16 @@ function viewer(photo) {
     </div>
   </div>`;
 }
+
+/** Fills the stage and can be zoomed. */
+const largeImage = (shown, { isNote = false, turned = 0 } = {}) =>
+  previewImage(
+    shown,
+    `draggable="false" decoding="sync" data-sharp="${imageUrl(shown, 2000)}"
+      data-full="${fullUrl(shown)}" data-file="${escape(shown.file)}"
+      data-size="${isNote ? '' : (shown.size_mm ?? '')}"
+      ${uprightStyle({ upright: turned })}`,
+  );
 
 // The addresses of the sharper pictures that were shown last. They are there without a delay.
 const sharpened = new Map();
@@ -2005,6 +2007,165 @@ function drawCanvas() {
     };
     frame.onpointerup = () => (frame.onpointermove = null);
   };
+}
+
+// --- A line between two photos ----------------------------------------------
+
+/** If the app finds only one photo in a scan, whoever has asked it draws the line between them. */
+function openLine({ name, file, version, line }) {
+  const { asked } = view;
+  if (asked?.name !== name || asked.file !== file) return false;
+  view.asked = null;
+  const isElsewhere = view.photo !== name || view.file !== file || view.slot || view.glass;
+  if (isElsewhere || view.edit || view.dialog || view.trash) return false;
+  // The line ends at the sides of the picture, they are at 0 and 1.
+  const points = partInside([line.slice(0, 2), line.slice(2)], { left: 0, top: 0, right: 1, bottom: 1 });
+  view.edit = { kind: 'line', file, version, points };
+  render();
+  return true;
+}
+
+const lineEditor = (scan) => `<div class="viewer">
+  <div class="toolbar">${iconButton('edit-cancel', 'close', t('cancel'))}<b>${t('separate')}</b></div>
+  <div class="stage">${largeImage(scan)}
+    <div class="line" role="group" tabindex="0" aria-label="${t('line')}" hidden>
+      ${[0, 1].map((end) => `<i role="button" tabindex="0" data-end="${end}" aria-label="${t('line_end')}"></i>`).join('')}
+    </div></div>
+  <div class="edit">
+    <div>${iconButton('line-turn', 'turnRight', t('quarter_right'))}<span class="spacer"></span>
+      ${button('edit-cancel', t('cancel'), 'text')}
+      ${button('line-save', t('separate_now'), 'filled')}</div>
+  </div></div>`;
+
+function showLine(main, photo) {
+  if (update(main, `<div class="photo">${lineEditor(findFile(photo, view.edit.file))}</div>`)) {
+    const line = $('.line', main);
+    line.onpointerdown = dragLine;
+    line.onkeydown = lineKey;
+    picture().addEventListener('load', placeLine);
+  }
+  sharpen();
+  placePicture();
+}
+
+/** Where the whole picture is on the stage, as long as it loads this is not known. */
+function sidesOfPicture() {
+  const image = picture();
+  const { clientWidth, clientHeight } = image.parentElement;
+  const isZoomed = zoom.url === image.dataset.full;
+  const ratio = isZoomed ? zoom.ratio : ratioOf(image);
+  if (!ratio) return null;
+  const fit = Math.min(clientWidth, clientHeight * ratio);
+  const width = (isZoomed && zoom.width) || fit;
+  const height = width / ratio;
+  const left = isZoomed ? zoom.x : (clientWidth - width) / 2;
+  const top = isZoomed ? zoom.y : (clientHeight - height) / 2;
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+/** The part of a line through two points that lies in a rectangle. */
+function partInside([[x, y], [otherX, otherY]], { left, top, right, bottom }) {
+  const [dx, dy] = [otherX - x, otherY - y];
+  let [from, to] = [-Infinity, Infinity];
+  for (const [at, step, low, high] of [[x, dx, left, right], [y, dy, top, bottom]]) {
+    if (Math.abs(step) < 1e-6) {
+      if (at < low || at > high) return null;
+      continue;
+    }
+    const limits = [(low - at) / step, (high - at) / step].sort((a, b) => a - b);
+    [from, to] = [Math.max(from, limits[0]), Math.min(to, limits[1])];
+  }
+  return from < to ? [from, to].map((share) => [x + share * dx, y + share * dy]) : null;
+}
+
+/** What is seen of the line, so its ends can be moved also while the picture is larger. */
+function seenLine() {
+  const sides = sidesOfPicture();
+  if (!sides) return null;
+  const { clientWidth, clientHeight } = picture().parentElement;
+  const { left, top, right, bottom, width, height } = sides;
+  const points = view.edit.points.map(([x, y]) => [left + x * width, top + y * height]);
+  return partInside(points, {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    right: Math.min(clientWidth, right),
+    bottom: Math.min(clientHeight, bottom),
+  });
+}
+
+function placeLine() {
+  const line = $('#main .stage > .line');
+  if (view.edit?.kind !== 'line' || !line) return;
+  const ends = seenLine();
+  line.hidden = !ends;
+  if (!ends) return;
+  const [[x, y], [otherX, otherY]] = ends;
+  Object.assign(line.style, {
+    left: `${x}px`,
+    top: `${y}px`,
+    width: `${Math.hypot(otherX - x, otherY - y)}px`,
+    transform: `rotate(${Math.atan2(otherY - y, otherX - x)}rad)`,
+  });
+}
+
+/** Lay the line through two points on the stage, unless one side would be too small for a photo. */
+function setLine(points) {
+  const sides = sidesOfPicture();
+  const ends = partInside(points, sides);
+  if (!ends) return false;
+  const { left, top, right, bottom, width, height } = sides;
+  const [[x, y], [otherX, otherY]] = ends;
+  const length = Math.hypot(otherX - x, otherY - y);
+  const corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+  const away = corners.map(([a, b]) => ((a - x) * (otherY - y) - (b - y) * (otherX - x)) / length);
+  const least = 0.03 * Math.max(width, height);
+  if (!(Math.max(...away) > least && Math.min(...away) < -least)) return false;
+  const share = (value) => Math.min(1, Math.max(0, value));
+  view.edit.points = ends.map(([a, b]) => [share((a - left) / width), share((b - top) / height)]);
+  placeLine();
+  return true;
+}
+
+/** Move the whole line, or only the end with this number. */
+const moveLine = (ends, end, dx, dy) =>
+  setLine(ends.map(([x, y], n) => (end === undefined || n === Number(end) ? [x + dx, y + dy] : [x, y])));
+
+function dragLine(down) {
+  if (down.button) return;
+  down.preventDefault();
+  down.stopPropagation(); // the picture stays where it is
+  const line = down.currentTarget;
+  const ends = seenLine();
+  if (!ends) return;
+  line.setPointerCapture(down.pointerId);
+  down.target.focus({ preventScroll: true });
+  line.onpointermove = (move) =>
+    moveLine(ends, down.target.dataset.end, move.clientX - down.clientX, move.clientY - down.clientY);
+  line.onpointerup = line.onpointercancel = () => (line.onpointermove = null);
+}
+
+function lineKey(event) {
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  const step = arrows[event.key];
+  if (!step || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  const [dx, dy] = step.map((value) => value * (event.shiftKey ? 10 : 1));
+  const ends = seenLine();
+  if (ends) moveLine(ends, event.target.dataset.end, dx, dy);
+}
+
+/** Turn the line around its middle, or around that of the picture if it is close to the edge. */
+function turnLine() {
+  const sides = sidesOfPicture();
+  if (!sides) return;
+  const { left, top, right, bottom, width, height } = sides;
+  const points = view.edit.points.map(([x, y]) => [left + x * width, top + y * height]);
+  const [[x, y], [otherX, otherY]] = points;
+  const around = ([a, b]) => {
+    const [dx, dy] = [(otherX - x) / 2, (otherY - y) / 2];
+    return setLine([[a - dy, b + dx], [a + dy, b - dx]]);
+  };
+  if (!around([(x + otherX) / 2, (y + otherY) / 2])) around([(left + right) / 2, (top + bottom) / 2]);
 }
 
 // --- Freshening up ----------------------------------------------------------
@@ -2380,7 +2541,7 @@ function placePicture() {
     if (canKeepZoom(image)) return keepZoom(image);
     Object.assign(zoom, { url: null, width: null, full: null });
   }
-  if (!image || !zoom.url) return;
+  if (!image || !zoom.url) return placeLine();
   const stage = image.parentElement;
   if (zoom.full && image.src !== zoom.full.src) image.src = zoom.full.src;
   const width = zoom.width ?? fitWidth(stage);
@@ -2394,6 +2555,7 @@ function placePicture() {
   const sides = { left: zoom.x, top: zoom.y, width, height };
   for (const [side, value] of Object.entries(sides)) image.style[side] = `${value}px`;
   stage.classList.toggle('zoomed', zoom.width !== null);
+  placeLine();
 }
 
 /** Change the width of the picture, the point under the pointer stays where it is. */
@@ -2888,10 +3050,13 @@ function showMain(main) {
     return update(main, trashView());
   }
   if (photo && view.file && !findFile(photo, view.file)) view.file = null;
+  if (photo && view.edit?.kind === 'line' && !findFile(photo, view.edit.file)) view.edit = null;
   const showDetails = Boolean(photo && view.details && !view.edit);
   document.body.classList.toggle('details-open', showDetails);
   if (!photo) {
     showOverview(main);
+  } else if (view.edit?.kind === 'line') {
+    showLine(main, photo);
   } else if (view.edit) {
     if (update(main, `<div class="photo">${editor()}</div>`)) drawCanvas();
   } else {
@@ -3773,7 +3938,18 @@ const actions = {
     view.selection.clear();
     return api('POST', 'photos/merge', { photos, taken });
   },
-  separate: () => api('POST', `${photoPath(view.photo)}/separate`, { file: view.file }),
+  separate() {
+    const { photo: name, file } = view;
+    view.asked = { name, file };
+    return api('POST', `${photoPath(name)}/separate`, { file });
+  },
+  'line-turn': turnLine,
+  'line-save'() {
+    const { file, version, points } = view.edit;
+    view.edit = null;
+    const line = points.flat().map((share) => Number(share.toFixed(5)));
+    return api('POST', `${photoPath(view.photo)}/separate`, { file, version, line });
+  },
   split: () => api('POST', `${photoPath(view.photo)}/split`, { file: view.file }),
 
   glass() {
@@ -4138,7 +4314,8 @@ document.addEventListener('keydown', (event) => {
     keys = { Escape: leave, Enter: 'freshen-save' };
     if (names.length > 1 && !event.target.matches('[type=range]'))
       Object.assign(keys, { ArrowLeft: ['freshen-step', -1], ArrowRight: ['freshen-step', 1] });
-  } else if (view.edit) keys = { Escape: 'edit-cancel', Enter: 'edit-save' };
+  } else if (view.edit)
+    keys = { Escape: 'edit-cancel', Enter: view.edit.kind === 'line' ? 'line-save' : 'edit-save' };
   else if (view.glass) keys = { Escape: 'glass' };
   else if (view.trash) keys = { Escape: 'trash' };
   else if (view.review) keys = { Escape: 'review' };

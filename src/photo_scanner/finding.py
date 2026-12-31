@@ -44,6 +44,11 @@ BORDER_MM = 10  # of a print at most
 CORNER_MM = 3  # that a photo may lack at a corner
 LONGEST = 1.6  # sides of a photo, compared to the other ones
 LARGEST_MM = 150  # if no side is known
+# To propose a line between photos that were not told apart
+TILT = 6  # degrees from the sides of the scan
+SEEN_GAP = 0.8  # share of the line along which something is seen of it at least
+
+Line = tuple[tuple[float, float], tuple[float, float]]  # two points, it has no end
 
 
 @dataclass(frozen=True)
@@ -1039,6 +1044,76 @@ def find_photos(preview: np.ndarray, dpi: float) -> list[Print]:
             )
         )
     return sorted(prints, key=lambda one: (one.area.left, one.area.top))
+
+
+def likely_cut(preview: np.ndarray, dpi: float) -> Line | None:
+    """Where two photos in a scan most likely meet, if they could not be told apart for sure.
+
+    Along such a line there is the lid or the edge of a paper, from one side to the other.
+    """
+    px = dpi / MM_PER_INCH
+    lid = _compare(preview, dpi)
+    outlines = list(_outlines(lid.marked, px))
+    if not outlines:
+        return None
+    hull = cv2.convexHull(np.concatenate(outlines))
+    inside = cv2.drawContours(np.zeros(lid.light.shape, np.uint8), [hull], -1, 1, cv2.FILLED)
+    is_lid = (np.abs(lid.light - 1) < SHADED) & (lid.tint < TINTED)
+    best, found = SEEN_GAP, None
+    half = math.ceil(math.hypot(*lid.light.shape)) // 2 + 1
+    near, least = max(1, round(px)), round(MIN_PHOTO_MM * px)
+    for angle in (side + tilt for side in (0, 90) for tilt in np.arange(-TILT, TILT + 0.1, 0.5)):
+        along, normal, middle = _axes(angle, lid.light.shape)
+        turn = np.array([[*along, half - along @ middle], [*normal, half - normal @ middle]])
+        size = 2 * half + 1, 2 * half + 1
+        light = cv2.warpAffine(lid.light, turn, size)
+        within = cv2.warpAffine(inside, turn, size, flags=cv2.INTER_NEAREST)
+        open_ = cv2.warpAffine(is_lid.astype(np.uint8), turn, size, flags=cv2.INTER_NEAREST) > 0
+        open_[near:-near] |= np.abs(light[2 * near :] - light[: -2 * near]) > MARKED
+        lengths = within.sum(axis=1)
+        rows = np.flatnonzero(lengths > least)[least:-least]  # both sides can be photos
+        if not len(rows):
+            continue
+        share = (open_ & (within > 0)).sum(axis=1) / np.maximum(lengths, 1)
+        share = np.convolve(share, np.ones(near) / near, "same")[rows]
+        if share.max() > best:
+            # The pictures often have clearer edges than the papers, the gap is between these.
+            is_near = np.abs(rows - rows[share.argmax()]) < BORDER_MM * px
+            clear = rows[is_near & (share > share.max() - 0.1)]
+            row = (clear[0] + clear[-1]) / 2
+            best, point = share.max(), middle + (row - half) * normal
+            ends = (point / px + reach * along for reach in (-MIN_PHOTO_MM, MIN_PHOTO_MM))
+            found = tuple((float(x), float(y)) for x, y in ends)
+    return found
+
+
+def halves(line: Line, whole: Area) -> list[tuple[Area, np.ndarray]]:
+    """The rectangles around the parts of a scan on both sides of a line, and the directions that
+    lead there from it. Without any if one of them is too thin."""
+    (x, y), end = line
+    normal = np.array([y - end[1], end[0] - x])
+    length = float(np.linalg.norm(normal))
+    if not length:
+        return []
+    normal, found = normal / length, []
+    corners = [(whole.left, whole.top), (whole.right, whole.top)]
+    corners = np.array([*corners, (whole.right, whole.bottom), (whole.left, whole.bottom)])
+    for side in (normal, -normal):
+        distances = (corners - (x, y)) @ side
+        if distances.max() < THIN_MM:
+            return []
+        points = []
+        for index in range(4):
+            one, other = distances[index - 1], distances[index]
+            if one * other < 0:  # the line crosses this edge
+                share = one / (one - other)
+                points.append(corners[index - 1] * (1 - share) + corners[index] * share)
+            if other >= 0:
+                points.append(corners[index])
+        (left, top), (right, bottom) = np.min(points, axis=0), np.max(points, axis=0)
+        area = Area(float(left), float(top), float(right - left), float(bottom - top))
+        found.append((area, side))
+    return found
 
 
 def passes(photos: list[Area], join: float = 0) -> list[list[Area]]:

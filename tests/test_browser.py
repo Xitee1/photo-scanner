@@ -1014,6 +1014,45 @@ def test_deletes_the_selected_photos_with_the_keyboard(app, page, album):
     expect(page.locator(".count")).to_have_text("10 of 58 photos")
 
 
+def test_a_line_separates_what_looks_like_one_photo(app, page):
+    lay_together(app, (draw_photo(), 80, 60, 0), (draw_photo(seed=7), 80, 105, 0))
+    scan(page, app)
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Scan 1").click()
+    page.get_by_role("button", name="Separate photos in this scan").click()
+    line = page.get_by_role("group", name="Line between the photos")
+    expect(line).to_be_visible()
+    save = page.get_by_role("button", name="Separate", exact=True)
+
+    def angle() -> float:
+        return line.evaluate("line => Math.round(new DOMMatrix(line.style.transform).b * 1000)")
+
+    level = angle()
+    page.get_by_role("button", name="90° to the right").click()
+    assert abs(angle() - level) > 900
+    for _ in range(3):
+        page.get_by_role("button", name="90° to the right").click()
+    assert angle() == level
+    end = page.get_by_role("button", name="End of the line").last
+    box = end.bounding_box()
+    page.mouse.move(box["x"] + 12, box["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 12, box["y"] + 72)
+    page.mouse.up()
+    assert angle() != level
+    for _ in range(6):
+        page.keyboard.press("Shift+ArrowUp")
+    assert abs(angle() - level) <= 5
+    page.mouse.move(box["x"] - 200, box["y"] + 80)
+    page.mouse.wheel(0, -400)
+    expect(page.locator(".stage.zoomed")).to_be_visible()
+    expect(end).to_be_in_viewport()  # also if the end of the picture is not
+    save.click()
+    until(lambda: len(photos(app)) == 2, "nothing was separated")
+    wait(app)
+    assert [len(photo["scans"]) for photo in photos(app).values()] == [1, 1]
+
+
 def test_describes_all_photos_at_once(app, page, album):
     app.update_photo("foto-0002", taken="1965")
     page.keyboard.press("Control+a")

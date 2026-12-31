@@ -182,6 +182,50 @@ def _cut(samples: np.ndarray, area: Area, wanted: Area, dpi: tuple[int, int]) ->
     return samples[rows, columns]
 
 
+def _turned_line(line: list[float], degrees: int) -> list[tuple[float, float]]:
+    """Two points on a picture after it was turned like by ``images.turned``."""
+    ends = [(line[0], line[1]), (line[2], line[3])]
+    for _ in range(degrees // 90 % 4):
+        ends = [(y, 1 - x) for x, y in ends]
+    return ends
+
+
+def _small_version(image: np.ndarray, dpi: tuple[int, int]) -> np.ndarray:
+    """A small version to look for photos and lid, with values from 0 to 1."""
+    size = (
+        round(count / own * finding.GAP_DPI)
+        for count, own in zip(image.shape[1::-1], dpi, strict=True)
+    )
+    return images.to_float(images.resize(image, *size))
+
+
+def _hide_beyond(
+    image: np.ndarray,
+    colours: np.ndarray,
+    place: Area,
+    dpi: tuple[int, int],
+    point: tuple[float, float],
+    side: np.ndarray,
+) -> None:
+    """Give everything beyond a line these ``colours``, one for every column.
+
+    The picture lies at ``place``. The line goes through a ``point``, and ``side`` leads away from
+    it to what stays.
+    """
+    x, y = dpi[0] / MM_PER_INCH, dpi[1] / MM_PER_INCH
+    left, top = round(place.left * x) / x, round(place.top * y) / y
+    for row, line in enumerate(image):  # a mask for all pixels would need much more memory
+        down = (top + (row + 0.5) / y - point[1]) * side[1]
+        if abs(side[0]) < 1e-9:
+            if down < 0:
+                line[:] = colours
+            continue
+        border = round((point[0] - down / side[0] - left) * x)
+        border = min(max(border, 0), len(line))
+        hidden = slice(0, border) if side[0] > 0 else slice(border, None)
+        line[hidden] = colours[hidden]
+
+
 def _streaks_of(samples: np.ndarray, area: Area, dpi: tuple[int, int], linear: bool) -> dict:
     """For the scan of a photo between others, from more lid than there is in it."""
     step = max(1, dpi[1] // processing.ANALYSIS_DPI)  # more rows are not needed
@@ -572,7 +616,8 @@ class Service:
         self._version = self._shelf.last_version()
         self._references: dict[str, Scan] = Kept(REFERENCES_KEPT, lambda scan: scan.image.nbytes)
         self._moving: set[str] = set()  # photos whose files are being changed by a job
-        self._separations: dict[str, str] = {}  # scans with several photos, by their photos
+        # Scans with several photos and the lines between them, by their photos
+        self._separations: dict[str, tuple[str, list[float] | None]] = {}
         # Deleting does not wait for the masters. Every change of the scans counts, and a master is
         # only saved if nothing has changed since it was begun.
         self._changes: Counter[str] = Counter()
@@ -2690,7 +2735,7 @@ class Service:
         """A job for the threads that make the masters."""
         try:
             if name in self._separations:
-                self._separate(name, self._separations[name])
+                self._separate(name, *self._separations[name])
             elif name in self._detections:
                 self._detect_again(name, self._detections[name])
             else:
@@ -4577,28 +4622,36 @@ class Service:
 
     # --- Several photos in one scan ----------------------------------------------------
 
-    def separate(self, name: str, file: str) -> None:
-        """Look for several photos in a saved scan, as if it had just been scanned."""
+    def separate(
+        self, name: str, file: str, line: list[float] | None = None, version: str | None = None
+    ) -> None:
+        """Look for several photos in a saved scan, as if it had just been scanned.
+
+        Or cut it along a ``line`` that somebody has drawn on this ``version`` of the file. These
+        are two points on it, from 0 to 1 across and down.
+        """
         with self._lock:
             self._check_raws(self._photo(name))
             scans = self._photo(name).scans.values()
             path = next((path for path in scans if path.name == file), None)
             if not path:
                 raise RequestError("unknown_photo", name=file)
+            if version is not None and not _has_version(path, version):
+                raise RequestError("changed_meanwhile", name=file)
             need, most = self._memory_for([path]), all_memory()
             if need >= most:
                 gigabytes = {"need": math.ceil(need / 1e9), "most": math.floor(most / 1e9)}
                 raise RequestError("too_large", name=name, **gigabytes)
             self._moving.add(name)
-            self._separations[name] = file
+            self._separations[name] = file, line
             self._masters.add(name, need)
         self.emit_photos()
 
-    def _separate(self, name: str, file: str) -> None:
+    def _separate(self, name: str, file: str, line: list[float] | None) -> None:
         files: list[Path] = []
         try:
             with self._staged(files):
-                self._cut_and_assign(name, file, files)
+                self._cut_and_assign(name, file, files, line)
         finally:
             with self._lock:
                 self._moving.discard(name)
@@ -4607,7 +4660,9 @@ class Service:
                     self._waiting.discard(name)
                     self._ask_rebuild(name)
 
-    def _cut_and_assign(self, name: str, file: str, files: list[Path]) -> None:
+    def _cut_and_assign(
+        self, name: str, file: str, files: list[Path], line: list[float] | None
+    ) -> None:
         parts: list[Part] = []
         before = self.library.read_sidecar(self.library.photo(name))
         path = self.library.path(name, file)
@@ -4615,9 +4670,10 @@ class Service:
         entry = self._entries(copy.deepcopy(before), [path])[0]
         known = self._other_scan(name, path)
         scan = self._load_scan(path, entry, {})
-        cuts = self._cut_apart(scan, entry)
+        cuts = self._cut_along(scan, entry, line) if line else self._cut_apart(scan, entry)
         if len(cuts) < 2:
-            self._message("only_one_photo")
+            line = self._likely_line(scan, entry)
+            self._message("only_one_photo", name=name, file=file, version=str(read[1]), line=line)
             return
         master = before.get("master", {})
         options = {key: master[key] for key in MASTER_OPTIONS if key in master}
@@ -4657,18 +4713,71 @@ class Service:
         for area in areas:
             others = [other for other in areas if other != area]
             place = finding.with_margin(area, others, self.settings.margin, whole)
-            own_entry = {key: entry[key] for key in RAW_DETAILS if key in entry}
-            if "position_mm" in entry:
-                left, top = entry["position_mm"]
-                own_entry["position_mm"] = [round(left + place.left, 2), round(top + place.top, 2)]
-            part = Scan(_cut(scan.image, whole, place, dpi), dpi)
-            part.measure_streaks()
-            if part.streaks is None and scan.streaks is not None:
-                first = round(place.left / MM_PER_INCH * dpi[0])
-                part.streaks = scan.streaks[first : first + part.image.shape[1]]
-                own_entry["streaks"] = part.pack_streaks()
-            cuts.append((part.image, own_entry))
+            image = _cut(scan.image, whole, place, dpi)
+            cuts.append(self._part_of(scan, entry, place, image))
         return cuts
+
+    @staticmethod
+    def _part_of(
+        scan: Scan, entry: ScanEntry, place: Area, image: np.ndarray
+    ) -> tuple[np.ndarray, ScanEntry]:
+        """What a scan and its entry are for one of the photos in it."""
+        own_entry = {key: entry[key] for key in RAW_DETAILS if key in entry}
+        if "position_mm" in entry:
+            left, top = entry["position_mm"]
+            own_entry["position_mm"] = [round(left + place.left, 2), round(top + place.top, 2)]
+        part = Scan(image, scan.dpi)
+        part.measure_streaks()
+        if part.streaks is None and scan.streaks is not None:
+            first = round(place.left / MM_PER_INCH * scan.dpi[0])
+            part.streaks = scan.streaks[first : first + part.image.shape[1]]
+            own_entry["streaks"] = part.pack_streaks()
+        return part.image, own_entry
+
+    def _cut_along(
+        self, scan: Scan, entry: ScanEntry, line: list[float]
+    ) -> list[tuple[np.ndarray, ScanEntry]]:
+        """Both sides of a line, each in the rectangle around it. What it has of the other side
+        gets the colour of the lid."""
+        dpi, whole = scan.dpi, Area(0, 0, scan.width, scan.height)
+        ends = _turned_line(line, entry.get("turn", 0))
+        points = tuple((x * scan.width, y * scan.height) for x, y in ends)
+        lid, cuts = self._lid_along(scan), []
+        for place, side in finding.halves(points, whole):
+            image = _cut(scan.image, whole, place, dpi).copy()
+            first = round(place.left / MM_PER_INCH * dpi[0])
+            _hide_beyond(image, lid[first : first + image.shape[1]], place, dpi, points[0], side)
+            cuts.append(self._part_of(scan, entry, place, image))
+        positions = [
+            own_entry["position_mm"] for _, own_entry in cuts if "position_mm" in own_entry
+        ]
+        if len(positions) == 2 and positions[0] == positions[1]:
+            positions[1][1] = round(positions[1][1] + 0.01, 2)  # no two scans have the same
+        cuts.sort(
+            key=lambda cut: finding.covered(_small_version(cut[0], dpi), finding.GAP_DPI).sum()
+        )
+        return cuts[::-1]  # the larger photo comes first
+
+    @staticmethod
+    def _lid_along(scan: Scan) -> np.ndarray:
+        """The colour of the lid in every column of a scan, with its streaks."""
+        small = _small_version(scan.image, scan.dpi)
+        colour = np.rint(finding.lid_colour(small, finding.GAP_DPI) * 65535).astype(np.uint16)
+        columns = np.broadcast_to(colour, scan.image.shape[1:])
+        if scan.streaks is not None:
+            columns = images.encode(images.decode(columns.copy()) * scan.streaks)
+        return images.to_bits(columns.copy(), scan.image.itemsize * 8)
+
+    def _likely_line(self, scan: Scan, entry: ScanEntry) -> list[float]:
+        """Where to begin with the line between two photos, or across the middle."""
+        found = finding.likely_cut(scan.overview(finding.GAP_DPI), finding.GAP_DPI)
+        if not found:
+            x, y = scan.width / 2, scan.height / 2
+            is_wide = scan.width > scan.height
+            found = ((x, 0), (x, scan.height)) if is_wide else ((0, y), (scan.width, y))
+        shares = [share for x, y in found for share in (x / scan.width, y / scan.height)]
+        ends = _turned_line(shares, -entry.get("turn", 0))
+        return [round(share, 5) for end in ends for share in end]
 
     def _assign(self, name: str, parts: list[Part], known: Scan | None) -> None:
         """Find the photo of every part, None for a new one."""

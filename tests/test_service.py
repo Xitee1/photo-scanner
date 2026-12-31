@@ -1,6 +1,7 @@
 """The whole way from the glass to the files, with a drawn glass instead of a scanner."""
 
 import gc
+import math
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -23,7 +24,7 @@ from photo_scanner.scanner import Area, Found, ScannerError, ScanStopped
 from photo_scanner.service import Request, RequestError, Service
 from photo_scanner.workers import Heavy
 from tests import conftest
-from tests.conftest import DPI, all_files, lay_out, place, soon, until
+from tests.conftest import DPI, LID, all_files, lay_out, place, soon, until
 
 PX = DPI / MM_PER_INCH
 LINEAR = Capabilities(
@@ -1905,6 +1906,52 @@ def test_does_not_separate_a_single_photo(app):
     wait(app)
     assert app.events[-1]["key"] == "only_one_photo"
     assert files(app) == before
+
+
+def test_separates_a_scan_along_a_line_that_was_drawn(app):
+    """Two crooked prints without any gap between them look like a single one."""
+    larger, smaller = draw_photo(60, 45), draw_photo(60, 40, seed=7)
+    a, along = math.radians(4), 42.5  # mm between their middles
+    x, y = 80 - along * math.sin(a), 60 + along * math.cos(a)
+    save_together(app, "foto-0001", (larger, 80, 60, 4), (smaller, x, y, 4))
+    app.update_photo("foto-0001", None, "Oma")
+    before, shown = files(app), state(app)
+    app.separate("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    found = app.events[-1]
+    assert (found["key"], found["params"]["file"]) == ("only_one_photo", "foto-0001-1.tif")
+
+    def distance(x: float, y: float) -> float:
+        """From the edge between the prints in mm."""
+        return (y - 60) * math.cos(a) - (x - 80) * math.sin(a) - 22.5
+
+    turn = state(app)["scans"][0].get("turn", 0)  # of the file, which shows 85 x 120 mm
+    for x, y in service._turned_line(found["params"]["line"], turn):
+        assert abs(distance(40 + x * 85, 30 + y * 120)) < 2  # it is close to that already
+    ends = [(x, 60 + (22.5 + (x - 80) * math.sin(a)) / math.cos(a)) for x in (45, 120)]
+    line = [share for x, y in ends for share in ((x - 40) / 85, (y - 30) / 120)]
+    line = [share for end in service._turned_line(line, -turn) for share in end]
+    version = found["params"]["version"]
+    with pytest.raises(RequestError, match="changed_meanwhile"):
+        app.separate("foto-0001", "foto-0001-1.tif", line, str(int(version) + 10**9))
+    app.separate("foto-0001", "foto-0001-1.tif", line, version)
+    wait(app)
+    first, other = app.photos_state()["photos"]
+    masters = pictures(app)
+    assert looks_like(larger, masters["foto-0001"]) and looks_like(smaller, masters["foto-0002"])
+    assert [photo["note"] for photo in (first, other)] == ["Oma", ""]
+    for photo in (first, other):  # nothing of the other print is left in the corners
+        (entry,) = photo["scans"]
+        part = images.read(app.library.folder / entry["file"])
+        part = images.to_float(np.rot90(part, entry.get("turn", 0) // 90))
+        left, top = entry["position_mm"]
+        rows, columns = np.mgrid[: part.shape[0] : 20, : part.shape[1] : 20]
+        sides = distance(left + columns / 600 * 25.4, top + rows / 300 * 25.4)
+        beyond = sides * (1 if photo is first else -1) > 1
+        assert beyond.any() and np.abs(part[rows, columns][beyond] - LID).max() < 0.03
+    app.undo(last_undo(app))
+    wait(app)
+    assert files(app) == before and state(app) == shown
 
 
 def test_separates_a_scan_that_was_copied_into_the_folder(app):

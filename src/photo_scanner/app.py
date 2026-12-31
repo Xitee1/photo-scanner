@@ -127,6 +127,12 @@ class SplitBody(BaseModel):
     file: str
 
 
+class SeparateBody(SplitBody):
+    # Two points on this version of the file, if somebody has drawn a line between the photos
+    line: list[Annotated[float, Field(ge=0, le=1)]] | None = Field(None, min_length=4, max_length=4)
+    version: str | None = Field(None, pattern=r"^\d+$")
+
+
 class MoveBody(ShownBody):
     folder: str
 
@@ -605,8 +611,8 @@ def _put_confirmed(name: str, reason: Literal["turn", "crop", "cut_off"]) -> Non
 
 
 @app.post("/api/photos/{name:path}/separate", status_code=202)
-def _post_separate(name: str, body: SplitBody) -> None:
-    service.separate(name, body.file)
+def _post_separate(name: str, body: SeparateBody) -> None:
+    service.separate(name, body.file, body.line, body.version)
 
 
 @app.put("/api/photos/{name:path}/edit", status_code=202)

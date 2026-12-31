@@ -31,7 +31,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   of 90 degrees, which loses nothing.
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
   starts a new entry, also if you wanted to add it to another one by mistake. By hand, you can split
-  off scans, separate a scan that shows several photos, and combine photos.
+  off scans, separate a scan that shows several photos, and combine photos. If the app sees only one
+  photo in such a scan, you draw the line between them.
 - **Marks photos to check**, for example if one lay over the edge of the glass and is cut off, or if
   snow or a white sky looks like the album page under it. Then more is kept rather than less.
 - **Detects crops again** from the raw scans, for one photo or several at once. Photos that you have

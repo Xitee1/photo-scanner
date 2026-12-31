@@ -1825,6 +1825,45 @@ img.missing {
   border-radius: 5px;
   background: #fff;
 }
+/* The line between two photos in a scan, with the same handles */
+.line {
+  position: absolute;
+  height: 24px;
+  margin-top: -12px;
+  transform-origin: 0 50%;
+  cursor: move;
+}
+.line::before {
+  content: '';
+  position: absolute;
+  inset: 11px 0;
+  background: #fff;
+  box-shadow: 0 0 0 1px #0009;
+}
+.line i {
+  position: absolute;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  cursor: grab;
+}
+.line i[data-end='0'] {
+  left: 0;
+}
+.line i[data-end='1'] {
+  right: 0;
+}
+.line i::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #0009;
+}
 .edit {
   padding: 8px 16px 16px;
   display: grid;
