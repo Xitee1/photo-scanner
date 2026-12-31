@@ -35,6 +35,7 @@ from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import Service
 from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks, start_log
+from photo_scanner.usual import is_remote
 
 WEB = Path(__file__).parent / "web"
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
@@ -215,6 +216,12 @@ async def _watch_folders(has_ended: asyncio.Event) -> None:
                 await asyncio.wait_for(has_ended.wait(), PAUSE)
 
 
+def _times(paths: set[Path]) -> dict[Path, int]:
+    """When something has come or gone in the folders, if nobody else tells it."""
+    remote = [path for path in paths if is_remote(path)]
+    return {path: path.stat().st_mtime_ns for path in remote}
+
+
 async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
     """Watch the folders that are open now, until these are others."""
     service.library.folder.mkdir(parents=True, exist_ok=True)
@@ -222,10 +229,12 @@ async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
     await asyncio.to_thread(service.look_at_library)
     # It also comes back every second without changes.
     options = {"recursive": False, "rust_timeout": 1000, "yield_on_timeout": True}
-    has_begun = False
+    has_begun, times = False, await asyncio.to_thread(_times, watched[0])
     async with contextlib.aclosing(awatch(*watched[0], stop_event=has_ended, **options)) as watch:
         async for changes in watch:
             changed = [Path(path) for _, path in changes if not Path(path).name.startswith(".")]
+            before, times = times, await asyncio.to_thread(_times, watched[0])
+            changed += [path / "any" for path in times if times[path] != before[path]]
             if changed or not has_begun:  # something may have changed before it was watched
                 service.library.look_again(*changed)
                 await asyncio.to_thread(service.show_photos)

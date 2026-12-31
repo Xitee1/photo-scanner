@@ -1,5 +1,6 @@
 """The page follows changes that other programs make in the folders."""
 
+import asyncio
 import importlib
 import time
 
@@ -81,3 +82,20 @@ def test_the_app_ends_at_once(web, module, wait):
         time.sleep(wait)
         begun = time.monotonic()
     assert time.monotonic() - begun < 1
+
+
+def test_changes_of_other_computers_are_seen(app, web, module, monkeypatch):
+    """A network drive does not tell them, so the app looks at the time of the folder."""
+
+    async def silent(*paths, stop_event, **options):
+        while not stop_event.is_set():
+            await asyncio.sleep(0.05)
+            yield set()
+
+    monkeypatch.setattr(module, "awatch", silent)
+    monkeypatch.setattr(module, "is_remote", lambda path: True)
+    with web.websocket_connect("/api/events") as socket:
+        assert names(socket, "", []) == []
+        time.sleep(1)  # until it is watched
+        put(app, "foto-0001")
+        assert names(socket, "", ["foto-0001"]) == ["foto-0001"]

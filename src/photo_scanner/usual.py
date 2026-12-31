@@ -78,18 +78,28 @@ class Usual:
         return text if text.isalnum() else ""
 
 
-def sees_new_mounts(folder: Path, mounts: Path = _MOUNTS) -> bool:
-    """Whether a drive that is mounted later appears in the folder. In a container it only does with
-    the propagation "rslave"."""
-    best, is_shared = "", True
+def _mount_of(folder: Path, mounts: Path) -> tuple[list[str], str]:
+    """The propagation of the drive on which a folder is, and the kind of the drive."""
+    best, propagation, kind = "", ["shared:0"], ""
     try:
         lines = mounts.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return True
+        return propagation, kind
     for line in lines:
         fields = line.split()
-        point = fields[4].replace("\\040", " ")
+        point, middle = fields[4].replace("\\040", " "), fields.index("-")
         if folder.is_relative_to(point) and len(point) >= len(best):
-            options = fields[6 : fields.index("-")]
-            best, is_shared = point, any(o.startswith(("shared:", "master:")) for o in options)
-    return is_shared
+            best, propagation, kind = point, fields[6:middle], fields[middle + 1]
+    return propagation, kind
+
+
+def sees_new_mounts(folder: Path, mounts: Path = _MOUNTS) -> bool:
+    """Whether a drive that is mounted later appears in the folder. In a container it only does with
+    the propagation "rslave"."""
+    propagation, _ = _mount_of(folder, mounts)
+    return any(option.startswith(("shared:", "master:")) for option in propagation)
+
+
+def is_remote(folder: Path, mounts: Path = _MOUNTS) -> bool:
+    """Whether a folder is on another computer, which does not tell what others change there."""
+    return _mount_of(folder, mounts)[1].startswith(("nfs", "cifs", "smb", "fuse."))

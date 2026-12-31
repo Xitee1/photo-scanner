@@ -6,7 +6,7 @@ import pytest
 
 from photo_scanner import settings
 from photo_scanner.service import Request, RequestError, Service
-from photo_scanner.usual import sees_new_mounts
+from photo_scanner.usual import is_remote, sees_new_mounts
 from tests import test_service as drawn
 from tests.conftest import until
 from tests.test_service import LINEAR, connect, draw_photo, photos, scan, troubles, wait
@@ -257,3 +257,10 @@ def test_knows_if_a_drive_can_appear_later(tmp_path, line, is_seen):
     mounts = tmp_path / "mountinfo"
     mounts.write_text(f"24 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n{line}\n")
     assert sees_new_mounts(Path("/photos/Oma"), mounts) is is_seen
+
+
+@pytest.mark.parametrize("kind", ["fuse.sshfs", "nfs4", "cifs", "ext4"])
+def test_knows_drives_on_other_computers(tmp_path, kind):
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text(f"24 1 8:1 / /photos rw master:1 - {kind} nas:/x rw\n")
+    assert is_remote(Path("/photos/Oma"), mounts) is (kind != "ext4")
