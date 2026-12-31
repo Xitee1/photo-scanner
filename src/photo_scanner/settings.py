@@ -1,5 +1,6 @@
 """Settings of the app and of every scanner, kept in YAML files."""
 
+import logging
 import os
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -18,11 +19,16 @@ from photo_scanner.capabilities import Capabilities, closest
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
 PHOTOS_DIR = Path(os.environ.get("PHOTOS_DIR", "/photos"))
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "info")
 
 # "auto" adds the scan to its photo if that was on the glass just before
 ButtonAction = Literal["auto", "photo", "scan", "note", "replace", "none"]
 FileFormat = Literal["tiff", "tiff-zlib", "png"]
 FORBIDDEN = set('/\\:*?"<>|')
+
+
+def start_log() -> None:
+    logging.basicConfig(level=LOG_LEVEL.upper(), format="%(asctime)s %(levelname)s %(message)s")
 
 
 def _joined(areas: list[tuple[int, int]]) -> list[tuple[int, int]]:

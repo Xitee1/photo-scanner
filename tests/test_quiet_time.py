@@ -1,4 +1,8 @@
-"""Nothing may ask the scanner between the first scan and the moment when the carriage is home."""
+"""The scanner may hang if something is asked or prepared before the carriage is home.
+
+Nothing asks it from the first scan until the carriage is back from the last one, and every scan
+waits for the carriage of the one before.
+"""
 
 import json
 import sys
@@ -21,7 +25,7 @@ DRIVER = """
 import json, pathlib, sys, time
 from types import SimpleNamespace
 import cv2, numpy as np
-from photo_scanner import scanner_process
+from photo_scanner import backends, scanner_process
 from photo_scanner.capabilities import Capabilities
 from photo_scanner.sane import SaneError, Stopped
 folder = pathlib.Path(sys.argv[0]).parent
@@ -71,6 +75,7 @@ def find_devices():
     note("search")
     return [{"name": "fake:libusb:001:004", "vendor": "Acme", "model": "Scan", "type": ""}]
 
+backends.BACKENDS["fake"] = backends.Backend(return_seconds=HOME)
 scanner_process.Flatbed, scanner_process.find_devices = Flatbed, find_devices
 scanner_process.main()
 """
@@ -84,7 +89,9 @@ def app(tmp_path, monkeypatch):
         glass[top : top + len(photo), 500 : 500 + photo.shape[1]] = photo
     np.save(tmp_path / "glass.npy", glass)
     script = tmp_path / "driver.py"
-    script.write_text(DRIVER.replace("CAPABILITIES", json.dumps(asdict(ABILITIES))))
+    script.write_text(
+        DRIVER.replace("CAPABILITIES", json.dumps(asdict(ABILITIES))).replace("HOME", str(HOME))
+    )
     monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / "photos")
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(orientation, "detect", lambda image: (0, 1.0))
@@ -102,7 +109,14 @@ def app(tmp_path, monkeypatch):
         assert time.monotonic() < end
         time.sleep(0.01)
     yield app
+    while app.is_working:
+        time.sleep(0.01)
     app.close()
+
+
+def driver_calls(app: Service) -> list[tuple[float, str]]:
+    calls = [line.split() for line in (app.folder / "calls").read_text().splitlines()]
+    return [(float(moment), what) for moment, what in calls]
 
 
 @pytest.mark.parametrize("ends", ["well", "stopped", "failed"])
@@ -117,13 +131,13 @@ def test_nothing_asks_the_scanner(app, ends):
     app.ports["001:005"] = "1234:0000"  # another device, this leads to a search
     app.scanner.set_app_is_open(False)  # and this changes how often the buttons are asked
     if ends == "stopped":
-        time.sleep(0.1)
+        while sum(what == "start" for _, what in driver_calls(app)) < 2:
+            time.sleep(0.01)
         app.stop()
     while app.scanner_state()["phase"] != "idle":
         time.sleep(0.01)
     time.sleep(1)
-    calls = [line.split() for line in (app.folder / "calls").read_text().splitlines()]
-    times = [(float(moment), what) for moment, what in calls]
+    times = driver_calls(app)
     begin = next(moment for moment, what in times if what == "prepare")
     last = max(moment for moment, what in times if what == "end")
     asked = [moment for moment, what in times if what in ("pressed", "search")]
@@ -133,3 +147,30 @@ def test_nothing_asks_the_scanner(app, ends):
     assert "pressed" in later and "search" in later
     passes = sum(what == "start" for _, what in times)
     assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
+
+
+def test_every_scan_waits_for_the_carriage(app):
+    for _ in range(2):
+        app.request(Request("photo"))
+        while app.scanner_state()["phase"] != "idle":
+            time.sleep(0.01)
+    order = [call for call in driver_calls(app) if call[1] in ("prepare", "start", "end")]
+    assert [what for _, what in order] == ["prepare", "start", "end"] * 6
+    ends = [moment for moment, what in order if what == "end"]
+    prepared = [moment for moment, what in order if what == "prepare"]
+    for end, next_one in zip(ends, prepared[1:], strict=False):
+        assert next_one >= end + HOME
+
+
+def test_stop_does_not_wait_for_the_carriage(app):
+    app.request(Request("photo"))
+    while "end" not in [what for _, what in driver_calls(app)]:
+        time.sleep(0.01)
+    while app.scanner_state()["phase"] != "scanning":  # waits before the first photo
+        time.sleep(0.01)
+    app.stop()
+    stopped = time.monotonic()
+    while app.scanner_state()["phase"] == "scanning":
+        time.sleep(0.01)
+    assert time.monotonic() - stopped < HOME / 2
+    assert sum(what == "prepare" for _, what in driver_calls(app)) == 1

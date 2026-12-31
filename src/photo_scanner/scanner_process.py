@@ -6,6 +6,7 @@ commands as JSON lines from stdin and sends events to stdout.
 """
 
 import json
+import logging
 import os
 import queue
 import sys
@@ -17,12 +18,16 @@ from dataclasses import asdict
 from photo_scanner.backends import special
 from photo_scanner.flatbed import Flatbed
 from photo_scanner.sane import SaneError, Stopped, find_devices
+from photo_scanner.settings import start_log
+
+log = logging.getLogger(__name__)
 
 
 def main() -> None:
     # A driver may print to stdout, so keep the real one for events only.
     events = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
+    start_log()
 
     def send(event: str, **data: object) -> None:
         events.write(json.dumps({"event": event, **data}) + "\n")
@@ -102,6 +107,8 @@ def _serve(name: str, send: Callable[..., None]) -> None:
 
 
 def _wait_until(moment: float, should_stop: Callable[[], bool]) -> None:
+    if (seconds := moment - time.monotonic()) > 0:
+        log.info("waiting %.1f s for the carriage", seconds)
     while time.monotonic() < moment:
         if should_stop():
             raise Stopped("stopped")

@@ -30,7 +30,7 @@ from photo_scanner.export import zip_file
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
-from photo_scanner.settings import ScannerSettings, Settings, Streaks
+from photo_scanner.settings import LOG_LEVEL, ScannerSettings, Settings, Streaks, start_log
 from photo_scanner.workers import be_modest
 
 WEB = Path(__file__).parent / "web"
@@ -425,8 +425,7 @@ app.mount("/", StaticFiles(directory=WEB, html=True))
 
 def main() -> None:
     be_modest()
-    level = os.environ.get("LOG_LEVEL", "info")
-    logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(message)s")
+    start_log()
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
     # Downloads and windows that are still open get one second when the app ends.
     uvicorn.run(
@@ -434,6 +433,6 @@ def main() -> None:
         host=os.environ.get("HOST", "0.0.0.0"),
         port=8330,
         log_config=None,  # the same format as all other messages
-        log_level=level.lower(),
+        log_level=LOG_LEVEL.lower(),
         timeout_graceful_shutdown=1,
     )

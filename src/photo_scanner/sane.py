@@ -1,6 +1,7 @@
 """Minimal ctypes binding for the parts of the SANE API that the scanner needs."""
 
 import ctypes
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from functools import cache
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 _GOOD, _BUSY, _EOF = 0, 3, 5
 _BOOL, _INT, _FIXED, _STRING = range(4)
@@ -243,13 +246,20 @@ class Device:
 
     def _start(self, should_stop: Callable[[], bool]) -> None:
         """Start a frame. Some scanners are busy until the carriage is back."""
-        end = time.monotonic() + BUSY_SECONDS
+        begun = time.monotonic()
+        end = begun + BUSY_SECONDS
+        log.info("sane_start begins")
         while (status := self._lib.sane_start(self._handle)) == _BUSY:
             if should_stop():
                 raise Stopped("stopped")
             if time.monotonic() > end:
                 break
             time.sleep(0.5)
+        log.info(
+            "sane_start returned after %.1f s: %s",
+            time.monotonic() - begun,
+            self._lib.sane_strstatus(status).decode(),
+        )
         self._check(status)
 
     def _read(self, info: Parameters, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
@@ -272,6 +282,8 @@ class Device:
             count = len(data) // info.bytes_per_line
             rest = data[count * info.bytes_per_line :]
             if count:
+                if not received:
+                    log.info("the first line has arrived")
                 lines = np.frombuffer(data, np.uint8, count * info.bytes_per_line)
                 lines = lines.reshape(count, info.bytes_per_line)[:, :used]
                 yield np.ascontiguousarray(lines).view(kind)
