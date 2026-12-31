@@ -2,7 +2,7 @@ name: Image
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +66,7 @@ jobs:
             -e TEST_GROUP=${{ matrix.group }} photo-scanner-test
 
   publish:
+    if: github.ref == 'refs/heads/main'
     needs: [build, test]
     runs-on: ubuntu-24.04
     permissions:
