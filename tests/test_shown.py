@@ -9,7 +9,7 @@ from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_raws, test_service
 from tests.conftest import all_files
 from tests.test_raws import keys, put
-from tests.test_service import draw_photo, photos, scan, wait
+from tests.test_service import draw_photo, in_trash, photos, scan, wait
 
 app, rebuilt = test_service.app, test_raws.rebuilt  # the fixtures
 web = test_folders.web
@@ -85,6 +85,59 @@ def test_only_the_pictures_of_a_photo_count(app):
     assert now["a"] != seen["a"] and now["b"] == seen["b"]
     app.delete_photos(["a", "b"], now)
     assert not photos(app)
+
+
+def undo_of(app, key: str) -> str:
+    return [event["undo"] for event in app.events if event["key"] == key][-1]
+
+
+def test_combining_is_only_undone_if_everything_is_there(app, monkeypatch):
+    monkeypatch.setattr(app, "_ask_rebuild", MethodType(Service._ask_rebuild, app))
+    for seed, angle in ((1, 2), (2, 92)):  # combining turns the file of the second one
+        app.scanner.lay(draw_photo(seed=seed), angle)
+        scan(app, "photo")
+    app.edit("foto-0002", 90, 1.0, [9, 9, 30, 40])
+    wait(app)
+
+    def known() -> dict:
+        details = ("turn", "angle", "crop_mm", "edited")
+        return {
+            name: (photo["version"], photo["raws"], *(photo["master"].get(key) for key in details))
+            for name, photo in photos(app).items()
+        }
+
+    before = known()
+    app.merge(["foto-0001", "foto-0002"])
+    wait(app)
+    merged, seen = undo_of(app, "merged"), shown(app, "foto-0001")
+    app.delete_raws(["foto-0001"])
+    app._tidying.submit(lambda: None).result()
+    files = all_files(app.library.folder)
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(merged)
+    assert all_files(app.library.folder) == files
+    app.undo(undo_of(app, "raws_deleted"))
+    assert shown(app, "foto-0001") == seen
+    for entry in app.trash_state(""):
+        if entry["kind"] == "versions":
+            app.erase(entry["entries"])  # nobody needs them for this
+    app.undo(merged)
+    wait(app)
+    assert known() == before and {one[1] for one in before.values()} == {"ready"}
+    with pytest.raises(RequestError, match="changed_meanwhile"):
+        app.delete_photos(["foto-0001"], seen)  # a question from another window
+
+
+def test_combining_is_not_undone_after_the_trash_was_emptied(app):
+    for name in ("a", "b"):
+        put(app, name)
+    app.merge(["a", "b"])
+    app.erase(in_trash(app))
+    before = all_files(app.library.folder)
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(undo_of(app, "merged"))
+    assert all_files(app.library.folder) == before
+    assert len(photos(app)["a"]["scans"]) == 4
 
 
 def test_photo_stays_the_same_while_it_is_finished(app, monkeypatch):

@@ -4772,7 +4772,7 @@ class Service:
     def _take_apart(self, undo: str) -> None:
         """Undo a combination. Nothing happens if somebody has changed the photo since."""
         merged, trash = self._merged[undo], self.library.trash
-        name, others = merged.photo, {}
+        name, others, turned = merged.photo, {}, set()
         photo = self._photo(name, calculating=True)
         sidecar = self.library.read_sidecar(photo)
         is_same = sidecar.get("id") == merged.id and _described(sidecar) == merged.after
@@ -4802,6 +4802,8 @@ class Service:
                 moves.append((paths[new_file], paths[new_file].with_name(file)))
                 if entry and file in old:  # what the other master said about it does not count
                     turn = {"turn": entry["turn"]} if "turn" in entry else {}
+                    if entry.get("turn", 0) != old[file].get("turn", 0):
+                        turned.add(other)  # its file is not the one any more that it had
                     others[other][group].append(old[file] | turn)
                 elif entry:  # a note may have been read meanwhile
                     others[other][group].append({**entry, "file": file})
@@ -4822,7 +4824,7 @@ class Service:
                 trash.remove(change, merged.key)
         del self._merged[undo]
         for other, data in others.items():
-            if other in merged.finished:
+            if other in merged.finished - turned:
                 self._before[other] = data  # nothing has to be calculated
         for one in (name, *others):
             self._ask_rebuild(one)
