@@ -14,6 +14,7 @@
   "count_found": "{n} von {total} Fotos",
   "restart_app": "Binde es ein und starte die App neu.",
   "use_folder": "Diesen Ordner verwenden",
+  "scan_anyway": "Trotzdem scannen",
   "save_here": "Hier speichern",
   "scan_here": "Hierher scannen",
   "destination": "Neue Scans kommen in „{folder}“",

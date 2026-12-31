@@ -107,6 +107,15 @@ TYPICAL_PHOTO = (109, 77)  # mm, for the estimate before a scan
 
 
 @dataclass(frozen=True)
+class Seen:
+    """What a scan of the whole glass has shown."""
+
+    preview: np.ndarray
+    prints: list[finding.Print]
+    scanner: str
+
+
+@dataclass(frozen=True)
 class Request:
     kind: str  # auto, photo, scan, note or setup
     photo: str | None = None  # that gets the scan or note
@@ -116,6 +125,17 @@ class Request:
     # What was meant when the request came, the names may change until the scan is there.
     replaces: str | None = None  # the capture of a scan
     others: tuple[str, ...] = ()  # those of all scans of the photo
+    # If somebody was asked after the search, and the scan goes on without another one
+    seen: Seen | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Question:
+    """A scan that has ended after the search, until somebody says that it shall go on."""
+
+    id: str
+    keys: list[str]  # of the troubles that it is about
+    request: Request
 
 
 @dataclass(frozen=True)
@@ -419,6 +439,7 @@ class Service:
         self._stopping = False
         self._queued: Request | None = None
         self._current: Request | None = None  # is being scanned right now
+        self._question: Question | None = None
         self._candidates: list[str] = []  # photos that an automatic scan may belong to
         self._lock = threading.RLock()
         # These do not wait for each other. A photo has never more than one job of a kind, and all
@@ -593,6 +614,7 @@ class Service:
 
     def _choose_destination(self, folder: str) -> None:
         self.destination = folder
+        self._end_question()
         if not self.wrong:  # the usual one still has the folder that was chosen there
             self._folders.current = folder
             self._save_folders()
@@ -872,6 +894,7 @@ class Service:
             "live": self.live.version,
             "reading": self.live.edge is not None,
             "troubles": self._troubles,
+            "question": self._question and {"id": self._question.id, "keys": self._question.keys},
             **self._status,
             "done": self._done,
             "outlines": self._outlines,
@@ -948,6 +971,7 @@ class Service:
         Nothing has to wait while the folder is read, it may be slow.
         """
         self.look_at_library()  # otherwise a folder on a missing drive would seem to be deleted
+        self._check_question()
         with self._is_showing:  # an older state must not come after a newer one
             if folder is None:
                 self.failing = {name: e for name, e in self.failing.items() if name in self.viewed}
@@ -1085,6 +1109,32 @@ class Service:
                 still = [trouble for trouble in self._troubles if trouble["key"] not in WAITING]
                 self._troubles = still
 
+    def _ask(self, keys: list[str], request: Request, seen: Seen) -> None:
+        """End the scan here, until somebody says that it shall go on."""
+        for key in keys:
+            self._warn(key)
+        self._question = Question(uuid4().hex, keys, replace(request, seen=seen))
+        raise RequestError(keys[-1])
+
+    def _end_question(self) -> None:
+        with self._lock:
+            if question := self._question:
+                self._question = None
+                self._troubles = [one for one in self._troubles if one["key"] not in question.keys]
+
+    def _check_question(self) -> None:
+        """Its folder or its photo may be gone meanwhile, or have another name."""
+        with self._lock:
+            if not self._question:
+                return
+            request = self._question.request
+            with contextlib.suppress(OSError):  # the drive may be back soon
+                is_there = request.folder == self.destination
+                is_there = is_there and self.library.is_folder(request.folder)
+                if not is_there or (request.photo and not self.library.find(request.photo)):
+                    self._end_question()
+                    self.emit(self.scanner_state())
+
     def _set_status(self, phase: str, **details: object) -> None:
         self._status = {"phase": phase, **details}
         self.emit(self.scanner_state())
@@ -1097,7 +1147,14 @@ class Service:
         self.profile = Profile(found, capabilities)
         self.emit(self.settings_state())
 
+    def _is_seen_here(self, request: Request) -> bool:
+        """Whether the scanner in use is the one that has searched the glass for this scan."""
+        return self.scanner.is_ready and self.profile.id == request.seen.scanner
+
     def _on_change(self) -> None:
+        with self._lock:
+            if self._question and not self._is_seen_here(self._question.request):
+                self._end_question()
         self.emit(self.settings_state())
         self.emit(self.scanner_state())
         self._follow_choice()
@@ -1231,7 +1288,7 @@ class Service:
 
         ``is_waiting`` tells that it is one of those.
         """
-        if not self.scanner.is_ready:
+        if not self.scanner.is_ready or (request.seen and not self._is_seen_here(request)):
             raise RequestError("not_connected")
         with self._lock:
             scans = [*self._unsaved.values(), *self._unassigned.values()]
@@ -1244,6 +1301,7 @@ class Service:
                 self._check_open()
                 if not is_waiting:
                     request = self._with_folder(self._find_last(request))
+            self._end_question()
             if self._status["phase"] == "returning":
                 self._queued = request
                 self._find_candidates(request)
@@ -1252,13 +1310,28 @@ class Service:
             if self._status["phase"] != "idle":
                 raise RequestError("scanner_busy")
             self._current = request
-            self._outlines = []
             self._troubles = [one for one in self._troubles if one["key"] in WAITING]
-            self.live.clear(self.profile.glass)
+            if not request.seen:
+                self._outlines = []
+                self.live.clear(self.profile.glass)
             self._done = 0.0
             self._set_status("searching", kind=request.kind)
         self._find_candidates(request)
         threading.Thread(target=self._run, args=(request,), daemon=True, name="scan").start()
+
+    def scan_anyway(self, question: str) -> None:
+        """Go on with the scan that has asked. The first answer counts, later ones do nothing."""
+        with self._lock:
+            if not self._question or self._question.id != question:
+                return
+            request = self._question.request
+            try:
+                self._with_folder(request)
+            except RequestError:
+                self._end_question()
+                self.emit(self.scanner_state())
+                raise
+            self.request(request, is_waiting=True)
 
     def _with_folder(self, request: Request) -> Request:
         """A photo must not land in another folder than the one that is shown."""
@@ -1341,7 +1414,8 @@ class Service:
         with self._lock:
             self._current = None
             self._stopping = False
-            self._set_status("returning", kind=request.kind, stopped=stopped, failed=failed)
+            details = {"stopped": stopped, "failed": failed, "asks": bool(self._question)}
+            self._set_status("returning", kind=request.kind, **details)
         time.sleep(self.profile.return_seconds)
         with self._lock:
             queued, self._queued = self._queued, None
@@ -1425,20 +1499,26 @@ class Service:
         color, depth = scanner.colors[0], max(scanner.depths)
         return self._scan(self.profile.glass, dpi, color, depth, progress)
 
+    def _search(self, linear: bool) -> Seen:
+        preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
+        prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
+        return Seen(preview, prints, self.profile.id)
+
     def _scan_photos(self, request: Request) -> None:
         options = self._options(request.kind)
         started = _now()
         linear = self.profile.capabilities.linear
-        preview = images.samples_to_srgb(self._scan_glass(SEARCH_SHARE), linear)
-        prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
+        seen = request.seen or self._search(linear)
+        preview, prints = seen.preview, seen.prints
         if not prints:
             raise RequestError("nothing_found")
         self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
-        if request.kind != "note" and any(one.is_unclear for one in prints):
-            self._warn("too_close")
         cut_off = {one.area for one in prints if one.sides and request.kind != "note"}
-        if cut_off:
-            self._warn("at_the_edge")
+        if request.kind != "note" and not request.seen:
+            is_unclear = any(one.is_unclear for one in prints)
+            doubts = {"too_close": is_unclear, "at_the_edge": bool(cut_off)}
+            if keys := [key for key, is_so in doubts.items() if is_so]:
+                self._ask(keys, request, seen)
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
         wanted = {
@@ -2696,6 +2776,7 @@ class Service:
         settings.save(settings.CONFIG_DIR / "settings.yaml", new)
         if is_other:
             self.scanner.wanted = new.scanner
+            self._end_question()
             self.emit(self.scanner_state())
             threading.Thread(target=self.scanner.follow_choice, daemon=True).start()
         self.library.suffix = new.suffix

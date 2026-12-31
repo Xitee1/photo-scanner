@@ -599,11 +599,18 @@ function renderSide() {
   showProgress();
 }
 
-/** What the last scan has met with. If its folder is gone, it can go to the open one. */
+/**
+ * What the last scan has met with. If its folder is gone, it can go to the open one, and if it has
+ * asked, it can go on.
+ */
 function scanTrouble(trouble) {
+  const { question } = server.scanner;
   const gone = trouble.key === 'scan_waits' && view.folder !== null ? trouble.params.folder : null;
+  const resolve = (action, label, value) =>
+    button(action, t(label), 'outlined resolve', { attributes: `data-value="${escape(value)}"` });
   return `${troubleBox(escape(messageText(trouble)))}
-    ${gone === null ? '' : button('save-here', t('save_here'), 'outlined resolve', { attributes: `data-value="${escape(gone)}"` })}`;
+    ${gone === null ? '' : resolve('save-here', 'save_here', gone)}
+    ${trouble.key === question?.keys.at(-1) ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
 }
 
 /** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
@@ -3282,6 +3289,7 @@ const actions = {
 
   folder: (folder) => goTo(folder),
   'use-library': () => api('PUT', 'folder/usual'),
+  'scan-anyway': (question) => api('POST', 'scans/anyway', { question }),
   'save-here': (gone) => api('PUT', 'scans/waiting', { gone, folder: view.folder }),
   'scan-here': () => scanTo(view.folder),
   menu: () => (view.menu = !view.menu),

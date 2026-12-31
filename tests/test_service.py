@@ -153,6 +153,12 @@ def scan(app: Service, *args: str) -> None:
     wait(app)
 
 
+def go_on(app: Service) -> None:
+    """Scan although the app has asked, with the photo that is at the edge."""
+    app.scan_anyway(app.scanner_state()["question"]["id"])
+    wait(app)
+
+
 def troubles(app: Service) -> list[str]:
     return [trouble["key"] for trouble in app.scanner_state()["troubles"]]
 
@@ -1533,19 +1539,96 @@ def test_outlines_of_the_photos_that_were_found(app):
     seen = []
     app.scanner.on_line = lambda: seen.append(app.scanner_state()["outlines"])
     scan(app, "photo")
-    assert seen[0] == [] and [one["sides"] for one in seen[-1]] == [("left",), ()]
-    assert app.scanner_state()["outlines"] == seen[-1]
-    assert troubles(app) == ["at_the_edge"]
-    assert len(app.photos_state()["photos"]) == 2  # it does not keep anybody from scanning
+    assert seen[0] == [] and troubles(app) == ["at_the_edge"]
+    asked = app.scanner_state()["outlines"]
+    assert [one["sides"] for one in asked] == [("left",), ()]
+    seen.clear()
+    go_on(app)
+    assert all(outlines == asked for outlines in seen)
+    assert len(app.photos_state()["photos"]) == 2
     app.scanner.on_line = app.stop
     scan(app, "photo")
     assert app.scanner_state()["outlines"] == []
+
+
+def test_asks_before_a_photo_at_the_edge_is_scanned(app, monkeypatch):
+    whole = draw_photo(80, 60)
+    app.scanner.lay(whole, 0)
+    scan(app, "photo")
+    areas, read = [], app.scanner.scan
+    monkeypatch.setattr(
+        app.scanner, "scan", lambda area, *a, **k: (areas.append(area), read(area, *a, **k))[1]
+    )
+    states, emit = [], app.emit
+    app.emit = lambda event: (states.append(event), emit(event))
+    lay_together(app, (whole, 34, 100, 0))
+    scan(app, "scan", "foto-0001")
+    assert areas == [app.profile.glass] and len(state(app)["scans"]) == 1
+    assert troubles(app) == ["at_the_edge"] and app.scanner_state()["outlines"]
+    ends = [event for event in states if event.get("phase") in ("returning", "idle")]
+    assert ends[0]["failed"] and ends[0]["asks"] and not any(one.get("ready") for one in ends)
+
+    question = app.scanner_state()["question"]["id"]
+    app.scan_anyway(question)
+    app.scan_anyway(question)  # from another window
+    wait(app)
+    assert len(areas) == 2 and areas[1] != app.profile.glass  # without another search
+    [first, other] = state(app)["scans"]
+    assert not first.get("cut_off") and other["cut_off"]
+    assert not troubles(app) and not app.scanner_state()["question"]
+
+
+@pytest.mark.parametrize("reason", ["scan", "note", "folder", "photo", "scanner", "unplugged"])
+def test_a_question_does_not_outlive_what_it_is_about(app, monkeypatch, reason):
+    whole = draw_photo(80, 60)
+    app.scanner.lay(whole, 0)
+    scan(app, "photo")
+    app.new_folder("", "Album")
+    lay_together(app, (whole, 34, 100, 0))
+    scan(app, "scan", "foto-0001")
+    question = app.scanner_state()["question"]["id"]
+    app.scanner.follow_choice = lambda: None
+    if reason == "scan":
+        scan(app, "scan", "foto-0001")  # it still lies there
+        assert app.scanner_state()["question"]["id"] != question
+    elif reason == "note":
+        scan(app, "note", "foto-0001")  # is never asked about
+    elif reason == "folder":
+        app.scan_to("Album")
+    elif reason == "photo":
+        app.update_photo("foto-0001", "Garden")
+        app.show_photos()
+    elif reason == "scanner":
+        app.update_settings(app.settings.model_copy(update={"scanner": "other"}))
+    else:
+        monkeypatch.setattr(app.scanner, "is_ready", False)
+        app._on_change()
+        monkeypatch.setattr(app.scanner, "is_ready", True)
+    if reason != "scan":
+        assert not app.scanner_state()["question"] and not troubles(app)
+    app.scan_anyway(question)
+    assert app.scanner_state()["phase"] == "idle"
+    assert sum(len(photo["scans"]) for photo in app.photos_state("")["photos"]) == 1
+
+
+def test_a_scan_goes_on_after_the_carriage_is_back(app):
+    app.profile.return_seconds = 0.5
+    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
+    app.request(Request("auto"))
+    until(lambda: app.scanner_state()["question"], app.scanner_state)
+    until(lambda: app.scanner_state()["phase"] == "returning", app.scanner_state)
+    app.scan_anyway(app.scanner_state()["question"]["id"])
+    assert app.scanner_state()["queued"] and not troubles(app)
+    until(lambda: app.photos_state()["photos"], app.scanner_state)
+    wait(app)
+    assert state(app)["check"] == ["cut_off"]
 
 
 def test_a_photo_that_was_cut_off_is_marked(app):
     whole = draw_photo(80, 60)
     lay_together(app, (whole, 34, 100, 0))
     scan(app, "auto")
+    go_on(app)
     assert state(app)["check"] == ["cut_off"]
     width = state(app)["master"]["size_mm"][0]
     lay_together(app, (whole, 100, 100, 0))
@@ -1564,6 +1647,7 @@ def test_a_photo_that_was_cut_off_is_marked(app):
 def test_a_photo_that_was_cut_off_may_stay(app):
     lay_together(app, (draw_photo(80, 60), 34, 100, 0))
     scan(app, "photo")
+    go_on(app)
     before = images.read(app.library.folder / "foto-0001.tif")
     app.confirm("foto-0001", "cut_off")
     assert state(app)["check"] == []
@@ -1616,10 +1700,16 @@ def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
 
 
 def test_tells_if_photos_are_too_close(app):
-    lay_together(app, (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90))
+    close = (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90)
+    lay_together(app, *close)
     scan(app, "photo")
-    assert troubles(app) == ["too_close"]
-    assert len(app.photos_state()["photos"]) == 1
+    assert troubles(app) == ["too_close"] and not photos(app)
+    go_on(app)
+    assert len(photos(app)) == 1 and not troubles(app)
+    lay_together(app, *close, (draw_photo(80, 60), 34, 200, 0))
+    scan(app, "photo")
+    assert troubles(app) == ["too_close", "at_the_edge"]
+    assert app.scanner_state()["question"]["keys"] == troubles(app)
 
 
 def save_together(app: Service, name: str, *photos: tuple, turn: int = 90) -> np.ndarray:

@@ -52,7 +52,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
 - **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, also enlarged, and stop it if
-  something is wrong.
+  something is wrong. If a photo lies over the edge of the glass or two lie too close together, the
+  app asks before it scans them.
 - **Sound**: a short tone tells when you can place the next photo, another one that a scan has
   failed. You can turn it off.
 - **The folders are the library.** The app always shows what is in them, there is no database.

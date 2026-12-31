@@ -118,6 +118,10 @@ class MergeBody(NamesBody):
     taken: str | None = None  # the date that was shown for the photo
 
 
+class AnswerBody(BaseModel):
+    question: str
+
+
 class WaitingBody(BaseModel):
     gone: str
     folder: str
@@ -406,6 +410,12 @@ def _delete_folder(folder: str) -> None:
 @app.post("/api/scans", status_code=202)
 def _post_scan(body: ScanBody) -> None:
     service.request(ScanRequest(body.kind, body.photo, body.replace, body.folder))
+
+
+@app.post("/api/scans/anyway", status_code=202)
+def _post_anyway(body: AnswerBody) -> None:
+    """The scan that has asked goes on."""
+    service.scan_anyway(body.question)
 
 
 @app.put("/api/scans/note", status_code=204)

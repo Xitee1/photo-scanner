@@ -14,6 +14,7 @@
   "count_found": "{n} of {total} photos",
   "restart_app": "Mount it and restart the app.",
   "use_folder": "Use this folder",
+  "scan_anyway": "Scan anyway",
   "save_here": "Save here",
   "scan_here": "Scan to here",
   "destination": "New scans go to “{folder}”",

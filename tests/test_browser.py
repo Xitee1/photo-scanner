@@ -488,9 +488,29 @@ def test_a_filter_takes_photos_out_of_the_selection(app, page, album):
     expect(page.locator(".selection")).to_contain_text("1 selected")
 
 
+def test_asks_whether_a_photo_at_the_edge_is_scanned(app, page):
+    app.profile.return_seconds = 2
+    lay_together(app, (draw_photo(80, 60), 34, 100, 0))
+    side = page.locator("#side")
+    side.get_by_role("button", name="Scan", exact=True).click()
+    anyway = side.get_by_role("button", name="Scan anyway")
+    expect(anyway).to_be_visible()
+    expect(side.get_by_role("alert")).to_contain_text("A photo lies at the edge")
+    assert app.scanner_state()["phase"] == "returning"
+    expect(side.locator("[data-status]")).to_have_text("")  # and not that the next one can come
+    expect(side.locator(".live path")).not_to_have_count(0)
+    wait(app)
+    assert not photos(app)
+    anyway.click()
+    expect(anyway).to_have_count(0)
+    expect(tile(page, "foto-0001")).to_be_visible()
+    expect(side.get_by_role("alert")).to_have_count(0)
+
+
 def test_a_cut_off_photo_tells_why_it_is_to_be_checked(app, page):
     lay_together(app, (draw_photo(80, 60), 34, 100, 0))
     scan(page, app)
+    scan(page, app, "Scan anyway")
     page.get_by_role("button", name="To check (1)").click()
     expect(page.locator(".to-check")).to_have_text("Cut off")
     page.get_by_role("button", name="Edges are fine").click()
