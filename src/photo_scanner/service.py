@@ -203,6 +203,7 @@ class Service:
         self._seen: dict[str, NetworkScanner] = {}  # in the network just now, by their addresses
         self.profile: Profile | None = None  # of the scanner in use, or of the last one
         self._status: dict = {"phase": "idle"}
+        self._outlines: list[dict] = []  # of the photos that the search has found, in mm
         self._done = 0.0  # share of the lines that have arrived, from the search to the last scan
         self._stopping = False
         self._queued: Request | None = None
@@ -290,6 +291,7 @@ class Service:
             "reading": self.live.edge is not None,
             **self._status,
             "done": self._done,
+            "outlines": self._outlines,
         }
 
     @property
@@ -449,6 +451,7 @@ class Service:
             if self._status["phase"] != "idle":
                 raise RequestError("scanner_busy")
             self._current = request
+            self._outlines = []
             self.live.clear(self.profile.glass)
             self._done = 0.0
             self._set_status("searching", kind=request.kind)
@@ -494,6 +497,7 @@ class Service:
             self._message(error.key, **error.params)
         except ScanStopped:
             stopped, failed = True, False
+            self._outlines = []
             self.live.clear(self.profile.glass)
             self._message("stopped")
         except ScannerError as error:
@@ -584,8 +588,11 @@ class Service:
         prints = finding.find_photos(images.to_float(preview), self._preview_dpi)
         if not prints:
             raise RequestError("nothing_found")
+        self._outlines = [{"corners": one.corners, "sides": one.sides} for one in prints]
         if request.kind != "note" and any(one.is_unclear for one in prints):
             self._message("too_close")
+        if request.kind != "note" and any(one.sides for one in prints):
+            self._message("at_the_edge")
         margin, glass = self.settings.margin, self.profile.glass
         found = [one.area for one in prints]
         wanted = {

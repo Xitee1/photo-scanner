@@ -96,6 +96,23 @@ def test_tells_if_the_outline_is_not_clear(x, y, angle):
     assert [one.is_unclear for one in found] == [True]
 
 
+@pytest.mark.parametrize(
+    ("x", "y", "angle", "sides"),
+    [
+        (56, 41, 0, ()),  # the margin around it ends at the glass, that is all right
+        (45, 60, 0, ("left",)),
+        (80, 35, 2, ("top",)),
+        (170, 262, 0, ("right", "bottom")),
+    ],
+)
+def test_tells_if_a_photo_reaches_the_edge(x, y, angle, sides):
+    (found,) = finding.find_photos(lay_out((FIRST, x, y, angle)), 100)
+    assert found.sides == sides
+    if not sides:
+        first = found.area.left, found.area.top
+        assert np.min(found.corners, axis=0) == pytest.approx(first, abs=0.5)
+
+
 def test_margin_ends_in_the_middle():
     photo, below, beside = Area(20, 20, 50, 40), Area(22, 62, 50, 40), Area(76, 10, 40, 60)
     grown = finding.with_margin(photo, [below, beside], 5, GLASS)

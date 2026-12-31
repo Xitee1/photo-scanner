@@ -1161,6 +1161,20 @@ def test_streaks_of_a_photo_between_others(app):
     assert corrected.mean(axis=(0, 2)) == pytest.approx(clean.mean(axis=(0, 2)), rel=0.01)
 
 
+def test_outlines_of_the_photos_that_were_found(app):
+    lay_together(app, (draw_photo(), 28, 60, 0), (draw_photo(seed=7), 80, 150, 0))
+    seen = []
+    app.scanner.on_line = lambda: seen.append(app.scanner_state()["outlines"])
+    scan(app, "photo")
+    assert seen[0] == [] and [one["sides"] for one in seen[-1]] == [("left",), ()]
+    assert app.scanner_state()["outlines"] == seen[-1]
+    assert "at_the_edge" in [event["key"] for event in app.events]
+    assert len(app.photos_state()["photos"]) == 2  # it does not keep anybody from scanning
+    app.scanner.on_line = app.stop
+    scan(app, "photo")
+    assert app.scanner_state()["outlines"] == []
+
+
 def test_tells_if_photos_are_too_close(app):
     lay_together(app, (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90))
     scan(app, "photo")

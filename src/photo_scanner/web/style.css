@@ -703,6 +703,23 @@ input[type='range'] {
   width: 100%;
   height: 100%;
 }
+.live svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+}
+.live polygon,
+.live path {
+  stroke: #4250af;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.live path {
+  stroke: #ba1a1a;
+  stroke-width: 10; /* one half lies outside */
+}
 .live i {
   position: absolute;
   left: 0;

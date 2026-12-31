@@ -65,7 +65,8 @@ class Print:
 
     area: Area
     corners: tuple[tuple[float, float], ...]
-    is_unclear: bool = False
+    is_unclear: bool
+    sides: tuple[str, ...]  # of the glass that it reaches, more of it may lie outside
 
 
 def _odd(value: float) -> int:
@@ -466,12 +467,19 @@ def find_photos(preview: np.ndarray, dpi: float) -> list[Print]:
     prints = []
     for shape in find_shapes(inner, dpi):
         x, y, w, h = cv2.boundingRect(shape.contour)
+        room = {
+            "left": x,
+            "top": y,
+            "right": inner.shape[1] - x - w,
+            "bottom": inner.shape[0] - y - h,
+        }
         corners = (cv2.boxPoints(cv2.minAreaRect(shape.contour)) + trim) / px
         prints.append(
             Print(
                 Area((x + trim) / px, (y + trim) / px, w / px, h / px),
                 tuple((float(a), float(b)) for a, b in corners),
                 shape.is_unclear,
+                tuple(side for side, distance in room.items() if distance <= 1),
             )
         )
     return sorted(prints, key=lambda one: (one.area.left, one.area.top))

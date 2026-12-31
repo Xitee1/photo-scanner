@@ -183,6 +183,7 @@
   "message_described": "Eingetragen",
   "message_date_entered": "{name}: {date} vom Stempel auf der Rückseite eingetragen",
   "message_invalid_date": "Als Datum geht zum Beispiel 1965, 07.1965, 14.07.1965 oder 1960–1965.",
+  "message_at_the_edge": "Foto liegt am Rand",
   "message_too_close": "Zwei Fotos liegen zu nah beieinander.",
   "message_nothing_found": "Auf dem Glas liegt kein Foto.",
   "message_no_photo_yet": "Scanne zuerst ein Foto.",

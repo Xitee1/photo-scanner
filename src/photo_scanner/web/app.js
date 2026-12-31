@@ -434,7 +434,7 @@ const between = ([from, to]) =>
 const lives = Array.from({ length: 2 }, () => {
   const live = document.createElement('div');
   live.className = 'live';
-  live.innerHTML = '<canvas></canvas><i hidden></i>';
+  live.innerHTML = '<canvas></canvas><div></div><i hidden></i>';
   return live;
 });
 const LIVE_DPI = 100;
@@ -444,11 +444,13 @@ function showLive() {
   const { live: version, reading } = server.scanner;
   if (!reading) liveState.rested = version ?? 0; // lines of older pictures do not count
   const inDialog = $('#dialog [data-live]');
+  const marks = outlines(server.scanner.outlines ?? []);
   const places = inDialog ? [inDialog] : $$('[data-live]');
   lives.forEach((live, index) => {
-    const [canvas, line] = live.children;
+    const [canvas, found, line] = live.children;
     const place = version && places[index];
     if (!reading) line.hidden = true;
+    if (found.source !== marks) Object.assign(found, { innerHTML: marks, source: marks });
     if (!version) canvas.width = 0; // forgets the picture
     if (!place) live.remove();
     else if (live.parentElement !== place) place.replaceChildren(live);
@@ -458,6 +460,26 @@ function showLive() {
     return;
   }
   if (!liveState.isLoading && liveState.version !== version) loadLive();
+}
+
+/** Around every photo that was found, and in another colour where it reaches the edge. */
+function outlines(photos) {
+  if (!photos.length) return '';
+  const { width, height } = glass();
+  const shapes = photos.map(({ corners, sides }) => {
+    const [x, y] = [0, 1].map((axis) => corners.map((corner) => corner[axis]));
+    const [left, right] = [Math.max(0, Math.min(...x)), Math.min(width, Math.max(...x))];
+    const [top, bottom] = [Math.max(0, Math.min(...y)), Math.min(height, Math.max(...y))];
+    const lines = {
+      left: `M0 ${top}V${bottom}`,
+      right: `M${width} ${top}V${bottom}`,
+      top: `M${left} 0H${right}`,
+      bottom: `M${left} ${height}H${right}`,
+    };
+    return `<polygon points="${corners.join(' ')}" />
+      ${sides.map((side) => `<path d="${lines[side]}" />`).join('')}`;
+  });
+  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${shapes.join('')}</svg>`;
 }
 
 /** Picture and line change together once the next picture is ready. */
@@ -475,7 +497,7 @@ async function loadLive() {
   if (!picture) return setTimeout(showLive, 500); // the last lines have to be shown in any case
   const { image, version, rows, edge } = picture;
   for (const { children } of lives) {
-    const [canvas, line] = children;
+    const [canvas, , line] = children;
     if (canvas.width !== image.width || canvas.height !== rows)
       Object.assign(canvas, { width: image.width, height: rows });
     canvas.getContext('2d').drawImage(image, 0, 0);
