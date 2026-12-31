@@ -103,6 +103,7 @@ class ScanEntry(TypedDict, total=False):
     size_mm: list[float]
     dates: list[str]  # that were read on a note
     text: str  # that was read on a note, until somebody has taken or refused it
+    known_text: str  # the same after that, another photo may still want it
     written: list[int]  # bytes and time of the file when the master was made from it
     streaks: str  # if there is too little lid around the photo to measure them
 

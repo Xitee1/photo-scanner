@@ -91,7 +91,7 @@ from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
 log = logging.getLogger(__name__)
 
 # Details of a scan that the browser does not need
-HIDDEN = ("file", "capture", "streaks", "written")
+HIDDEN = ("file", "capture", "streaks", "written", "known_text")
 RETRY_SECONDS = 20  # until something is saved again that could not be saved
 CLEANING_SECONDS = 24 * 3600  # between two looks for what has been in the trash too long
 MASTER_OPTIONS = ("cut_border", "detect_turn", "remove_streaks", "even_light")
@@ -391,6 +391,10 @@ def _merging(sidecar: Sidecar) -> dict:
     return _described(sidecar) | marks
 
 
+def _dating(sidecar: Sidecar) -> dict[str, str]:
+    return {key: sidecar[key] for key in ("taken", "stamped") if sidecar.get(key)}
+
+
 def _set_taken(sidecar: Sidecar, taken: str) -> None:
     """A date that somebody has chosen, or none."""
     if taken != sidecar.get("taken", ""):
@@ -567,6 +571,18 @@ class Merged:
 
 
 @dataclass
+class MovedNote:
+    """What is needed to give a note back to the photo from which it came."""
+
+    photos: tuple[str, str]  # this one, and the one that has got the note
+    ids: tuple[str, str]
+    numbers: tuple[int, int]  # of the note, before and after
+    capture: str
+    texts: dict  # what was read on it, as it was then
+    dates: list[tuple[dict, dict]]  # of both photos, before and after
+
+
+@dataclass
 class View:
     """The photos of a folder, to show them or to choose one."""
 
@@ -681,6 +697,7 @@ class Service:
         self._tidied: set[str] = set()  # photos whose raw scans are being deleted
         self._erasing: set[str] = set()  # deletions that are being deleted forever
         self._merged: dict[str, Merged] = {}  # by undo keys
+        self._moved_notes: dict[str, MovedNote] = {}  # by undo keys
         # The folder to which photos were moved, and their ids and old names, by undo keys
         self._moves: dict[str, tuple[str, dict[str, str]]] = {}
         # Old and new names of folders and of deletions that went along with their photos
@@ -1002,6 +1019,8 @@ class Service:
         self._entered = {key: (follow(name), day) for key, (name, day) in self._entered.items()}
         self._assigned = {version: follow(name) for version, name in self._assigned.items()}
         self._left = {key: tuple(map(follow, names)) for key, names in self._left.items()}
+        for moved in self._moved_notes.values():
+            moved.photos = tuple(map(follow, moved.photos))
         for key, texts in self._described.items():
             self._described[key] = {follow(name): change for name, change in texts.items()}
         for key, crops in self._cropped.items():
@@ -2657,8 +2676,8 @@ class Service:
         photo = self._photo(name, calculating=True)
         sidecar = self.library.read_sidecar(photo)
         for entry in sidecar.get("note_scans", []):
-            if entry["file"] == file:
-                entry.pop("text", None)
+            if entry["file"] == file and "text" in entry:
+                entry["known_text"] = entry.pop("text")
         self._write([(photo, sidecar)])
         self.emit_photos()
 
@@ -3281,6 +3300,8 @@ class Service:
                 changed[new_name] = changed.pop(name)
         for key, names in self._left.items():
             self._left[key] = tuple(new_name if one == name else one for one in names)
+        for moved in self._moved_notes.values():
+            moved.photos = tuple(new_name if one == name else one for one in moved.photos)
 
     def update_settings(self, new: Settings) -> None:
         is_other = new.scanner != self.settings.scanner
@@ -3388,10 +3409,16 @@ class Service:
         self.emit_photos()
         return name
 
-    def _save_texts(self, changed: list[tuple[Photo, Sidecar, tuple]]) -> None:
-        """Photos that were read just now, their sidecars and the texts from before."""
+    def _save_texts(
+        self, changed: list[tuple[Photo, Sidecar, tuple]], *moves: tuple[Path, Path]
+    ) -> None:
+        """Photos that were read just now, their sidecars and the texts from before. The ``moves``
+        of files belong to it."""
         times = list(at_once(lambda one: self._tell_time(*one), changed))
-        self._write([(photo, sidecar) for photo, sidecar, _ in changed])
+        with self._change() as change:
+            for old, new in moves:
+                change.move(old, new)
+            self._put_sidecars(change, [(photo, sidecar) for photo, sidecar, _ in changed])
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
         before = list(at_once(lambda one: self._touch(*one), touched))
         for (photo, _), time_before in zip(touched, before, strict=True):
@@ -4015,6 +4042,9 @@ class Service:
                 return
             if key in self._merged:
                 self._take_apart(key)
+                return
+            if key in self._moved_notes:
+                self._return_note(key)
                 return
             key = self._key_now(key)
             details = self._deleted(key)
@@ -4809,7 +4839,7 @@ class Service:
         sidecar = self.library.read_sidecar(photo)
         entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
         entry = entries.pop(file, None) or {"dpi": self._dpi_of(path)}
-        for read in ("dates", "text"):
+        for read in ("dates", "text", "known_text"):
             entry.pop(read, None)
         new_name = self.library.free_name(self._next_name(folder_of(name)))
         new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
@@ -4824,6 +4854,117 @@ class Service:
             self._put_sidecar(change, photo, sidecar)
         self._ask_rebuild(new_name)
         self._message("split", file=self.library.name(path), name=new_name)
+        self.emit_photos()
+
+    # --- Notes that belong to another photo --------------------------------------------
+
+    @_alone
+    def move_note(
+        self, name: str, file: str, target: str, shown: dict[str, str] | None = None
+    ) -> str:
+        """Give a scanned note to another photo in the folder. Returns the new name of its file.
+
+        ``shown`` are the versions of both photos that somebody has seen.
+        """
+        if target == name or folder_of(target) != folder_of(name):
+            raise RequestError("unknown_photo", name=target)
+        photos = self._photos([name, target], calculating=[name, target])
+        self._check_shown(photos, shown)
+        number = next((n for n, path in photos[0].notes.items() if path.name == file), None)
+        if number is None:
+            raise RequestError("unknown_photo", name=file)
+        if photos[0].notes[number] in self._unsaved:
+            raise RequestError("photo_busy", name=name)
+        sidecars = [self.library.read_sidecar(photo) for photo in photos]
+        ids = tuple(map(_identify, sidecars))
+        entries = {entry["file"]: entry for entry in sidecars[0].get("note_scans", [])}
+        entry = entries.get(file, {})
+        texts = {key: entry[key] for key in ("text", "known_text") if key in entry}
+        before = list(map(_dating, sidecars))
+        place = self._carry_note(
+            photos, sidecars, number, self.library.next_number(photos[1].notes)
+        )
+        dates = list(zip(before, map(_dating, sidecars), strict=True))
+        numbers = number, _number(place.name)
+        key = f"note-{uuid4().hex}"
+        self._moved_notes[key] = MovedNote(
+            (name, target), ids, numbers, _capture({**entry, "file": ""}), texts, dates
+        )
+        self._message("note_moved", key, name=target)
+        self.emit_photos()
+        return place.name
+
+    def _carry_note(
+        self,
+        photos: list[Photo],
+        sidecars: list[Sidecar],
+        number: int,
+        new_number: int,
+        settle: Callable[[], None] = lambda: None,
+    ) -> Path:
+        """Move a note from the first photo to the second one, with what was read on it.
+
+        A date that the app has entered because of this note goes along, by the same rules as if the
+        note was scanned just now. ``settle`` may still change the sidecars before they are saved.
+        """
+        (photo, target), (sidecar, other) = photos, sidecars
+        before, path = list(map(_texts, sidecars)), photo.notes[number]
+        start = f"{title_of(target.name)}-note"
+        place = self._free_place(path.with_name(f"{start}-{new_number}{path.suffix}"))
+        entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
+        entry = entries.pop(path.name, None)
+        sidecar["note_scans"] = list(entries.values())
+        if entry is not None:
+            entry["file"] = place.name
+            if "known_text" in entry:  # nobody has taken or refused it for this photo
+                entry.setdefault("text", entry.pop("known_text"))
+            notes = [*other.get("note_scans", []), entry]
+            other["note_scans"] = sorted(notes, key=lambda one: _number(one["file"]))
+            day = sidecar.get("taken")
+            is_entered = day and day == sidecar.get("stamped") and day in entry.get("dates", [])[:1]
+            if is_entered and not any(day in one.get("dates", []) for one in entries.values()):
+                _set_taken(sidecar, "")
+                if _suggested(other) == [day] and not other.get("taken"):
+                    other.update(taken=day, stamped=day)
+        settle()
+        self._save_texts(list(zip(photos, sidecars, before, strict=True)), (path, place))
+        return place
+
+    def _return_note(self, key: str) -> None:
+        """Undo that a note was moved. What somebody has entered since stays."""
+        moved = self._moved_notes[key]
+        names, (number, new_number) = moved.photos, moved.numbers
+        if folder_of(names[0]) != folder_of(names[1]) or None in self._there(names).values():
+            raise RequestError("cannot_undo")
+        photo, target = self._photos(names, calculating=names)
+        sidecar, other = map(self.library.read_sidecar, (photo, target))
+        path = target.notes.get(new_number)
+        entries = {entry["file"]: entry for entry in other.get("note_scans", [])}
+        entry = entries.get(path.name, {}) if path else {}
+        is_same = path and _capture({**entry, "file": ""}) == moved.capture
+        if not is_same or (sidecar.get("id"), other.get("id")) != moved.ids:
+            raise RequestError("cannot_undo")
+        if number in photo.notes:
+            number = self.library.next_number(photo.notes)
+        dates = [
+            was if _dating(one) == then != was else None
+            for one, (was, then) in zip((sidecar, other), moved.dates, strict=True)
+        ]
+
+        def settle() -> None:
+            """Everything that nobody has changed is as it was."""
+            if moved.texts:
+                for text in ("text", "known_text"):
+                    entry.pop(text, None)
+                entry.update(moved.texts)
+            for one, was in zip((sidecar, other), dates, strict=True):
+                if was is not None:
+                    one.pop("stamped", None)
+                    one.update({"taken": "", **was})
+
+        self._carry_note([target, photo], [other, sidecar], new_number, number, settle)
+        del self._moved_notes[key]
+        self._message("undone")
         self.emit_photos()
 
     # --- Several photos in one scan ----------------------------------------------------

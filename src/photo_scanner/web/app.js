@@ -22,6 +22,7 @@ const server = {
 const view = {
   folder: null, // the open one, '' is the first of all and null leaves the choice to the app
   photo: null, // name of the open photo, null shows the overview
+  moved: null, // a note that will be opened at its new photo
   order: [], // the names that the arrows follow, as they were when the first photo was opened
   file: null, // open scan or note, null shows the master
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
@@ -74,7 +75,8 @@ const asShown = (names) => {
   const photos = server.photos.filter(({ name }) => names.includes(name));
   return Object.fromEntries(photos.map(({ name, version }) => [name, version]));
 };
-const currentPhoto = () => server.photos.find((photo) => photo.name === view.photo);
+const findPhoto = (name) => server.photos.find((photo) => photo.name === name);
+const currentPhoto = () => findPhoto(view.photo);
 const findFile = (photo, file) =>
   [...photo.scans, ...photo.notes].find((entry) => entry.file === file);
 const isRunning = () => ['searching', 'scanning'].includes(server.scanner.phase);
@@ -135,6 +137,7 @@ const WORK = {
   split: () => ({ names: [view.photo], text: 'saving' }),
   merge: () => ({ names: shownPhotos(), text: 'combining' }),
   move: () => ({ names: shownPhotos(), text: 'moving' }),
+  'move-note': () => ({ names: [view.dialog.photo], text: 'moving' }),
   'delete-photos': () => ({ names: shownPhotos(), text: 'deleting' }),
   'delete-raws': () => ({ names: shownPhotos(), text: 'deleting_raws', isLasting: true }),
   'delete-folder': () => ({ text: 'deleting' }),
@@ -701,6 +704,7 @@ function receive({ type, ...data }) {
     loaded = true;
     stopWaiting();
     if (view.trash) loadTrash();
+    openMovedNote();
     endTasks();
     render();
     if (view.edit?.hasFailed) {
@@ -1768,6 +1772,58 @@ function moveDialog({ names, folder, folders }) {
       })}</div></div>`;
 }
 
+const MANY = 12; // photos, with more of them there is a search
+
+/** The photos that may get a note. Those that were scanned together with its own one come first. */
+function noteTargets({ photo: name, search }) {
+  // Without its raw scans a photo still knows the first one.
+  const runsOf = (photo) => [photo, ...photo.scans].map(({ scanned }) => scanned).filter(Boolean);
+  const own = findPhoto(name);
+  const runs = new Set(own && runsOf(own));
+  const isNear = (photo) => runsOf(photo).some((run) => runs.has(run));
+  const words = search.toLowerCase().split(/\s+/);
+  const hasWords = (photo) => words.every((word) => titleOf(photo.name).toLowerCase().includes(word));
+  const others = server.photos.filter((photo) => photo.name !== name);
+  const found = others.filter(hasWords);
+  const photos = [...found.filter(isNear), ...found.filter((photo) => !isNear(photo))];
+  return { photos, isMany: others.length > MANY };
+}
+
+/** Choose the photo that gets a note. */
+function moveNoteDialog(dialog) {
+  const { photos, isMany } = noteTargets(dialog);
+  const search = `<label class="search">${icon('search')}
+    <input name="search" value="${escape(dialog.search)}" aria-label="${t('search')}"
+      placeholder="${t('search')}" autocomplete="off" /></label>`;
+  const choice = ({ name, master, scans }) => {
+    const shown = master ?? scans[0];
+    const title = escape(titleOf(name));
+    return `<button class="candidate" data-action="choose-photo" data-value="${escape(name)}"
+      title="${title}" aria-pressed="${name === dialog.to}">
+      <div>${shown ? previewImage(shown, 'loading="lazy"') : ''}</div>
+      <span class="caption">${title}</span></button>`;
+  };
+  return `<div class="dialog move" role="dialog" tabindex="-1" aria-label="${t('move_note')}">
+    <h2>${t('move_note')}</h2>${isMany ? search : ''}
+    <div class="candidates" data-scroll="candidates">${photos.map(choice).join('')}</div>
+    ${photos.length ? '' : `<p class="caption">${t('not_found')}</p>`}
+    <div class="actions">${button('close-dialog', t('cancel'), 'text')}
+      ${button('move-note', t('move'), 'filled', {
+        reason: photos.some(({ name }) => name === dialog.to) ? '' : t('choose_photo'),
+      })}</div></div>`;
+}
+
+/** The answer and the photos may come in any order. */
+function openMovedNote() {
+  if (!view.moved) return;
+  const { from, to, file } = view.moved;
+  const photo = findPhoto(to);
+  const isWanted = view.photo === from && !view.edit && !view.dialog;
+  if (isWanted && !(photo && findFile(photo, file))) return;
+  view.moved = null;
+  if (isWanted) open(to, file);
+}
+
 /** Show the folders in a folder, to choose one of them. */
 async function browse(dialog, folder) {
   const found = await api('GET', `folders?${new URLSearchParams({ folder })}`);
@@ -2097,6 +2153,7 @@ function viewer(photo) {
       : '';
   // What is there for every picture is on the right, so that it always keeps its place.
   const tools = `${confirm}${checkDate}${canSeparate ? iconButton('separate', 'separate', t('separate'), '', locked) : ''}
+    ${isNote && server.photos.length > 1 ? iconButton('ask-move-note', 'moveNote', t('move_note'), '', locked) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), '', locked) : ''}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), '', lockedRaws) : ''}
     ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), '', lockedRaws) : ''}
@@ -3740,6 +3797,7 @@ function renderDialog() {
     sidecar: sidecarDialog,
     folder: folderDialog,
     move: moveDialog,
+    note: moveNoteDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
   showProgress();
@@ -4332,6 +4390,24 @@ const actions = {
     if (done !== undefined) view.selection.clear();
     return done;
   },
+  'ask-move-note'() {
+    const { photo, file } = view;
+    view.dialog = { kind: 'note', photo, file, photos: asShown([photo]), to: null, search: '' };
+  },
+  'choose-photo'(to) {
+    const { dialog } = view;
+    const { [dialog.photo]: version } = dialog.photos;
+    Object.assign(dialog, { to, photos: { [dialog.photo]: version, ...asShown([to]) } });
+  },
+  async 'move-note'() {
+    const { photo: from, file, to, photos } = view.dialog;
+    view.dialog = null;
+    const done = await api('POST', `${photoPath(from)}/move_note`, { file, to, photos });
+    if (!done) return done;
+    view.moved = { from, to, file: done.file };
+    openMovedNote();
+    return done;
+  },
   'ask-merge'() {
     const names = [...view.selection].sort();
     const title = t('merge_title', { n: names.length, name: whole(titleOf(names[0])) });
@@ -4757,6 +4833,9 @@ document.addEventListener('input', ({ target }) => {
   } else if (target.name === 'tag') {
     finishTags(target);
     suggestTags(target);
+  } else if (view.dialog?.kind === 'note') {
+    view.dialog.search = target.value;
+    renderDialog();
   } else if (['describe', 'network', 'folder'].includes(view.dialog?.kind)) {
     view.dialog[target.name] = target.value;
     showReplaced();

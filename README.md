@@ -47,6 +47,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   text as the description and sort the photo by its date.
 - **Reads the back**: the date that the photo lab has stamped on it is entered by itself, anything
   less certain is suggested. A text that is easy to read is suggested as the note.
+- **Move a scanned note** to another photo, for example after you have separated two photos. The date
+  that was read on it goes along.
 - **Folders for albums**: open a folder or make a new one, and new scans go there. In every folder the
   photos begin with number 1. Selected photos can be moved to another folder. Folders can be renamed,
   and deleted if they are empty.

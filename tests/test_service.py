@@ -1295,6 +1295,150 @@ def test_text_from_the_back(app):
     assert "text" not in state(app)["notes"][0]
 
 
+def both(app: Service) -> dict[str, tuple]:
+    """Everything that the sidecars say about the dates and notes of two photos."""
+    result = {}
+    for name, photo in app.library.photos().items():
+        sidecar = app.library.read_sidecar(photo)
+        notes = sidecar.get("note_scans", [])
+        dates = [sidecar.get(key, "") for key in ("taken", "stamped", "note")]
+        files = {path.name: images.digest(path) for path in photo.notes.values()}
+        result[name] = dates, notes, files, sidecar.get("dismissed", [])
+    return result
+
+
+@pytest.fixture
+def pair(app):
+    """Two photos with a note each, a date and a text were read on that of the first one."""
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    scan(app, "note", "foto-0002")
+    name = "foto-0001-note-1.tif"
+    app._being_read[name] = being_read(app, name)
+    app._on_back(name, Reading(["1996-04"], True, "At the lake"))
+    return app
+
+
+def move_note(app: Service, source: str = "foto-0001", target: str = "foto-0002") -> str:
+    versions = {one["name"]: one["version"] for one in app.photos_state()["photos"]}
+    file = next(iter(app.library.photo(source).notes.values())).name
+    file = app.move_note(source, file, target, versions)
+    assert app.events[-1]["key"] == "note_moved" and app.events[-1]["params"] == {"name": target}
+    return file
+
+
+def test_a_note_goes_to_another_photo_with_its_date(pair):
+    app, before = pair, both(pair)
+    entry = before["foto-0001"][1][0]
+    assert move_note(app) == "foto-0002-note-2.tif"
+    now = both(app)
+    assert now["foto-0001"][:3] == (["", "", ""], [], {})
+    assert now["foto-0002"][0] == ["1996-04", "1996-04", ""]
+    assert now["foto-0002"][1][1] == {**entry, "file": "foto-0002-note-2.tif"}
+    assert [*now["foto-0002"][2].values()][1:] == [*before["foto-0001"][2].values()]
+    key = last_undo(app)
+    app.undo(key)
+    assert both(app) == before
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(key)
+
+
+@pytest.mark.parametrize("target", ["dated", "refused", "other note"])
+def test_the_date_of_a_moved_note_is_only_suggested(pair, target):
+    app = pair
+    if target == "dated":
+        app.update_photo("foto-0002", taken="1990")
+    elif target == "refused":
+        app.dismiss_date("foto-0002", "1996-04")
+    else:
+        answer(app, "foto-0002-note-1.tif", "1998-05", sure=False)
+    before = both(app)
+    move_note(app)
+    first, second = app.photos_state()["photos"]
+    assert first["taken"] == "" and second["taken"] == ("1990" if target == "dated" else "")
+    days = {"dated": ["1996-04"], "refused": [], "other note": ["1998-05", "1996-04"]}[target]
+    assert second["suggested"] == days and not second["stamped"]
+    app.undo(last_undo(app))
+    assert both(app) == before
+
+
+def test_what_somebody_has_entered_stays_when_a_note_is_moved(pair):
+    app = pair
+    app.update_photo("foto-0001", taken="1995", note="At the lake with Anna")
+    app.dismiss_text("foto-0001", "foto-0001-note-1.tif")
+    before = both(app)
+    move_note(app)
+    first, second = app.photos_state()["photos"]
+    assert (first["taken"], first["note"]) == ("1995", "At the lake with Anna")
+    assert (second["taken"], second["suggested"], second["note"]) == ("", ["1996-04"], "")
+    assert second["notes"][1]["text"] == "At the lake"  # suggested again
+    app.update_photo("foto-0002", taken="1996-04-12")
+    app.undo(last_undo(app))
+    first, second = app.photos_state()["photos"]
+    assert "text" not in first["notes"][0] and second["taken"] == "1996-04-12"
+    assert both(app)["foto-0001"] == before["foto-0001"]
+
+
+def test_a_note_is_read_after_it_was_moved(app):
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    app._being_read["mark"] = being_read(app, "foto-0001-note-1.tif")
+    move_note(app)
+    key = last_undo(app)
+    app._on_back("mark", Reading(["1996-04"], True, "Anna"))
+    assert [one["taken"] for one in app.photos_state()["photos"]] == ["", "1996-04"]
+    app.update_photo("foto-0002", "Rome")  # it is found by its new name
+    app.undo(key)
+    photos = {one["name"]: one for one in app.photos_state()["photos"]}
+    assert photos["foto-0001"]["taken"] == "1996-04" and photos["Rome"]["taken"] == ""
+    assert photos["foto-0001"]["notes"][0]["text"] == "Anna" and not photos["Rome"]["notes"]
+
+
+def test_a_moved_note_can_be_changed_like_any_other(pair):
+    app = pair
+    file = move_note(app)
+    key = last_undo(app)
+    app.delete_file("foto-0002", file)
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(key)  # it is in the trash
+    app.undo(last_undo(app))
+    assert file in both(app)["foto-0002"][2]
+    app.new_folder("", "Oma")
+    app.move(["foto-0002"], "Oma")
+    with pytest.raises(RequestError, match="cannot_undo"):
+        app.undo(key)
+    app.undo(last_undo(app))
+    app.split("foto-0002", file)
+    wait(app)
+    assert len(app.library.photo("foto-0003").scans) == 1
+    move_note(app, "foto-0002", "foto-0001")
+    app.merge(["foto-0001", "foto-0002"])
+    wait(app)
+    app.undo(last_undo(app))
+    wait(app)
+    assert [len(one["notes"]) for one in app.photos_state()["photos"]] == [1, 0, 0]
+
+
+def test_a_note_is_not_moved_if_it_is_another_one(pair):
+    app = pair
+    versions = {one["name"]: one["version"] for one in app.photos_state()["photos"]}
+    scan(app, "note", "foto-0002")  # in another window
+    before = both(app)
+    for file, target, shown, reason in (
+        ("foto-0001-note-1.tif", "foto-0002", versions, "changed_meanwhile"),
+        ("foto-0001-note-2.tif", "foto-0002", None, "unknown_photo"),
+        ("foto-0001-note-1.tif", "foto-0001", None, "unknown_photo"),
+        ("foto-0001-note-1.tif", "Oma/foto-0001", None, "unknown_photo"),
+    ):
+        with pytest.raises(RequestError, match=reason):
+            app.move_note("foto-0001", file, target, shown)
+    assert both(app) == before
+
+
 def test_photo_is_renamed_while_its_back_is_read(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

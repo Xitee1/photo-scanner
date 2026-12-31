@@ -1,6 +1,7 @@
 """One can always see whether something is going on, one test for each way to show it."""
 
 import contextlib
+import os
 import threading
 from collections.abc import Iterator
 
@@ -112,6 +113,44 @@ def test_a_message_shows_what_has_no_other_place(app, page, gate, monkeypatch):
     gate.open()
     expect(tile(page, "foto-0001")).to_be_visible()
     expect(progress(page)).to_have_count(0)
+
+
+def test_a_note_is_moved_to_another_photo(app, page, gate, monkeypatch):
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 2)
+        scan(app, "photo")
+    scan(app, "note", "foto-0001")
+    for number in range(3, 16):
+        os.utime(put(app, f"foto-{number:04}", number), (10**9, 10**9))
+    together = photos(app)["foto-0001"]["scans"][0]["scanned"]
+    entry = {"file": "foto-0009-1.tif", "scanned": together, "position_mm": [9, 9]}
+    app.library.write_sidecar("foto-0009", {"scans": [entry]})
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Note 1").click()
+    page.get_by_role("button", name="Move to another photo").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.locator(".candidate")).to_have_count(14)
+    expect(dialog.locator(".candidate").first).to_have_text("foto-0009")  # was scanned with it
+    move = dialog.get_by_role("button", name="Move", exact=True)
+    expect(move).to_be_disabled()
+    page.keyboard.press("Tab")
+    page.keyboard.type("0002")
+    expect(dialog.locator(".candidate")).to_have_text(["foto-0002"])
+    dialog.get_by_role("button", name="foto-0002").click()
+    gate.hold(monkeypatch, app, "move_note")
+    move.click()
+    busy = page.locator(".stage .busy:not(.waiting)")
+    expect(busy).to_have_text("Moving")
+    gate.open()
+    expect(page.locator(".toolbar b")).to_have_text("foto-0002-note-1.tif")
+    expect(busy.filter(has_text="Moving")).to_have_count(0)
+    message = page.locator("#snackbar")
+    expect(message).to_contain_text("Note moved to foto-0002")
+    message.get_by_role("button", name="Undo").click()
+    expect(page.locator(".toolbar b")).to_have_text("foto-0002.tif")
+    until(lambda: photos(app)["foto-0001"]["notes"])
+    assert not photos(app)["foto-0002"]["notes"]
 
 
 def test_texts_tell_when_they_are_saved(app, page, gate, monkeypatch):

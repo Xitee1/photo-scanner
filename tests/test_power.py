@@ -81,6 +81,8 @@ CHANGES = {
     "delete photos": only(lambda app: app.delete_photos(["a", "b"])),
     "delete a scan": only(lambda app: app.delete_file("a", "a-1.tif")),
     "delete a note": only(lambda app: app.delete_file("a", "a-note-1.tif")),
+    "move a note": only(lambda app: app.move_note("a", "a-note-1.tif", "b")),
+    "return a note": undone(lambda app: app.move_note("a", "a-note-1.tif", "b")),
     "split": only(lambda app: app.split("a", "a-2.tif")),
     "merge": only(lambda app: app.merge(["a", "b"])),
     "take apart": undone(lambda app: app.merge(["a", "b"])),

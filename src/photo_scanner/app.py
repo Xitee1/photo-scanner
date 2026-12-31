@@ -129,6 +129,11 @@ class SplitBody(BaseModel):
     file: str
 
 
+class MoveNoteBody(ShownBody):
+    file: str
+    to: str
+
+
 class SeparateBody(SplitBody):
     # Two points on this version of the file, if somebody has drawn a line between the photos
     line: list[Annotated[float, Field(ge=0, le=1)]] | None = Field(None, min_length=4, max_length=4)
@@ -644,6 +649,11 @@ def _post_merge(body: MergeBody) -> None:
 @app.post("/api/photos/{name:path}/split", status_code=202)
 def _post_split(name: str, body: SplitBody) -> None:
     service.split(name, body.file)
+
+
+@app.post("/api/photos/{name:path}/move_note")
+def _post_move_note(name: str, body: MoveNoteBody) -> dict:
+    return {"file": service.move_note(name, body.file, body.to, body.photos)}
 
 
 @app.put("/api/photos/{name:path}/confirmed/{reason}", status_code=204)

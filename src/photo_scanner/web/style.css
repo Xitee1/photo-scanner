@@ -2300,6 +2300,49 @@ img.missing {
 .move .folder {
   background: var(--surface-low);
 }
+.move .search {
+  flex: none;
+  margin: 0 0 12px;
+  background: var(--surface-low);
+}
+.move .candidates {
+  flex: 0 1 380px;
+  min-height: 120px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  align-content: start;
+  gap: 8px;
+}
+.candidate {
+  min-width: 0;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-low);
+}
+.candidate > div {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 84px;
+}
+.candidate img {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 84px;
+  object-fit: contain;
+}
+.candidate .caption {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.candidate[aria-pressed='true'] {
+  background: var(--secondary);
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
 .dialog .scanners {
   list-style: none;
   margin: 0;
