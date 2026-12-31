@@ -241,6 +241,40 @@ def test_tags_are_typed_while_others_are_saved(app, page, pause):
     expect(details.locator(".chip")).to_have_text(wanted)
 
 
+def test_no_tag_is_lost_if_the_app_answers_late(app, page, monkeypatch):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    go_on, asked, update = threading.Semaphore(0), [], app.update_photo
+
+    def late(*args: object, **change: object) -> str:
+        asked.append(change)
+        assert go_on.acquire(timeout=20)
+        return update(*args, **change)
+
+    monkeypatch.setattr(app, "update_photo", late)
+    field = page.locator(".details").get_by_role("textbox", name="Tags")
+    field.click()
+    chips = page.locator(".details .chip")
+    for number, tag in enumerate(["Oma", "Rome", "Lake"], 1):
+        page.keyboard.type(tag)
+        page.keyboard.press("Enter")
+        expect(chips).to_have_count(number)
+        app.emit_photos()  # it does not know the new tag yet
+        page.wait_for_timeout(300)
+        expect(chips).to_have_count(number)
+    page.get_by_role("button", name="Remove Rome").click()
+    for _ in range(4):
+        go_on.release()
+    wanted = ["Oma", "Lake"]
+    until(lambda: len(asked) == 4 and photos(app)["foto-0001"]["tags"] == wanted, "a tag is lost")
+    expect(chips).to_have_text(wanted)
+    app.update_photo = update
+    app.update_photo("foto-0001", tags=["Other"])  # in another window
+    expect(chips).to_have_text(["Other"])
+
+
 @pytest.mark.parametrize("name", ["Name", "Taken", "Note"])
 def test_a_text_is_typed_while_something_else_changes(app, page, name):
     put(app, "foto-0001")

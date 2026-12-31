@@ -135,11 +135,34 @@ let saving = Promise.resolve();
 let unsaved = 0; // changes that the app does not have yet
 const savePhoto = (name, change, onError) => {
   unsaved += 1;
-  const photo = server.photos.find((other) => other.name === name);
-  if (photo && 'note' in change) photo.note = change.note; // it is still there after a look at others
+  const known = entered.get(name) ?? { open: 0 };
+  known.open += 1;
+  for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
+  entered.set(name, known);
+  showEntered();
   saving = saving.catch(() => {}).then(() => sendChange(name, change, onError));
-  return saving.finally(() => (unsaved -= 1));
+  return saving
+    .then((saved) => {
+      if (saved !== undefined) return saved;
+      for (const key of Object.keys(change)) if (known[key] === change[key]) delete known[key];
+    })
+    .finally(() => {
+      known.open -= 1;
+      unsaved -= 1;
+    });
 };
+
+/**
+ * Notes and tags by the names of their photos, as long as the app does not have all of them. What it
+ * tells meanwhile may be older, and the next tag must not be added to that.
+ */
+const entered = new Map();
+function showEntered() {
+  for (const [name, { open, ...change }] of entered) {
+    const photo = server.photos.find((other) => other.name === name);
+    if (photo) Object.assign(photo, change);
+  }
+}
 
 /** Nothing that was typed gets lost while the app cannot be reached. */
 async function sendChange(name, change, onError) {
@@ -238,6 +261,8 @@ function receive({ type, ...data }) {
     const hadPending = server.pending.length > 0;
     sortFolders(data.folders);
     Object.assign(server, data);
+    showEntered();
+    for (const [name, { open }] of entered) if (!open) entered.delete(name);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
     if (before) showNewFile(before);
@@ -2529,19 +2554,17 @@ const tagField = (tags) => `<div class="field tags"><span id="tags-label">${t('t
 const chosenTags = () => (view.dialog ?? currentPhoto()).tags;
 const sameTag = (a) => (b) => a.toLowerCase() === b.toLowerCase();
 
-let savingTags = Promise.resolve();
 function setTags(tags) {
   if (view.dialog) {
     view.dialog.tags = tags;
     return render();
   }
-  const photo = currentPhoto();
-  const before = photo.tags;
-  photo.tags = tags; // shown at once, saved one after the other
+  const { name, tags: before } = currentPhoto();
+  const saved = savePhoto(name, { tags }); // shown at once, saved one after the other
   render();
-  savingTags = savingTags.then(async () => {
-    const saved = await savePhoto(photo.name, { tags });
-    if (saved === undefined) photo.tags = before;
+  saved.then((result) => {
+    const photo = server.photos.find((other) => other.name === name);
+    if (result === undefined && photo?.tags === tags) photo.tags = before;
     render();
   });
 }
