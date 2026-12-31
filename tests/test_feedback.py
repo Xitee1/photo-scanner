@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import pytest
 from playwright.sync_api import Page, expect
 
-from photo_scanner import export
+from photo_scanner import export, service
 from photo_scanner.backs import NOTHING
 from photo_scanner.service import RequestError
 from tests import test_browser as browsing
@@ -192,3 +192,17 @@ def test_an_action_that_was_lost_is_named(app, page):
     page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
     expect(page.locator("#snackbar")).to_contain_text("“Delete”")
     assert "foto-0001" in photos(app)
+
+
+def test_the_scan_tells_that_it_compares(app, page, gate, monkeypatch):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    monkeypatch.setattr(service, "COMPARING_SECONDS", 60)
+    gate.hold(monkeypatch, app, "_compare")
+    side = page.locator("#side")
+    side.get_by_role("button", name="Scan", exact=True).click()
+    expect(side.locator("[data-status]")).to_have_text("Comparing with earlier scans")
+    expect(side.locator("[data-progress]")).to_contain_class("endless")
+    gate.open()
+    expect(side.get_by_role("alert")).to_contain_text("foto-0001 is already scanned like this")
+    expect(side.locator("[data-progress]")).not_to_contain_class("endless")

@@ -389,6 +389,7 @@
   "quoted": "„{name}“",
   "lost": "Die Verbindung zur App war unterbrochen. Vielleicht hat das nicht geklappt: {names}",
   "separating": "Fotos werden getrennt",
+  "comparing": "Wird mit früheren Scans verglichen",
   "waits": "Wartet auf das Netzlaufwerk",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",

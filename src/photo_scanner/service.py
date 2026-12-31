@@ -1852,6 +1852,7 @@ class Service:
         The carriage moves back meanwhile. If this takes longer, the scan goes on without it.
         """
         end = time.monotonic() + COMPARING_SECONDS
+        self._set_status("searching", kind=request.kind, comparing=True)
         job = self._comparing.submit(self._compare, request, seen, end)
         try:
             while not self._stopping:

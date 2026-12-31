@@ -389,6 +389,7 @@
   "quoted": "“{name}”",
   "lost": "The connection to the app was lost. This may not have worked: {names}",
   "separating": "Separating the photos",
+  "comparing": "Comparing with earlier scans",
   "waits": "Waiting for the network drive",
   "stop": "Stop",
   "stopping": "Stopping",

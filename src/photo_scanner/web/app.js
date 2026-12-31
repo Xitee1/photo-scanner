@@ -1128,6 +1128,7 @@ function destination() {
 
 function showProgress() {
   const { phase, done = 0, kind, photos, queued, stopped, failed, stopping, stuck } = server.scanner;
+  const isComparing = lasts('comparing', Boolean(server.scanner.comparing && !stopping));
   const percent = isRunning() ? Math.min(99, Math.floor(done * 100)) : 0;
   const isDone = phase === 'returning' && !stopped && !failed; // every photo is scanned
   const key =
@@ -1135,7 +1136,9 @@ function showProgress() {
   const withPercent = (text) => `${text}, ${percent} %`;
   const phases = {
     idle: '',
-    searching: withPercent(t(kind === 'setup' ? 'scanning_sheet' : 'searching')),
+    searching: isComparing
+      ? t('comparing')
+      : withPercent(t(kind === 'setup' ? 'scanning_sheet' : 'searching')),
     scanning: withPercent(t(key, { n: photos })),
     returning: queued ? t('queued') : isDone ? t('returning') : '',
   };
@@ -1144,7 +1147,8 @@ function showProgress() {
     element.textContent = stuck && isRunning() && element.closest('#dialog') ? t('stuck') : text;
   for (const bar of $$('[data-progress]')) {
     bar.hidden = !text;
-    bar.firstChild.style.width = `${isDone ? 100 : percent}%`;
+    bar.classList.toggle('endless', isComparing); // nobody knows how long it takes
+    bar.firstChild.style.width = isComparing ? '' : `${isDone ? 100 : percent}%`;
   }
 }
 
