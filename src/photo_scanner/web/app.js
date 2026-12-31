@@ -344,6 +344,9 @@ function isPressed() {
   return true;
 }
 
+// Chromium takes the removal of a field for leaving it, and nothing must be saved because of that.
+let isReplacing = false;
+
 /** Replace the content only if it changed, so images do not flicker. */
 function update(element, html) {
   if (element.source === html || isPressed()) return false;
@@ -355,7 +358,9 @@ function update(element, html) {
     e.scrollTop,
     e.scrollLeft,
   ]);
+  isReplacing = true;
   element.innerHTML = html;
+  isReplacing = false;
   $('[data-grid]', element)?.replaceWith(grid);
   for (const [name, top, left] of scrolled) {
     const area = $(`[data-scroll="${CSS.escape(name)}"]`, element);
@@ -374,9 +379,14 @@ function rememberFocus(element) {
     return (element) => {
       const input = $(`[name="${name}"]`, element);
       if (!input) return;
+      const isSaved = input.value === value;
       input.value = value;
       input.focus();
       input.setSelectionRange(selectionStart, selectionEnd);
+      // The browser does not know that this was typed, so it would not tell when the field is left.
+      const change = new Event('change', { bubbles: true });
+      const leave = () => input.value === value && input.dispatchEvent(change);
+      if (!isSaved) input.addEventListener('blur', leave, { once: true });
     };
   if (active.matches('select')) return (element) => $(`select[name="${name}"]`, element)?.focus();
   if (!active.matches(':focus-visible')) return null; // the mouse was used
@@ -3732,6 +3742,7 @@ document.addEventListener('input', ({ target }) => {
 });
 
 document.addEventListener('change', async ({ target }) => {
+  if (isReplacing) return;
   const { name, value } = target;
   if (target.dataset.area) return joinAreas();
   if (target.dataset.freshen === 'strength' && !(await adjustAutomatically())) return;
@@ -3774,6 +3785,7 @@ document.addEventListener('change', async ({ target }) => {
 });
 
 document.addEventListener('focusout', () => {
+  if (isReplacing) return;
   if (view.edit?.timer) remember();
   setTimeout(() => {
     renderMain();

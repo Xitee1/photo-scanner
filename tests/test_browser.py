@@ -163,6 +163,70 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Rome")
 
 
+@pytest.mark.parametrize("pause", [0, 60, 150])
+def test_tags_are_typed_while_others_are_saved(app, page, pause):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    details = page.locator(".details")
+    details.get_by_label("Taken").fill("1974")
+    field = details.get_by_role("textbox", name="Tags")
+    field.click()  # leaves the date, which is saved while the tags are typed
+    page.keyboard.type("Oma", delay=pause)
+    page.keyboard.press("Enter")
+    page.keyboard.type("Garden in Rome", delay=pause)
+    page.keyboard.press("Enter")
+    page.keyboard.type("Lake", delay=pause)
+    page.wait_for_timeout(300)  # until everything was saved and shown again
+    expect(field).to_be_focused()
+    expect(field).to_have_value("Lake")
+    page.keyboard.press("Tab")  # nothing was typed since it was shown again
+    wanted = ["Oma", "Garden in Rome", "Lake"]
+    until(lambda: photos(app)["foto-0001"]["tags"] == wanted, "the tags are not saved")
+    assert photos(app)["foto-0001"]["taken"] == "1974"
+    expect(details.locator(".chip")).to_have_text(wanted)
+
+
+@pytest.mark.parametrize("name", ["Name", "Taken", "Note"])
+def test_a_text_is_typed_while_something_else_changes(app, page, name):
+    put(app, "foto-0001")
+    app.emit_photos()
+    tile(page, "foto-0001").click()
+    page.keyboard.press("i")
+    field = page.locator(".details").get_by_role("textbox", name=name, exact=True)
+    field.fill("19")
+    app.update_photo("foto-0001", tags=["Oma"])
+    page.wait_for_timeout(300)
+    page.keyboard.type("74")
+    expect(field).to_have_value("1974")
+    page.keyboard.press("Tab")
+    wanted = {
+        "Name": ("1974", "", ""),
+        "Taken": ("foto-0001", "1974", ""),
+        "Note": ("foto-0001", "", "1974"),
+    }[name]
+
+    def saved() -> tuple:
+        [photo] = photos(app).values()
+        return photo["name"], photo["taken"], photo["note"]
+
+    until(lambda: saved() == wanted, "it is not saved")
+
+
+def test_a_setting_is_typed_while_the_dialog_changes(app, page):
+    page.get_by_role("button", name="Settings").click()
+    field = page.get_by_role("dialog").get_by_label("Name starts with")
+    field.fill("Alb")
+    app.update_settings(app.settings.model_copy(update={"digits": 5}))
+    expect(page.get_by_role("dialog").get_by_label("Digits")).to_have_value("5")
+    expect(field).to_have_value("Alb")
+    assert app.settings.prefix == "foto"
+    page.keyboard.type("um")
+    page.keyboard.press("Tab")
+    until(lambda: app.settings.prefix == "Album", "it is not saved")
+
+
 def test_the_keyboard_stays_in_a_dialog(app, page):
     put(app, "foto-0001")
     app.emit_photos()
