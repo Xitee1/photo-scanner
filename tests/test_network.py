@@ -12,6 +12,7 @@ import pytest
 from photo_scanner import network, settings, wsd
 from photo_scanner.network import NetworkScanner, NoFlatbed, identify
 from photo_scanner.service import RequestError, Service
+from tests.conftest import only_if
 
 CAPABILITIES = """<?xml version="1.0"?>
 <scan:ScannerCapabilities xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm"
@@ -64,7 +65,7 @@ def test_tries_the_usual_ports(device, monkeypatch):
     assert identify("localhost").host == "localhost"
 
 
-@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl is not installed")
+@only_if(shutil.which("openssl"), "openssl is not installed")
 def test_self_signed_certificate(device, tmp_path):
     key, certificate = tmp_path / "key.pem", tmp_path / "certificate.pem"
     subprocess.run(

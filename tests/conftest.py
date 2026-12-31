@@ -1,5 +1,7 @@
 """Draws photos and puts them on the glass, so the tests need no scanner."""
 
+import os
+
 import cv2
 import numpy as np
 import pytest
@@ -13,6 +15,11 @@ LID = (0.942, 0.950, 0.944)
 PAPER = (0.93, 0.90, 0.83)
 
 workers.be_modest()
+
+
+def only_if(is_possible: object, reason: str) -> pytest.MarkDecorator:
+    """Skips a test that is not possible here. With ALL_TESTS=1 it fails instead."""
+    return pytest.mark.skipif(not is_possible and not os.environ.get("ALL_TESTS"), reason=reason)
 
 
 def draw_photo(

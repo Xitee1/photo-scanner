@@ -11,11 +11,12 @@ import numpy as np
 import pytest
 
 from photo_scanner.scanner import Area, Scanner
+from tests.conftest import only_if
 
 FOLDER = Path(__file__).parent.parent / "docker" / "test-scanner"
 AREA = Area(10, 20, 100, 50)
 
-pytestmark = pytest.mark.skipif(not find_library("sane"), reason="SANE is not installed")
+pytestmark = only_if(find_library("sane"), "SANE is not installed")
 
 
 @pytest.fixture

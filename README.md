@@ -168,8 +168,19 @@ uv run ruff check
 docker build -t photo-scanner .
 ```
 
-The tests draw their own photos and need no scanner. To run the app with the virtual scanner of
-SANE, set `SANE_CONFIG_DIR=/usr/share/photo-scanner/test-scanner`.
+The tests draw their own photos and need no scanner. Some are skipped if something is missing on
+your computer. These commands run all of them, in the image and without a network:
+
+```sh
+docker build -t photo-scanner-test -f docker/test.Dockerfile docker
+docker run --rm --network none --dns 127.0.0.1 -v "$PWD:/tests:ro" photo-scanner-test
+```
+
+One test fails if the app or a package that it uses asks for any address outside, apart from the
+download from Epson and network scanners.
+
+To run the app with the virtual scanner of SANE, set
+`SANE_CONFIG_DIR=/usr/share/photo-scanner/test-scanner`.
 
 ## Licence and credits
 

@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 
 from photo_scanner import orientation
+from tests.conftest import only_if
 
-pytestmark = pytest.mark.skipif(not orientation.MODEL.exists(), reason="the model is not here")
+pytestmark = only_if(orientation.MODEL.exists(), "the model is not here")
 
 
 def draw_house() -> np.ndarray:
