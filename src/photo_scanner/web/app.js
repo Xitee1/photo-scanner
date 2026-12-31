@@ -1418,12 +1418,13 @@ function viewer(photo) {
         attributes: `data-value="${escape(photo.name)}" title="${t(`check_${reason}_why`)}" ${locked}`,
       })
     : '';
+  // What is there for every picture is on the right, so that it always keeps its place.
   const tools = `${confirm}${canSeparate ? iconButton('separate', 'separate', t('separate'), locked) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), locked) : ''}
-    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${lockedTurn}`)}
-    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${lockedTurn}`)}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', needsRaws('crop'), lockedRaws) : ''}
-    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}`;
+    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', needsRaws('freshen'), lockedRaws) : ''}
+    ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), `data-value="-90" ${lockedTurn}`)}
+    ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), `data-value="90" ${lockedTurn}`)}`;
 
   const tile = (entry, label, caption = '', title = '', style = '', overlay = '') =>
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
