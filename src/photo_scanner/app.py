@@ -102,6 +102,10 @@ class SplitBody(BaseModel):
     file: str
 
 
+class MoveBody(NamesBody):
+    folder: str
+
+
 class MergeBody(NamesBody):
     names: list[str] = Field(min_length=2)
 
@@ -345,6 +349,12 @@ def _put_folder(body: FolderBody) -> None:
     service.scan_to(body.folder)
 
 
+@app.get("/api/folders")
+def _get_folders(folder: str = "") -> dict:
+    """The folders in a folder, to choose one."""
+    return {"folders": service.library.folders(folder)}
+
+
 @app.post("/api/folders")
 def _post_folder(body: NewFolderBody) -> dict:
     return {"folder": service.new_folder(body.folder, body.name)}
@@ -478,6 +488,11 @@ def _get_deleted(picture: str) -> Response:
     if not (data := service.previews.by_key(picture)):
         raise HTTPException(404)
     return Response(data, media_type="image/jpeg", headers=FOREVER)
+
+
+@app.post("/api/photos/move", status_code=204)
+def _post_move(body: MoveBody) -> None:
+    service.move(body.names, body.folder)
 
 
 @app.post("/api/photos/merge", status_code=202)

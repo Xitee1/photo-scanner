@@ -104,6 +104,10 @@ class Previews:
         """A file has another time, but still shows the same."""
         self._keep(self._key(path, before), self._key(path, path.stat()))
 
+    def followed(self, old: Path, new: Path, size: int, time: int) -> None:
+        """Something that was deleted is remembered under another name now."""
+        self._keep(self._key_of(old, size, time), self._key_of(new, size, time))
+
     def _keep(self, old: str, new: str) -> None:
         for size in (SMALL, LARGE):
             file = self._file(old, size)

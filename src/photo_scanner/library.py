@@ -291,10 +291,10 @@ class Library:
         change.add(temporary, place)
 
     def rename(self, change: Change, photo: Photo, new_name: str, data: Sidecar) -> None:
-        """Rename all files of a photo in its folder, ``data`` is for its sidecar."""
+        """Rename all files of a photo, ``data`` is for its sidecar. The folder may be another."""
         old, new = title_of(photo.name), title_of(new_name)
         for path in photo.files:
             if path != photo.sidecar:
-                change.move(path, path.with_name(new + path.name.removeprefix(old)))
+                change.move(path, self.path(new_name, new + path.name.removeprefix(old)))
         image = photo.master and new + photo.master.name.removeprefix(old)
         self.put_sidecar(change, new_name, data, photo.sidecar, image)

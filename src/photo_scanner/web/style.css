@@ -645,6 +645,12 @@ input[type='range'] {
   gap: 8px;
   padding: 0 12px;
 }
+@media (max-width: 600px) {
+  .selection {
+    gap: 0;
+    padding: 0 4px;
+  }
+}
 
 /* Scanner */
 #side {
@@ -1720,6 +1726,28 @@ img.missing {
 .dialog .light .caption {
   flex: 1;
   min-width: 180px;
+}
+.move {
+  display: flex;
+  flex-direction: column;
+}
+.move .path {
+  flex: none;
+  padding: 0 0 8px;
+  margin: 0 -8px;
+}
+.move .folders {
+  flex: 0 1 304px;
+  min-height: 56px;
+  overflow: auto;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+.move .folder {
+  background: var(--surface-low);
+}
+.move .folder:hover {
+  background: var(--secondary);
 }
 .dialog .scanners {
   list-style: none;

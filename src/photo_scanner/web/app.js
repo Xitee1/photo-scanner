@@ -170,7 +170,7 @@ function receive({ type, ...data }) {
     if (data.nearest !== data.folder) return leaveGoneFolder(data.nearest);
     const before = currentPhoto();
     const known = new Set(server.photos.map(({ name }) => name));
-    data.folders.sort((a, b) => a.localeCompare(b, language, { numeric: true }));
+    sortFolders(data.folders);
     Object.assign(server, data);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
@@ -259,7 +259,7 @@ function update(element, html) {
   ]);
   element.innerHTML = html;
   for (const [name, top, left] of scrolled) {
-    const area = $(`[data-scroll="${name}"]`, element);
+    const area = $(`[data-scroll="${CSS.escape(name)}"]`, element);
     if (area) Object.assign(area, { scrollTop: top, scrollLeft: left });
   }
   focused?.();
@@ -313,6 +313,7 @@ function renderTop() {
         ? pinButton('keep-selection', selectedWithScans().every((photo) => photo.keep_scans))
         : ''
     }
+    ${iconButton('ask-move', 'move', t('move'))}
     ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t(lacksRaws ? 'raws_needed' : 'merge'), lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
@@ -696,14 +697,14 @@ const pendingItem = (scan) =>
   `<div class="item"><div class="thumb">${pendingImage(scan)}${busyBox(t('busy'))}</div></div>`;
 
 function overview() {
-  if (!loaded) return `<div class="overview">${pathRow()}<div class="loading">${busyBox()}</div></div>`;
+  if (!loaded) return `<div class="overview">${openPath()}<div class="loading">${busyBox()}</div></div>`;
   if (view.review) return reviewed();
   const folders = server.folders.filter(isFolderFound);
   const items = [...server.photos.filter(isFound).map(gridItem), ...server.pending.map(pendingItem)];
   const isEmpty = !server.folders.length && !server.photos.length;
-  return `<div class="overview ${view.selection.size ? 'selecting' : ''}">${pathRow()}
+  return `<div class="overview ${view.selection.size ? 'selecting' : ''}">${openPath()}
     <div class="contents" data-scroll="grid">
-      ${folders.length ? `<div class="folders">${folders.map(folderTile).join('')}</div>` : ''}
+      ${folders.length ? `<div class="folders">${folders.map((folder) => folderTile(folder)).join('')}</div>` : ''}
       ${items.length ? `<div class="grid">${items.join('')}</div>` : ''}
       ${items.length || folders.length ? '' : `<div class="empty">${t(isEmpty ? 'empty' : 'not_found')}</div>`}
     </div></div>`;
@@ -722,23 +723,32 @@ function folderName(folder) {
   return [label, base].join('/').split('/').findLast(Boolean) ?? t('photos');
 }
 
-const folderTile = (folder) => {
+const sortFolders = (folders) =>
+  folders.sort((a, b) => a.localeCompare(b, language, { numeric: true }));
+
+const folderTile = (folder, action = 'folder') => {
   const name = escape(titleOf(folder));
-  return `<button class="folder" data-action="folder" data-value="${escape(folder)}"
+  return `<button class="folder" data-action="${action}" data-value="${escape(folder)}"
     title="${name}">${icon('folder')}<span dir="auto">${name}</span></button>`;
 };
 
-/** Where the open folder lies. Every part leads there, and the arrow one step up. */
-function pathRow() {
-  const path = folderPath(view.folder ?? '');
-  const up = iconButton('folder', 'back', t('up'), `data-value="${escape(path.at(-2) ?? '')}"`);
+/** Where a folder lies. Every part leads there, and the arrow one step up. */
+function pathRow(folder, action, tools = '') {
+  const path = folderPath(folder);
+  const up = iconButton(action, 'back', t('up'), `data-value="${escape(path.at(-2) ?? '')}"`);
   const parts = path.map((folder, n) => {
     const name = escape(folderName(folder));
     return n === path.length - 1
       ? `<li><b aria-current="page" title="${name}" dir="auto">${name}</b></li>`
-      : `<li><button data-action="folder" data-value="${escape(folder)}" title="${name}"
+      : `<li><button data-action="${action}" data-value="${escape(folder)}" title="${name}"
           dir="auto">${name}</button>${icon('next')}</li>`;
   });
+  return `<div class="path">${path.length > 1 ? up : `<span class="first">${icon('folder')}</span>`}
+    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${tools}</div>`;
+}
+
+/** The path of the open folder, and what can be done in it. */
+function openPath() {
   const add = button('ask-folder', `<span>${t('new_folder')}</span>`, 'text', {
     iconName: 'newFolder',
     attributes: `title="${t('new_folder')}" ${isReading() ? 'disabled' : ''}`,
@@ -756,8 +766,29 @@ function pathRow() {
         attributes: `title="${t('delete_raws')}" ${tidying ? 'disabled' : ''}`,
       })
     : '';
-  return `<div class="path">${path.length > 1 ? up : `<span class="first">${icon('folder')}</span>`}
-    <nav aria-label="${t('folder')}"><ol>${parts.join('')}</ol></nav>${review}${add}${trash}</div>${progress}`;
+  return pathRow(view.folder ?? '', 'folder', `${review}${add}${trash}`) + progress;
+}
+
+/** Browse to the folder that gets the selected photos. */
+function moveDialog({ names, folder, folders }) {
+  const [name] = names.map(titleOf).map(escape);
+  const title = names.length > 1 ? t('move_photos', { n: names.length }) : t('move_photo', { name });
+  const add = iconButton('ask-folder', 'newFolder', t('new_folder'));
+  return `<div class="dialog small move" role="dialog" aria-label="${title}"><h2>${title}</h2>
+    ${pathRow(folder, 'browse', add)}
+    <div class="folders" data-scroll="${escape(folder)}">
+      ${folders.map((one) => folderTile(one, 'browse')).join('')}</div>
+    <p class="caption">${t('immich_moves')}</p>
+    <div class="actions">${button('close-dialog', t('cancel'), 'text')}
+      ${button('move', t('move_here'), 'filled', {
+        attributes: folder === view.folder ? 'disabled' : '',
+      })}</div></div>`;
+}
+
+/** Show the folders in a folder, to choose one of them. */
+async function browse(dialog, folder) {
+  const found = await api('GET', `folders?${new URLSearchParams({ folder })}`);
+  if (found) Object.assign(dialog, { folder, folders: sortFolders(found.folders) });
 }
 
 /** Show a folder. New scans keep going where they went. */
@@ -801,8 +832,8 @@ const newFolderDialog = () =>
       ${button('make-folder', t('create'), 'filled')}</div></form>`;
 
 /** A name that is not there yet. */
-function freeTitle() {
-  const titles = server.folders.map((folder) => titleOf(folder).toLowerCase());
+function freeTitle(folders) {
+  const titles = folders.map((folder) => titleOf(folder).toLowerCase());
   const title = t('new_folder');
   let n = 1;
   const next = () => (n === 1 ? title : `${title} (${n})`);
@@ -2438,6 +2469,7 @@ function renderDialog() {
     network: networkDialog,
     sidecar: sidecarDialog,
     folder: newFolderDialog,
+    move: moveDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
   showProgress();
@@ -2661,10 +2693,10 @@ const actions = {
   },
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
-    const { kind, step: current, socket } = view.dialog;
-    Object.assign(view, { dialog: null, picker: null });
+    const { kind, step: current, socket, back = null } = view.dialog;
+    Object.assign(view, { dialog: back, picker: null });
     socket?.close();
-    if (kind === 'folder') view.returnFocus = '[data-action=ask-folder]';
+    if (kind === 'folder' && !back) view.returnFocus = '[data-action=ask-folder]';
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -2721,13 +2753,16 @@ const actions = {
   folder: (folder) => goTo(folder),
   'scan-here': () => scanTo(view.folder),
   'ask-folder'() {
-    view.dialog = { kind: 'folder', title: freeTitle() };
+    const back = view.dialog; // it is asked for while photos are moved
+    const { folder, folders } = back ?? { folder: view.folder, folders: server.folders };
+    view.dialog = { kind: 'folder', folder, title: freeTitle(folders), back };
   },
   async 'make-folder'() {
-    const made = await api('POST', 'folders', { folder: view.folder, name: view.dialog.title });
+    const { folder, title, back } = view.dialog;
+    const made = await api('POST', 'folders', { folder, name: title });
     if (!made) return $('#dialog [name=title]')?.select();
-    view.dialog = null;
-    await goTo(made.folder);
+    view.dialog = back;
+    await (back ? browse(back, made.folder) : goTo(made.folder));
   },
 
   open(name, event) {
@@ -2866,6 +2901,16 @@ const actions = {
   },
   'remove-tag': (tag) => setTags(chosenTags().filter((other) => other !== tag)),
 
+  'ask-move'() {
+    const { folder, selection } = view;
+    view.dialog = { kind: 'move', names: [...selection].sort(), folder, folders: server.folders };
+  },
+  browse: (folder) => browse(view.dialog, folder),
+  async move() {
+    const { names, folder } = view.dialog;
+    view.dialog = null;
+    if ((await api('POST', 'photos/move', { names, folder })) !== undefined) view.selection.clear();
+  },
   'ask-merge'() {
     const names = [...view.selection].sort();
     const title = t('merge_title', { n: names.length, name: titleOf(names[0]) });

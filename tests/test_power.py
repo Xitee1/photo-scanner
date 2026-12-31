@@ -50,15 +50,22 @@ def take(app: Service, request: Request, value: int) -> None:
         jobs.submit(lambda: None).result()
 
 
-def undone(change: Callable[[Service], None]) -> Callable[[Service], None]:
-    """Only bringing it back is tested."""
+def undone(
+    change: Callable[[Service], None], then: Callable[[Service], None] | None = None
+) -> Callable[[Service], None]:
+    """Only bringing it back is tested, or something else that comes after the change."""
 
     def prepare(app: Service) -> Callable[[], None]:
         change(app)
         key = next(event["undo"] for event in reversed(app.events) if event["undo"])
-        return lambda: app.undo(key)
+        return lambda: then(app) if then else app.undo(key)
 
     return prepare
+
+
+def move(app: Service) -> None:
+    (app.library.folder / "Oma").mkdir(exist_ok=True)
+    app.move(["a", "b"], "Oma")
 
 
 def only(change: Callable[[Service], None]) -> Callable[[Service], Callable[[], None]]:
@@ -75,6 +82,8 @@ CHANGES = {
     "restore photos": undone(lambda app: app.delete_photos(["a", "b"])),
     "restore a scan": undone(lambda app: app.delete_file("a", "a-1.tif")),
     "restore a note": undone(lambda app: app.delete_file("a", "a-note-1.tif")),
+    "move": undone(lambda app: app.delete_file("a", "a-note-1.tif"), move),
+    "move back": undone(move),
     "new photo": only(lambda app: take(app, Request("photo"), 200)),
     "new scan": only(lambda app: take(app, Request("scan", "a"), 200)),
     "replace": only(lambda app: take(app, Request("scan", "a", replace=True), 200)),
@@ -90,7 +99,7 @@ def pictures(app: Service) -> Counter[int]:
 def album(app: Service) -> dict:
     """What is shown, without what is different every time."""
     shown = {}
-    for name, photo in app.library.photos().items():
+    for name, photo in (app.library.photos() | app.library.photos("Oma")).items():
         sidecar = app.library.read_sidecar(photo)
         files = {path.name: int(images.read(path)[0, 0, 0]) for path in photo.files[:-1]}
         entries = [

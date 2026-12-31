@@ -317,6 +317,9 @@ class Service:
         self.failing: dict[str, OSError] = {}  # folders that cannot be read right now
         self._tidied: set[str] = set()  # photos whose raw scans are being deleted
         self._erasing: set[str] = set()  # deletions that are being deleted forever
+        # The folder to which photos were moved, and their ids and old names, by undo keys
+        self._moves: dict[str, tuple[str, dict[str, str]]] = {}
+        self._new_keys: dict[str, str] = {}  # of deletions that went along with their photos
 
     def start(self) -> None:
         start_lasting("trash", self._keep_clean)
@@ -402,9 +405,13 @@ class Service:
             for mark, path in self._being_read.items():
                 if path == old:
                     self._being_read[mark] = new
-            if old.parent == new.parent and "." not in (old.name[0], new.name[0]):
+            if not any(part.startswith(".") for part in self._parts(old, new)):
                 with contextlib.suppress(OSError):
                     self.previews.moved(old, new)
+
+    def _parts(self, *paths: Path) -> Iterator[str]:
+        for path in paths:
+            yield from path.relative_to(self.library.folder).parts
 
     @_alone
     def new_folder(self, folder: str, title: str) -> str:
@@ -1952,6 +1959,26 @@ class Service:
         if name in self._unfinished:
             self._is_made(name)
 
+    def _follow(self, name: str, new_name: str) -> None:
+        """A photo is called differently now."""
+        is_halted = name in self._unfinished
+        deletions = self._deletions.get(name)
+        self._forget(name)
+        if is_halted:
+            self._note_unfinished(new_name)
+            self._halted.add(new_name)
+        if deletions:
+            self._deletions[new_name] = [self._new_keys.get(key, key) for key in deletions]
+        if self._noted.get(folder_of(name)) == name:
+            del self._noted[folder_of(name)]
+            self._noted[folder_of(new_name)] = new_name
+        for key, (photo_name, day) in self._entered.items():
+            if photo_name == name:
+                self._entered[key] = new_name, day
+        for version, photo_name in self._assigned.items():
+            if photo_name == name:
+                self._assigned[version] = new_name
+
     def update_settings(self, new: Settings) -> None:
         is_other = new.scanner != self.settings.scanner
         if is_other:
@@ -2040,14 +2067,9 @@ class Service:
             if not self.library.is_free(new_name, without=photo.files):
                 raise RequestError("name_exists", name=new_title)
             self._rename_entries(sidecar, name, new_name)
-            with self._change() as change:
+            with self._change(masters=[new_name] if name in self._unfinished else []) as change:
                 self.library.rename(change, photo, new_name, sidecar)
-            self._forget(name)
-            if self._noted.get(folder_of(name)) == name:
-                self._noted[folder_of(name)] = new_name
-            for key, (photo_name, day) in self._entered.items():
-                if photo_name == name:
-                    self._entered[key] = new_name, day
+            self._follow(name, new_name)
             name = new_name
             self._touch(name, sidecar, before)
         else:
@@ -2293,7 +2315,11 @@ class Service:
     def _put_in_trash(self, change: Change, key: str, files: list[Path], details: dict) -> None:
         """The photos in ``details`` are called by their titles, their folder may be renamed."""
         self.library.trash.put(change, key, files, details)
-        if (folder := folder_of(key)) and folder not in self._folders.with_trash:
+        self._remember_trash(folder_of(key))
+
+    def _remember_trash(self, folder: str) -> None:
+        """It is cleaned from time to time, also if the folder is not open."""
+        if folder and folder not in self._folders.with_trash:
             self._folders.with_trash.append(folder)
             self._save_folders()
 
@@ -2388,6 +2414,10 @@ class Service:
             if key in self._entered:
                 self._take_back_date(key)
                 return
+            if key in self._moves:
+                self._move_back(key)
+                return
+            key = self._new_keys.get(key, key)
             details = self._deleted(key)
             try:
                 self.library.trash.check(key)  # nothing is changed if something is missing
@@ -2540,6 +2570,141 @@ class Service:
         known = self.library.trash.deletion(key).files
         sizes = {file: list(known[file]) for file in files if file in known}
         self.library.trash.add(change, key, {kind: left, "files": sizes})
+
+    # --- Moving to other folders -------------------------------------------------------
+
+    def move(self, names: list[str], folder: str) -> None:
+        """Move photos to another folder. They get other names if there are some with theirs."""
+        with self._lock:
+            names = sorted(self._from_one_folder(names))
+            if not self.library.is_folder(folder):
+                raise RequestError("folder_gone", folder=folder)
+            if folder_of(names[0]) == folder:
+                return
+            key = f"move-{uuid4().hex}"
+            moved = self._move(names, folder)
+            self._moves[key] = folder, {photo: name for name, (_, photo) in moved.items()}
+        if len(moved) == 1:
+            ((name, _),) = moved.values()
+            self._message("moved", key, name=title_of(name), folder=folder)
+        else:
+            self._message("moved_photos", key, n=len(moved), folder=folder)
+        self.emit_photos()
+
+    def _move(
+        self, names: list[str], folder: str, wanted: dict[str, str] | None = None
+    ) -> dict[str, tuple[str, str]]:
+        """All files of the photos and what was deleted of them, or nothing.
+
+        ``wanted`` are the names that they shall get. Returns their new names and their ids.
+        """
+        photos = {name: self._photo(name) for name in names}
+        sidecars = {name: self.library.read_sidecar(photo) for name, photo in photos.items()}
+        moved: dict[str, tuple[str, str]] = {}
+        for name in names:
+            title = title_of(wanted[name] if wanted else name)
+            taken = [new_name for new_name, _ in moved.values()]
+            new_name = self.library.free_name(inside(folder, title), taken)
+            moved[name] = new_name, _identify(sidecars[name])
+        unfinished = [moved[name][0] for name in names if name in self._unfinished]
+        with self._change("cannot_move", masters=unfinished) as change:
+            new_keys, pictures = self._take_trash_along(change, folder, photos, sidecars, moved)
+            for name, photo in photos.items():
+                self._rename_entries(sidecars[name], name, moved[name][0])
+                self.library.rename(change, photo, moved[name][0], sidecars[name])
+        for old, new, size, changed in pictures:
+            with contextlib.suppress(OSError):
+                self.previews.followed(old, new, size, changed)
+        self._new_keys |= new_keys
+        for name, (new_name, _) in moved.items():
+            self._follow(name, new_name)
+        return moved
+
+    def _take_trash_along(
+        self,
+        change: Change,
+        folder: str,
+        photos: dict[str, Photo],
+        sidecars: dict[str, Sidecar],
+        moved: dict[str, tuple[str, str]],
+    ) -> tuple[dict[str, str], list[tuple]]:
+        """What was deleted of a photo has to find it later, so it goes to the same folder.
+
+        Returns the new keys of deletions, and the pictures that are shown for them.
+        """
+        trash, old_folder = self.library.trash, folder_of(next(iter(photos)))
+        by_id = {sidecar["id"]: name for name, sidecar in sidecars.items()}
+        by_scans = {
+            tuple(places): name
+            for name, sidecar in sidecars.items()
+            if (places := _places(sidecar.get("scans", [])))
+        }
+        new_keys, pictures = {}, []
+        for deletion in trash.deletions(old_folder):
+            key, details = deletion.key, deletion.details
+            if "photos" in details or key in self._erasing:
+                continue
+            new_key = trash.free_key(folder, key)
+            places = self.library.folder / old_folder, self.library.folder / folder
+            if "raws" not in details:
+                if details.get("id") not in by_id:
+                    continue
+                trash.move(change, key, new_key, details, deletion.files)
+                trash.remove(change, key)
+                shown = details.get("note") or details["scan"]
+                if shown in deletion.files:
+                    old, new = (place / shown for place in places)
+                    pictures.append((old, new, *deletion.files[shown]))
+            else:
+                raws = details["raws"]
+                own = {
+                    title: by_scans[scans]
+                    for title, one in raws.items()
+                    if (scans := tuple(_places(one["scans"]))) in by_scans
+                }
+                if not own:
+                    continue
+                files = [file for title in own for file in raws[title]["files"]]
+                name = next(iter(own.values()))
+                master, new_title = photos[name].master, title_of(moved[name][0])
+                info = master.stat()
+                shown = new_title + master.name.removeprefix(title_of(name))
+                part = {
+                    "raws": {title: raws[title] for title in own},
+                    "picture": [shown, info.st_size, info.st_mtime_ns],
+                    "files": {file: list(deletion.files[file]) for file in files},
+                }
+                trash.move(change, key, new_key, part, files)
+                if left := {title: one for title, one in raws.items() if title not in own}:
+                    rest = [file for one in left.values() for file in one["files"]]
+                    self._leave_in_trash(change, key, "raws", left, rest)
+                    continue
+                trash.remove(change, key)
+            new_keys[key] = new_key
+        if change.moves:
+            self._remember_trash(folder)
+        return new_keys, pictures
+
+    def _move_back(self, key: str) -> None:
+        """Only if all photos are still there. They are known by their ids, not by their names."""
+        now, wanted = self._moves[key]
+        found: dict[str, str] = {}
+        for name, photo in self.library.photos(now).items():
+            with contextlib.suppress(RequestError):
+                if (own := self.library.read_sidecar(photo).get("id")) in wanted:
+                    found[name] = wanted[own]
+        folder = folder_of(next(iter(wanted.values())))
+        is_complete = sorted(found.values()) == sorted(wanted.values())
+        if not is_complete or not self.library.is_folder(folder):
+            raise RequestError("cannot_undo")
+        moved = self._move(sorted(found), folder, found)
+        del self._moves[key]
+        restored = [new_name for new_name, _ in moved.values()]
+        if len(restored) == 1:
+            self._message("restored", file=restored[0])
+        else:
+            self._message("restored_photos", n=len(restored))
+        self.emit_photos()
 
     # --- Raw scans ---------------------------------------------------------------------
 

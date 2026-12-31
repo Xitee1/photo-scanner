@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -81,6 +82,26 @@ class Trash:
     def new_key(self, folder: str) -> str:
         own_key = datetime.now().strftime(_TIME)
         return f"{folder}/{own_key}" if folder else own_key
+
+    def free_key(self, folder: str, key: str) -> str:
+        """For a deletion that goes to another folder. The time of it stays the same."""
+        time = _time_of(key)
+        while True:
+            own_key = time.strftime(_TIME)
+            new_key = f"{folder}/{own_key}" if folder else own_key
+            if not os.path.lexists(self._place(new_key)):
+                return new_key
+            time += timedelta(microseconds=1)
+
+    def move(
+        self, change: Change, key: str, new_key: str, details: dict, files: Iterable[str]
+    ) -> None:
+        """Take files of a deletion to another one. ``remove`` has to forget the old one."""
+        folder = self._place(new_key)
+        change.make_folder(folder)
+        self._put_list(change, new_key, details)
+        for name in files:
+            change.move(self.file(key, name), folder / name)
 
     def _put_list(self, change: Change, key: str, details: dict) -> None:
         place = self._place(key) / _LIST
