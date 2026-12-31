@@ -5331,6 +5331,9 @@ class Service:
             place = {key: part.entry.get(key) for key in PLACE}
             place |= {"is_new": is_new, "known": [info.st_size, info.st_mtime_ns]}
             details["parts"].append({"photo": title_of(part.photo), "file": own_path.name, **place})
+        run = self._last_run.get(folder)
+        if run is None and self._last_photos(self._view(folder)) == [name]:  # after a restart
+            run = [_capture(details["entry"])]
         with self._change(masters=sidecars) as change:
             files = [path, *([photo.master] if photo.master else [])]
             change.expect(path, read)
@@ -5339,6 +5342,13 @@ class Service:
                 change.add(part.file, own_path)
             for other, changed in sidecars.items():
                 self._put_sidecar(change, photos[other], changed)
+        if run and (whole := _capture(details["entry"])) in run:
+            # They were on the glass instead of it, which stays there in case this is undone. The
+            # next note still goes to the photo with the old name if it was the last one.
+            ordered = sorted(parts, key=lambda part: part.photo == name)
+            place = run.index(whole) + 1
+            run[place:place] = [_capture(part.entry) for part in ordered]
+            self._last_run[folder] = run
         for part, own_path in places:
             with contextlib.suppress(OSError):
                 self.previews.add(own_path, own_path.stat(), part.pictures)

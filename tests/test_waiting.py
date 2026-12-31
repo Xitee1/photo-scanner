@@ -8,7 +8,15 @@ from photo_scanner.service import Request, RequestError, Service
 from tests import test_service
 from tests.conftest import until
 from tests.test_safety import restart
-from tests.test_service import draw_photo, photos, scan, state, wait
+from tests.test_service import (
+    draw_photo,
+    last_undo,
+    photos,
+    save_together,
+    scan,
+    state,
+    wait,
+)
 
 app = test_service.app  # the fixture
 
@@ -113,3 +121,30 @@ def test_note_goes_to_the_chosen_scan(app, recognising):
         "foto-0001": 1,
         "foto-0002": 0,
     }
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_photos_that_were_separated_can_get_the_next_note(app, by_hand):
+    """They take the place of the one that they were taken for, beside the others of that pass."""
+    middle = 105 if by_hand else 111  # they touch then, so the app sees only one
+    save_together(app, "foto-0001", (draw_photo(), 80, 60, 0), (draw_photo(seed=2), 80, middle, 0))
+    put = app.library.read_sidecar(app.library.photo("foto-0001"))
+    capture = "together"
+    put["scans"][0]["capture"] = capture
+    app.library.write_sidecar("foto-0001", put, app.library.photo("foto-0001"))
+    app.scanner.lay(draw_photo(seed=3), 0)
+    scan(app, "photo")
+    (other,) = photos(app)["foto-0002"]["scans"]
+    app._last_run[""] = [other["capture"], capture]  # both were on the glass
+    before = app.photos_state()
+    assert (before["last"], before["noted"]) == (["foto-0002", "foto-0001"], "foto-0001")
+    line = ([0, 0.5, 1, 0.5], None) if by_hand else ()
+    app.separate("foto-0001", "foto-0001-1.tif", *line)
+    wait(app)
+    now = app.photos_state()
+    assert sorted(now["last"]) == ["foto-0001", "foto-0002", "foto-0003"]
+    assert now["last"][0] == "foto-0002" and now["noted"] == "foto-0001"
+    app.undo(last_undo(app))
+    wait(app)
+    again = app.photos_state()
+    assert (again["last"], again["noted"]) == (before["last"], before["noted"])
