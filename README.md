@@ -112,9 +112,13 @@ docker compose up -d
 
 Then open <http://localhost:8330>.
 
-The folder can be a network drive. If it is not mounted, the app takes no scans, so none of them end
-up on the computer. At the first start the app only asks if an empty folder is the right one. With `:rslave` it goes on by itself as soon as the drive is there. Without it, the
-app has to be restarted then.
+The folder can be a network drive over SSHFS, SMB or NFS. If it is not mounted, the app takes no
+scans, so none of them end up on the computer. At the first start it asks once if an empty folder is
+the right one. With `:rslave` it goes on by itself as soon as the drive is there. Without it, the app
+has to be restarted then.
+
+SSHFS needs two options: `allow_other`, because Docker cannot use the folder otherwise, and
+`reconnect`, so the drive comes back by itself after the connection was lost.
 
 Other web pages cannot use the app or read from it. It answers under every IP address, under names
 of a home network like `laptop` or `scanner.lan`, and under any name behind a proxy with HTTPS. Only
