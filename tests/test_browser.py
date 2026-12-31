@@ -323,6 +323,16 @@ def test_tiles_stay_while_others_change(app, page, album):
     assert first.locator("img").evaluate("image => image.isTheSame")
 
 
+def test_a_picture_from_elsewhere_is_shown_as_a_whole(app, page):
+    path = app.library.folder / "Rome.tif"
+    images.write(path, np.zeros((60, 30, 3), np.uint8), None, "tiff")
+    app.emit_photos()
+    thumb = page.locator(".thumb")
+    expect(thumb).to_have_css("width", "80px")  # half as wide as the height of 160 px
+    page.reload()
+    expect(thumb).to_have_css("width", "80px")
+
+
 def test_tiles_show_the_date(app, page, album):
     height = page.locator(".item").first.bounding_box()["height"]
     app.update_photo("foto-0001", taken="1960–1965")

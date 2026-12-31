@@ -761,9 +761,12 @@ const isExpecting = ({ name }) => server.scanner.expected?.includes(name);
 const isBusy = (photo) =>
   photo.busy || (!photo.master && !photo.scans.length && isExpecting(photo));
 
+const shapes = new Map(); // of pictures that did not come from a scan, their previews tell them
+
 /** Width compared to the height. A new scan is turned upright by the browser until the master is
  * there, if a first look has shown how. */
-function shapeOf({ size_mm: size, upright = 0 } = {}) {
+function shapeOf({ size_mm, file, version, upright = 0 } = {}) {
+  const size = size_mm ?? shapes.get(`${file} ${version}`);
   if (!size) return 1.4;
   const [width, height] = upright % 180 ? size.toReversed() : size;
   return Math.min(4, Math.max(0.3, width / height));
@@ -791,7 +794,7 @@ function gridItem(photo) {
   const html = `<div class="thumb">
       <button class="open" data-action="open" ${id}
         aria-label="${escape(t('open', { name: titleOf(name) }))}">
-        ${shown ? previewImage(shown, `loading="lazy" ${uprightStyle(place)}`) : ''}</button>
+        ${shown ? previewImage(shown, `loading="lazy" ${shown.size_mm ? '' : `data-shape="${escape(`${shown.file} ${shown.version}`)}"`} ${uprightStyle(place)}`) : ''}</button>
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
@@ -1519,6 +1522,14 @@ async function sharpen() {
   if (!zoom.full || image.src !== zoom.full.src) image.src = url;
 }
 
+/** The tile of a picture without a known size gets the right shape. All that come together count as one. */
+function learnShape({ dataset, naturalWidth, naturalHeight }) {
+  if (!dataset.shape || shapes.has(dataset.shape)) return;
+  if (!shapes.isNew) requestAnimationFrame(() => ((shapes.isNew = false), renderMain()));
+  shapes.isNew = true;
+  shapes.set(dataset.shape, [naturalWidth, naturalHeight]);
+}
+
 /** Until its preview is made, a picture is missing. The tiles may not be in the page meanwhile. */
 for (const type of ['error', 'load'])
   for (const place of [document, grid])
@@ -1527,6 +1538,7 @@ for (const type of ['error', 'load'])
       ({ target }) => {
         if (!target.dataset?.preview) return;
         target.classList.toggle('missing', type === 'error');
+        if (type === 'load') learnShape(target);
         if (type !== 'error' || !target.dataset.isReady) return;
         delete target.dataset.isReady;
         target.src = target.src;
