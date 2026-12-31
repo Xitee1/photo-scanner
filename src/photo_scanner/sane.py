@@ -228,7 +228,6 @@ class Device:
         on_start: Callable[[int, int | None, int, int], None],
         on_progress: Callable[[], None],
         should_stop: Callable[[], bool],
-        columns: range | None = None,
     ) -> int:
         """Write the samples of one scan to ``path``, line after line without gaps.
 
@@ -249,10 +248,9 @@ class Device:
                     if not passes:
                         height = info.lines if info.lines > 0 else None
                         channels = 1 if info.format == GRAY else 3
-                        width = len(columns) if columns is not None else info.pixels_per_line
-                        on_start(width, height, channels, info.depth)
+                        on_start(info.pixels_per_line, height, channels, info.depth)
                     if info.format in (GRAY, RGB):
-                        for lines in self._read(info, should_stop, columns):
+                        for lines in self._read(info, should_stop):
                             write_all(file, lines)
                             written += len(lines)
                             on_progress()
@@ -285,19 +283,11 @@ class Device:
         )
         self._check(status)
 
-    def _read(
-        self, info: Parameters, should_stop: Callable[[], bool], columns: range | None = None
-    ) -> Iterator[np.ndarray]:
+    def _read(self, info: Parameters, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
         """The lines of a frame as they arrive, without the padding at their ends."""
         kind = np.dtype(f"uint{info.depth}")
-        pixel = (3 if info.format == RGB else 1) * kind.itemsize
-        first, end = 0, info.pixels_per_line * pixel
-        size = 1 << 20
-        if columns is not None:
-            first, end = columns.start * pixel, columns.stop * pixel
-            # A slice of a single line is contiguous and needs no copy before writing.
-            size = info.bytes_per_line
-        buffer = ctypes.create_string_buffer(size)
+        used = info.pixels_per_line * (3 if info.format == RGB else 1) * kind.itemsize
+        buffer = ctypes.create_string_buffer(1 << 20)
         view = memoryview(buffer)
         length = c_int()
         rest = b""
@@ -316,7 +306,7 @@ class Device:
                 if not received:
                     log.info("the first line has arrived")
                 lines = np.frombuffer(data, np.uint8, count * info.bytes_per_line)
-                lines = lines.reshape(count, info.bytes_per_line)[:, first:end]
+                lines = lines.reshape(count, info.bytes_per_line)[:, :used]
                 yield np.ascontiguousarray(lines).view(kind)
                 received += count
         # Some backends know the number of lines only roughly.

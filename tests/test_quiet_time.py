@@ -38,8 +38,7 @@ def note(what):
 class Device:
     def parameters(self):
         return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=self.part.shape[0])
-    def scan(self, path, on_start, on_progress, should_stop, columns):
-        assert columns is None
+    def scan(self, path, on_start, on_progress, should_stop):
         note("start")
         if (folder / "hangs").exists():
             time.sleep(600)
@@ -78,7 +77,6 @@ class Flatbed:
         part = glass[rows, round(left * px):round((left + width) * px)]
         size = round(width * dpi[0] / 25.4), round(height * dpi[1] / 25.4)
         self.device.part = cv2.resize(part, size, interpolation=cv2.INTER_AREA)
-        return self.device.parameters(), None
     def pressed(self):
         note("pressed")
         return set()

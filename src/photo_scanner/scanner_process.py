@@ -135,9 +135,8 @@ def _scan(
 ) -> None:
     if driver:
         driver.begin()
-    info, columns = flatbed.prepare(
-        command["area"], command["dpi"], command["color"], command["depth"]
-    )
+    flatbed.prepare(command["area"], command["dpi"], command["color"], command["depth"])
+    info = flatbed.device.parameters()
     send("prepared", width=info.pixels_per_line, lines=info.lines)
     last = 0.0
 
@@ -152,7 +151,7 @@ def _scan(
             last = time.monotonic()
             send("progress")
 
-    lines = flatbed.device.scan(command["path"], started, progress, should_stop, columns)
+    lines = flatbed.device.scan(command["path"], started, progress, should_stop)
     send("finished", lines=lines)
 
 

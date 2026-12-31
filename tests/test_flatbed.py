@@ -1,14 +1,12 @@
 """What the app makes of the options of different backends."""
 
-import logging
 import subprocess
 import sys
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
-from photo_scanner import flatbed, sane, scanner_process
+from photo_scanner import flatbed
 from photo_scanner.flatbed import Flatbed
 from photo_scanner.sane import GRAY, RGB, Option, SaneError, backend_of
 
@@ -69,20 +67,6 @@ class FakeDevice:
         return SimpleNamespace(format=sample_format, depth=depth, pixels_per_line=2550, lines=3510)
 
 
-class EpsonDevice(FakeDevice, sane.Device):
-    """Use the real read loop with the widths epkowa reports and three rows of test data."""
-
-    def parameters(self) -> SimpleNamespace:
-        info = super().parameters()
-        if "br-x" in self.values:
-            width = self.get("br-x") - self.get("tl-x")
-            info.pixels_per_line = max(8, int(width / 25.4 * self.get("x-resolution")) & ~7)
-            channels = 3 if info.format == RGB else 1
-            info.bytes_per_line = info.pixels_per_line * channels * info.depth // 8 + 1
-            info.lines = 3
-        return info
-
-
 @pytest.fixture
 def open_flatbed(monkeypatch):
     def open_(device: FakeDevice, name: str = "other:libusb:001:002") -> Flatbed:
@@ -92,19 +76,12 @@ def open_flatbed(monkeypatch):
     return open_
 
 
-@pytest.mark.parametrize(
-    ("name", "extra"),
-    [
-        ("epkowa:interpreter:001:007", [("tl-x", 0), ("br-x", 216)]),
-        ("epkowa:libusb:001:007", []),
-    ],
-)
-def test_epkowa_offers_what_it_always_did(open_flatbed, name, extra):
+def test_epkowa_offers_what_it_always_did(open_flatbed):
     lists = (
         [100, 200, 300, 450, 600, 1200, 2400, 4800],
         [100, 300, 400, 600, 1200, 2400, 4800, 9600],
     )
-    device = EpsonDevice(
+    device = FakeDevice(
         {
             "mode": choice("Binary", "Gray", "Color"),
             "depth": choice(8, 16),
@@ -119,7 +96,7 @@ def test_epkowa_offers_what_it_always_did(open_flatbed, name, extra):
         },
         **CCT,
     )
-    scanner = open_flatbed(device, name)
+    scanner = open_flatbed(device, "epkowa:interpreter:001:007")
     known = scanner.capabilities
     assert known.dpi_x == known.dpi_y == [300, 1200, 2400, 4800]
     assert (known.preview_dpi, known.colors, known.depths) == (100, ["color", "gray"], [8, 16])
@@ -146,102 +123,7 @@ def test_epkowa_offers_what_it_always_did(open_flatbed, name, extra):
         ("br-y", 90),
         ("tl-x", 10),
         ("tl-y", 20),
-        *extra,
     ]
-
-
-def test_epkowa_keeps_the_requested_area_at_4800_dpi_across_the_glass(open_flatbed):
-    device = EpsonDevice({"x-resolution": choice(100, 4800), "y-resolution": choice(100, 2400)})
-    scanner = open_flatbed(device, "epkowa:interpreter:001:007")
-    info, columns = scanner.prepare((0.125, 20, 25.45, 70), (4800, 2400), "color", 8)
-    assert columns is None
-    assert info.pixels_per_line == 4808
-    assert (device.get("tl-x"), device.get("br-x")) == (0.125, 25.575)
-    assert (device.get("tl-y"), device.get("br-y")) == (20, 90)
-
-
-@pytest.mark.parametrize(
-    ("dpi", "left", "width", "full", "first", "pixels"),
-    [
-        ((300, 300), 0, 27, 2544, 0, 312),
-        ((1200, 300), 17.625, 27.01, 10192, 833, 1272),
-        # The scan that hung: 1445 + 18952 goes five pixels beyond the full line.
-        ((2400, 1200), 15.29, 200.61, 20392, 1440, 18952),
-        ((2400, 4800), 0.125, 25.45, 20392, 12, 2400),
-        ((100, 100), 0, 215.9, 848, 0, 848),  # preview
-    ],
-)
-@pytest.mark.parametrize(("color", "channels"), [("color", 3), ("gray", 1)])
-@pytest.mark.parametrize("depth", [8, 16])
-def test_epkowa_columns(
-    open_flatbed, tmp_path, caplog, dpi, left, width, full, first, pixels, color, channels, depth
-):
-    glass = int(215.9 * 65536) / 65536  # SANE fixed-point mm
-    device = EpsonDevice(
-        {
-            "mode": choice("Color", "Gray"),
-            "depth": choice(8, 16),
-            "x-resolution": choice(100, 300, 1200, 2400, 4800),
-            "y-resolution": choice(100, 300, 1200, 2400, 4800),
-            "br-x": limits(0, glass),
-        }
-    )
-    scanner = open_flatbed(device, "epkowa:interpreter:001:007")
-    samples = np.random.default_rng(42).integers(
-        2**depth, size=(3, full, channels), dtype=f"uint{depth}"
-    )
-    raw = b"".join(row.tobytes() + b"!" for row in samples)  # one padding byte per line
-    position = 0
-
-    def start(handle):
-        assert (device.get("tl-x"), device.get("br-x")) == (0, glass)
-        assert (device.get("tl-y"), device.get("br-y")) == (6.75, 96.75)
-        return sane._GOOD
-
-    def read(handle, buffer, size, length):
-        nonlocal position
-        # Split the first line inside a sample, then fill the buffer across line boundaries.
-        chunk = raw[position : position + (5 if not position else size)]
-        if not chunk:
-            return sane._EOF
-        buffer[: len(chunk)] = chunk
-        length._obj.value = len(chunk)
-        position += len(chunk)
-        return sane._GOOD
-
-    device._handle = None
-    device._lib = SimpleNamespace(
-        sane_start=start, sane_read=read, sane_cancel=lambda _: None, sane_strstatus=lambda _: b"OK"
-    )
-    path = tmp_path / "scan.raw"
-    command = {
-        "path": path,
-        "area": (left, 6.75, width, 90),
-        "dpi": dpi,
-        "color": color,
-        "depth": depth,
-    }
-    events = []
-
-    def send(event, **data):
-        events.append((event, data))
-        if event == "progress":
-            assert path.stat().st_size % (pixels * channels * depth // 8) == 0
-
-    with caplog.at_level(logging.INFO):
-        scanner_process._scan(scanner, command, send, lambda: False, None)
-
-    assert events[0] == ("prepared", {"width": pixels, "lines": 3})
-    assert events[1] == (
-        "started",
-        {"width": pixels, "height": 3, "channels": channels, "depth": depth},
-    )
-    assert events[2][0] == "progress"
-    assert events[-1] == ("finished", {"lines": 3})
-    assert path.read_bytes() == samples[:, first : first + pixels].tobytes()
-    if pixels < full:
-        assert "scanning 215.9 x 90.0 mm at 0.0, 6.8 mm" in caplog.text
-        assert f"requested {width:.1f} x 90.0 mm at {left:.1f}, 6.8 mm" in caplog.text
 
 
 def test_bit_depth_in_the_mode(open_flatbed):

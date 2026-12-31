@@ -4,15 +4,12 @@ Backends name their options and values differently, so they are found by the nam
 recommends and by what the scanner says about its samples.
 """
 
-import logging
 import re
 
 from photo_scanner.backends import special
 from photo_scanner.capabilities import Capabilities, closest
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.sane import GRAY, Device, Option, Parameters, SaneError
-
-log = logging.getLogger(__name__)
+from photo_scanner.sane import GRAY, Device, Option, SaneError
 
 PREVIEW_DPI = 100
 # Offered if a scanner takes any value
@@ -172,8 +169,8 @@ class Flatbed:
 
     def prepare(
         self, area: tuple[float, float, float, float], dpi: tuple[int, int], color: str, depth: int
-    ) -> tuple[Parameters, range | None]:
-        """Set the area in mm. Return its parameters and the columns to keep for a wider scan."""
+    ) -> None:
+        """Set everything for a scan of ``area``: left, top, width and height in mm."""
         self._set_format(color, depth)
         for name, value in self._special.options.items():
             if self._option(name):
@@ -188,35 +185,6 @@ class Flatbed:
             x = right.maximum / self.capabilities.width
             y = self._option("br-y").maximum / self.capabilities.height
         self._set_corners(left * x, top * y, (left + width) * x, (top + height) * y)
-        info = self.device.parameters()
-        if dpi[0] > self._special.full_width_max_dpi or (left == 0 and width >= right.maximum):
-            return info, None
-
-        # Use epkowa's own width and round the left edge like calculate_scan_area_offset.
-        pixels = info.pixels_per_line
-        first = int(self.device.get("tl-x") / MM_PER_INCH * dpi[0] + 0.5)
-        self.device.set("tl-x", 0)
-        self.device.set("br-x", right.maximum)
-        full = self.device.parameters().pixels_per_line
-        # Epkowa rounds widths down to multiples of eight, even for the full glass.
-        if pixels > full or first + pixels > full + 8:
-            raise SaneError("the requested columns do not fit on the glass")
-        first = min(first, full - pixels)
-        log.info(
-            "scanning %.1f x %.1f mm at 0.0, %.1f mm, requested %.1f x %.1f mm at %.1f, %.1f mm, "
-            "keeping %d of %d pixels per line from offset %d",
-            right.maximum,
-            height,
-            top,
-            width,
-            height,
-            left,
-            top,
-            pixels,
-            full,
-            first,
-        )
-        return info, range(first, first + pixels)
 
     def _set_format(self, color: str, depth: int) -> None:
         depth = closest(depth, [known for c, known in self._formats if c == color])
