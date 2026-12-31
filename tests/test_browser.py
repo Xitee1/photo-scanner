@@ -1,12 +1,14 @@
 """The whole app as people use it, with real clicks in Chromium."""
 
 import importlib
+import os
 import re
 import shutil
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 
 import numpy as np
 import pytest
@@ -300,6 +302,7 @@ def renaming(app, page, monkeypatch):
     for number, name in enumerate(("Garden", "House", "Lake"), 1):
         put(app, name, number)
     app.emit_photos()
+    sort_by(page, "Name")
     tile(page, "Garden").click()
     page.keyboard.press("i")
     begun, go_on, fails, update = threading.Event(), threading.Event(), [], app.update_photo
@@ -360,9 +363,7 @@ def test_what_is_typed_during_a_new_name_belongs_to_the_photo(app, page, renamin
     until(lambda: pixels(app, name) == turned, "it is not turned")
     wait(app)
     expect(page.locator(".toolbar b")).to_have_text("House.tif")
-    page.get_by_role("button", name="Previous photo" if not is_renamed else "Next photo").click()
-    if is_renamed:  # Lake is between them
-        page.get_by_role("button", name="Next photo").click()
+    page.get_by_role("button", name="Previous photo").click()  # also with its new name
     expect(page.locator(".toolbar b")).to_have_text(f"{name}.tif")
     expect(details.locator(".chip")).to_have_text(["Oma"])
 
@@ -589,13 +590,98 @@ def test_what_is_typed_without_a_connection_is_saved_later(app, page):
 @pytest.fixture
 def album(app, page):
     """A folder with many finished photos. They have a size like all from the app, otherwise the
-    rows change whenever another preview is there."""
+    rows change whenever another preview is there. They were scanned together, so they are sorted by
+    their names."""
     for n in range(1, 61):
-        app.library.write_sidecar(f"foto-{n:04}", {"master": {"size_mm": [70, 50]}})
-        put(app, f"foto-{n:04}", 4 * n)
+        name = f"foto-{n:04}"
+        entry = {"file": f"{name}-1.tif", "scanned": "2026-12-01 10:00:00", "position_mm": [n, 1]}
+        app.library.write_sidecar(name, {"master": {"size_mm": [70, 50]}, "scans": [entry]})
+        put(app, name, 4 * n)
     app.emit_photos()
     expect(page.locator(".item")).to_have_count(60)
     return page.locator("[data-scroll=grid]")
+
+
+def shown(page):
+    """The photos in the order in which the overview shows them."""
+    return page.locator(".item .open")
+
+
+def expect_order(page, *numbers: int) -> None:
+    labels = [re.compile(f"foto-{n:04}$") for n in numbers]
+    expect(page.locator(".item .name")).to_have_text(labels)
+
+
+@pytest.fixture
+def mixed(app, page):
+    """Photos by the time of their first scan: 2 and 3 together, then 1, 5 and 4."""
+    scanned = {
+        1: ["2026-12-03 10:00:00"],
+        2: ["2026-12-01 10:00:00", "2026-12-24 10:00:00"],
+        3: ["2026-12-01 10:00:00"],
+        4: ["2026-12-05 10:00:00"],
+    }
+    taken = {1: "1974-06", 2: "", 3: "1960/1965", 4: "1974", 5: ""}
+    for n in range(1, 6):
+        name = f"foto-{n:04}"
+        entries = [
+            {"file": f"{name}-{number}.tif", "scanned": when, "position_mm": [n, number]}
+            for number, when in enumerate(scanned.get(n, []), 1)
+        ]
+        sidecar = {"master": {"size_mm": [70, 50]}, "taken": taken[n], "scans": entries}
+        app.library.write_sidecar(name, sidecar)
+        path = put(app, name, 40 * n)
+        # Only the fifth has no other time.
+        os.utime(path, (0, datetime(2026, 12, 4, 10).timestamp()))
+    app.emit_photos()
+    expect(page.locator(".item")).to_have_count(5)
+
+
+def sort_by(page, name: str) -> None:
+    page.locator(".sort > .button").click()
+    page.get_by_role("menuitemradio", name=name).click()
+
+
+def test_sorts_the_photos(app, page, mixed):
+    button, reverse = page.locator(".sort > .button"), page.get_by_role("button", name="Reverse")
+    expect(button).to_have_text("Last scanned")
+    expect_order(page, 4, 5, 1, 2, 3)
+    reverse.click()
+    expect_order(page, 2, 3, 1, 5, 4)
+    sort_by(page, "Date taken")
+    expect_order(page, 1, 4, 3, 2, 5)
+    reverse.click()
+    expect_order(page, 3, 4, 1, 2, 5)  # those without a date are still at the end
+    page.reload()
+    expect(button).to_have_text("Date taken")
+    expect_order(page, 3, 4, 1, 2, 5)
+    sort_by(page, "Name")
+    expect_order(page, 1, 2, 3, 4, 5)
+    reverse.click()
+    expect_order(page, 5, 4, 3, 2, 1)
+
+
+def test_everything_follows_the_order(app, page, mixed):
+    page.locator("#search").fill("19")
+    expect_order(page, 4, 1, 3)
+    page.locator("#search").fill("")
+    title = page.locator(".toolbar b")
+    tile(page, "foto-0004").click()
+    for n in (5, 1, 2):
+        page.keyboard.press("ArrowRight")
+        expect(title).to_have_text(f"foto-{n:04}.tif")
+    page.keyboard.press("ArrowLeft")
+    expect(title).to_have_text("foto-0001.tif")
+    page.keyboard.press("Delete")
+    page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    expect(title).to_have_text("foto-0002.tif")
+    page.keyboard.press("Escape")
+    expect_order(page, 4, 5, 2, 3)
+    page.get_by_role("button", name="Select", exact=True).nth(0).click()
+    page.get_by_role("button", name="Select", exact=True).nth(2).click(modifiers=["Shift"])
+    expect(page.locator(".item.selected .name")).to_have_text(
+        ["foto-0004", "foto-0005", "foto-0002"]
+    )
 
 
 def top(album) -> float:
@@ -641,10 +727,22 @@ def test_goes_back_to_the_same_place_among_folders(app, page):
         assert top(area) == pytest.approx(500, abs=1)
 
 
-def test_new_scans_are_in_view(app, page, album):
+def place_in(album, photo) -> float:
+    """How far a photo is below the upper edge of the overview."""
+    return photo.bounding_box()["y"] - album.bounding_box()["y"]
+
+
+@pytest.mark.parametrize("direction", ["down", "up"])
+def test_new_scans_are_in_view(app, page, album, direction):
+    if direction == "up":
+        page.get_by_role("button", name="Reverse order").click()
+        expect(shown(page).nth(59)).to_have_attribute("aria-label", "Open foto-0060")
     app.scanner.lay(draw_photo(), 2)
+    album.evaluate("area => area.scrollTo(0, 700)")
+    until(lambda: top(album) == 700, "it does not scroll")
     scan(page, app)
-    expect(tile(page, "foto-0061")).to_be_visible()
+    new = shown(page).nth(0 if direction == "down" else 60)
+    expect(new).to_have_attribute("aria-label", "Open foto-0061")
     until(lambda: in_view(tile(page, "foto-0061")), "the new photo is not in view")
     app.scanner.lay(draw_photo(seed=2), 0)
 
@@ -657,10 +755,66 @@ def test_new_scans_are_in_view(app, page, album):
     page.locator("#side").get_by_role("button", name="Scan", exact=True).click()
     album.evaluate("area => area.scrollTo(0, 300)")
     until(lambda: top(album) == 300, "it does not scroll")
+    before = place_in(album, tile(page, "foto-0014"))
     looked.set()
     expect(tile(page, "foto-0062")).to_have_count(1, timeout=30_000)
     wait(app)
-    assert top(album) == 300
+    assert not in_view(tile(page, "foto-0062"))
+    # It may stand in the next row now, but the overview has not moved on.
+    assert place_in(album, tile(page, "foto-0014")) == pytest.approx(before, abs=250)
+
+
+def test_the_overview_stays_where_it_is(app, page, album):
+    """Although several rows come before the photos that are looked at."""
+    album.evaluate("area => area.scrollTo(0, 700)")
+    until(lambda: top(album) == 700, "it does not scroll")
+    before = place_in(album, tile(page, "foto-0030"))
+    for n in range(61, 85):
+        app.library.write_sidecar(f"foto-{n:04}", {"master": {"size_mm": [70, 50]}})
+        put(app, f"foto-{n:04}", n)
+    app.library.look_again()
+    app.emit_photos()
+    expect(page.locator(".item")).to_have_count(84)
+    assert top(album) > 1000
+    assert place_in(album, tile(page, "foto-0030")) == pytest.approx(before, abs=250)
+
+
+def test_the_arrows_keep_the_order_while_dates_are_entered(app, page, album):
+    title, details = page.locator(".toolbar b"), page.locator(".details")
+
+    def step(name: str, *titles: str) -> None:
+        for one in titles:
+            page.get_by_role("button", name=f"{name} photo").click()
+            expect(title).to_have_text(f"{one}.tif")
+
+    def enter(label: str, value: str, name: str) -> None:
+        details.get_by_label(label, exact=True).fill(value)
+        page.keyboard.press("Tab")
+        until(lambda: photos(app).get(name, {}).get(label.lower()) == value, "it is not saved")
+
+    sort_by(page, "Date taken")
+    page.get_by_role("button", name="No date").click()
+    tile(page, "foto-0058").click()
+    page.keyboard.press("i")
+    enter("Taken", "1974", "foto-0058")
+    step("Next", "foto-0059")
+    enter("Name", "Rome", "Rome")
+    step("Next", "foto-0060")
+    step("Previous", "Rome", "foto-0058")  # although it has a date now
+    put(app, "foto-0061")
+    app.delete_photos(["foto-0057"])
+    step("Previous", "foto-0056")
+    step("Next", "foto-0058", "Rome", "foto-0060", "foto-0061")
+    expect(page.get_by_role("button", name="Next photo")).to_have_count(0)
+    page.get_by_role("button", name="Back to overview").click()
+    until(lambda: in_view(tile(page, "foto-0061")), "the last photo is not in view")
+    page.get_by_role("button", name="No date").click()
+    expect(shown(page).first).to_have_attribute("aria-label", "Open foto-0058")
+    tile(page, "foto-0061").click()
+    enter("Taken", "1980", "foto-0061")
+    page.get_by_role("button", name="Back to overview").click()
+    expect(shown(page).first).to_have_attribute("aria-label", "Open foto-0061")
+    until(lambda: in_view(tile(page, "foto-0061")), "the last photo is not in view")
 
 
 def test_tiles_stay_while_others_change(app, page, album):
@@ -938,6 +1092,7 @@ def test_photos_are_freshened_up_each_in_its_own_way(app, page):
     for seed, light in ((1, 1.0), (2, 0.4)):
         app.scanner.lay(draw_photo(seed=seed) * np.float32(light), 1)
         scan(page, app)
+    sort_by(page, "Name")
     for n in (0, 1):
         page.get_by_role("button", name="Select", exact=True).nth(n).click()
     page.get_by_role("button", name="Freshen up").click()
@@ -1193,6 +1348,7 @@ def test_note_is_kept_until_the_drive_has_space(app, page, monkeypatch):
     for seed in (1, 7):
         app.scanner.lay(draw_photo(seed=seed), 2)
         scan(page, app)
+    sort_by(page, "Name")
     write, update = app.library.is_full, app.update_photo
 
     def fail(*args: object, **changes: object) -> None:

@@ -51,6 +51,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
   at once.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
   lack a date or tags, or that have something to check.
+- **Sorting** by the last scan, the date taken or the name, in both directions. A photo stays in its
+  place if it gets another scan.
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.
 - **Zoom**: check every pixel with the mouse wheel, by pinching or with a double click.
 - **Live view**: see on the glass what the scanner is reading, also enlarged, and stop it if

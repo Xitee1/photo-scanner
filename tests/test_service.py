@@ -1584,6 +1584,20 @@ def test_streaks_of_a_photo_between_others(app):
     assert corrected.mean(axis=(0, 2)) == pytest.approx(clean.mean(axis=(0, 2)), rel=0.01)
 
 
+def test_tells_when_a_photo_was_scanned_first(app):
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    first = state(app)["scans"][0]["scanned"]
+    sidecar = app.library.read_sidecar(app.library.photo("foto-0001"))
+    more = {"file": "foto-0001-2.tif", "scanned": "9999-01-01 00:00:00", "position_mm": [1, 1]}
+    app.library.write_sidecar("foto-0001", {**sidecar, "scans": [more, *sidecar["scans"]]})
+    path = app.library.folder / "Rome.tif"
+    images.write(path, np.zeros((60, 30, 3), np.uint8), None, "tiff")
+    os.utime(path, (0, datetime(2001, 2, 3, 4, 5, 6).timestamp()))
+    times = {photo["name"]: photo["scanned"] for photo in app.photos_state()["photos"]}
+    assert times == {"foto-0001": first, "Rome": "2001-02-03 04:05:06"}
+
+
 def test_outlines_of_the_photos_that_were_found(app):
     lay_together(app, (draw_photo(), 28, 60, 0), (draw_photo(seed=7), 80, 150, 0))
     seen = []

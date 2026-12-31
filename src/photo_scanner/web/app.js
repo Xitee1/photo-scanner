@@ -22,11 +22,12 @@ const server = {
 const view = {
   folder: null, // the open one, '' is the first of all and null leaves the choice to the app
   photo: null, // name of the open photo, null shows the overview
+  order: [], // the names that the arrows follow, as they were when the first photo was opened
   file: null, // open scan or note, null shows the master
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
   details: false,
   glass: false, // the glass is shown in the main area
-  menu: false, // of the open folder
+  menu: null, // the open one, that of the folder or 'sort'
   trash: null, // what was deleted in the folder, while it is shown
   edit: null,
   selection: new Set(),
@@ -224,6 +225,7 @@ function followRename(from, to) {
   }
   if (view.photo === from) Object.assign(view, { photo: to, file: followFile(view.file) });
   if (view.seen === from) view.seen = to;
+  view.order = view.order.map((name) => (name === from ? to : name));
   if (view.anchor === from) view.anchor = to;
   if (view.selection.delete(from)) view.selection.add(to);
   if (view.edit?.names) view.edit.names = view.edit.names.map((name) => (name === from ? to : name));
@@ -380,10 +382,12 @@ function receive({ type, ...data }) {
     const hadPending = server.pending.length > 0;
     sortFolders(data.folders);
     Object.assign(server, data);
+    server.photos = inOrder(server.photos);
     showEntered();
     for (const [name, { open }] of entered) if (!open) entered.delete(name);
     if (loaded && server.photos.some((photo) => !known.has(photo.name) && !isFound(photo)))
       clearSearch();
+    if (before) addToOrder(known);
     if (before) showNewFile(before);
     searchChanged();
     followTurns();
@@ -1095,6 +1099,73 @@ const pendingItem = (entry) => ({
   shape: shapeOf(entry),
 });
 
+// --- Order ------------------------------------------------------------------
+
+/** What the photos can be sorted by, and where the arrow points at first: the newest is on top. */
+const SORTS = { scanned: 'down', taken: 'down', name: 'up' };
+const { compare: compareNames } = new Intl.Collator(language, { numeric: true });
+
+function sorting() {
+  const [key, direction] = (localStorage.getItem('sort') ?? '').split(' ');
+  return SORTS[key] ? { key, direction } : { key: 'scanned', direction: SORTS.scanned };
+}
+
+function sortBy(key, direction) {
+  localStorage.setItem('sort', `${key} ${direction}`);
+  server.photos = inOrder(server.photos);
+  scrollToTop();
+}
+
+/** Photos that do not have what they are sorted by are always the last ones. */
+function inOrder(photos) {
+  const { key, direction } = sorting();
+  const sign = direction === 'up' ? 1 : -1;
+  return photos.toSorted((a, b) => {
+    if (key === 'name') return sign * compareNames(a.name, b.name);
+    const [one, other] = [a[key], b[key]];
+    if (one === other) return compareNames(a.name, b.name);
+    if (!one || !other) return one ? -1 : 1;
+    return one < other ? -sign : sign;
+  });
+}
+
+/** New photos come after the one that they follow in the overview, all others stay in their places. */
+function addToOrder(known) {
+  const { order } = view;
+  let last = null;
+  for (const photo of server.photos) {
+    const { name } = photo;
+    if (!known.has(name) && !order.includes(name) && isFound(photo))
+      order.splice(order.indexOf(last) + 1, 0, name);
+    if (order.includes(name)) last = name;
+  }
+}
+
+/** Scans that belong to no photo yet are where a new one would be. */
+function withPending(photos) {
+  const { prefix, digits } = server.settings;
+  const name = inside(view.folder, `${prefix}-${'9'.repeat(digits)}`);
+  return inOrder([...photos, ...server.pending.map((entry) => ({ taken: '', ...entry, name }))]);
+}
+
+const isNewOnTop = () => sorting().key !== 'taken' && sorting().direction === 'down';
+
+function sortTools() {
+  const { key, direction } = sorting();
+  const item = (name) => `<button role="menuitemradio" aria-checked="${name === key}"
+    data-action="sort" data-value="${name}">${name === key ? icon('check') : ''}${t(`sort_${name}`)}</button>`;
+  const label = t(`sort_${key}`);
+  const open = button('menu', `<span>${label}</span>`, 'text', {
+    iconName: 'sort',
+    attributes: `data-value="sort" title="${t('sort')}" aria-label="${t('sort')}: ${label}"
+      aria-haspopup="menu" aria-expanded="${view.menu === 'sort'}"`,
+  });
+  const items = Object.keys(SORTS).map(item).join('');
+  return `<div class="menu-place sort">${open}
+    ${iconButton('reverse', direction === 'up' ? 'arrowUp' : 'arrowDown', t('reverse_order'))}
+    ${view.menu === 'sort' ? `<div class="menu" role="menu">${items}</div>` : ''}</div>`;
+}
+
 // --- Tiles ------------------------------------------------------------------
 
 /**
@@ -1117,6 +1188,9 @@ function fillGrid(items) {
   if (isUnchanged || isPressed()) return;
   const before = new Map(tiles);
   tiles.clear();
+  // Those that are gone leave first, or all that come after them would have to be moved.
+  const wanted = new Set(items.map(({ key }) => key));
+  for (const [key, { node }] of before) if (!wanted.has(key)) node.remove();
   items.forEach((item, index) => {
     const { key, style, html } = item;
     const { node = document.createElement('div'), html: old } = before.get(key) ?? {};
@@ -1131,7 +1205,6 @@ function fillGrid(items) {
     if (grid.children[index] !== node) grid.insertBefore(node, grid.children[index] ?? null);
     tiles.set(key, { ...item, node });
   });
-  for (const { node } of before.values()) node.remove();
   layOut();
 }
 
@@ -1176,7 +1249,8 @@ function noteArrival(known, hadPending) {
   // A photo that takes the place of a pending scan is where that was.
   const isNew = ({ name, busy }) => busy && !hadPending && !known.has(name);
   const last = server.pending.at(-1);
-  const key = last ? `/${last.scan}` : server.photos.findLast(isNew)?.name;
+  const fresh = server.photos.filter(isNew);
+  const key = last ? `/${last.scan}` : fresh.at(isNewOnTop() ? 0 : -1)?.name;
   if (key && !tiles.has(key)) arrival.key = key;
 }
 
@@ -1194,7 +1268,8 @@ document.addEventListener(
     if (target.dataset?.scroll !== 'grid') return;
     view.top = target.scrollTop;
     if (performance.now() < arrival.movedUntil) return;
-    arrival.isWanted = target.scrollTop + target.clientHeight > target.scrollHeight - 80;
+    const { scrollTop, clientHeight, scrollHeight } = target;
+    arrival.isWanted = isNewOnTop() ? scrollTop < 80 : scrollTop + clientHeight > scrollHeight - 80;
   },
   true,
 );
@@ -1234,8 +1309,8 @@ function overview() {
   }
   if (view.review) return reviewed();
   const folders = server.folders.filter(isFolderFound);
-  const pending = isFiltered() ? [] : server.pending;
-  const items = [...server.photos.filter(isFound).map(gridItem), ...pending.map(pendingItem)];
+  const photos = isFiltered() ? server.photos.filter(isFound) : withPending(server.photos);
+  const items = photos.map((one) => (one.scan ? pendingItem(one) : gridItem(one)));
   const isEmpty = !server.folders.length && !server.photos.length;
   // The first scan is on the way.
   const isWaiting = isEmpty && server.scanner.folder === view.folder;
@@ -1305,7 +1380,8 @@ function openPath() {
   const n = isFiltered() ? server.photos.filter(isFound).length : total;
   const text = n < total ? 'count_found' : total === 1 ? 'count_one' : 'count';
   const count = total ? `<span class="count caption">${t(text, { n, total })}</span>` : '';
-  return pathRow(view.folder ?? '', 'folder', count + tools) + progress;
+  const sort = total ? sortTools() : '';
+  return pathRow(view.folder ?? '', 'folder', count + sort + tools) + progress;
 }
 
 function folderMenu() {
@@ -1321,8 +1397,8 @@ function folderMenu() {
   ].filter(Boolean);
   if (!items.length) return '';
   return `<div class="menu-place">
-    ${iconButton('menu', 'more', t('more'), `aria-haspopup="menu" aria-expanded="${view.menu}"`)}
-    ${view.menu ? `<div class="menu" role="menu">${items.join('')}</div>` : ''}</div>`;
+    ${iconButton('menu', 'more', t('more'), `data-value="folder" aria-haspopup="menu" aria-expanded="${view.menu === 'folder'}"`)}
+    ${view.menu === 'folder' ? `<div class="menu" role="menu">${items.join('')}</div>` : ''}</div>`;
 }
 
 /** The open folder, or one above it, is called differently now or was deleted here. */
@@ -1333,7 +1409,7 @@ function followFolder({ old, new: name }) {
   if (folder === view.folder) return;
   const photo = follow(view.photo);
   show(folder.replace(/^\//, ''));
-  view.photo = photo;
+  Object.assign(view, { photo, order: view.order.map(follow) });
   updateAddress(true);
   render();
 }
@@ -3354,6 +3430,10 @@ function open(name, file = null) {
   if (view.isByKey && (name || left))
     view.returnFocus = name ? '#main' : `.open[data-value="${CSS.escape(left)}"]`;
   if (view.photo) view.seen = view.photo;
+  if (name && !(view.photo && view.order.includes(name))) {
+    const photos = server.photos.filter((photo) => photo.name === name || isFound(photo));
+    view.order = photos.map((photo) => photo.name);
+  }
   Object.assign(view, { photo: name, file, glass: false, trash: null });
   Object.assign(view, { edit: null, picker: null, wrong: {} });
   leaveReview();
@@ -3371,12 +3451,13 @@ function openTrash() {
   loadTrash();
 }
 
-/** The next photo that is found, also if the open one does not match any more. */
+/** The next photo that is still there. Dates may be entered for one after the other this way. */
 function nextPhoto(offset) {
-  const { photos } = server;
-  const from = photos.findIndex((photo) => photo.name === view.photo);
-  const others = offset > 0 ? photos.slice(from + 1) : photos.slice(0, from).reverse();
-  return others.find(isFound)?.name;
+  const { order, photo } = view;
+  const from = order.indexOf(photo);
+  const others = offset > 0 ? order.slice(from + 1) : order.slice(0, from).reverse();
+  const there = new Set(server.photos.map(({ name }) => name));
+  return others.find((name) => there.has(name));
 }
 
 /** Download the photos as JPG files, the browser asks where to save them if it is set so. */
@@ -3404,7 +3485,7 @@ const actions = {
     Object.assign(view, { dialog: back, picker: null, wrong: {} });
     socket?.close();
     if (kind === 'folder' && !back)
-      view.returnFocus = `[data-action=${isOld ? 'menu' : 'ask-folder'}]`;
+      view.returnFocus = isOld ? '[data-action=menu][data-value=folder]' : '[data-action=ask-folder]';
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -3479,7 +3560,16 @@ const actions = {
   },
   'save-here': (gone) => api('PUT', 'scans/waiting', { gone, folder: view.folder }),
   'scan-here': () => scanTo(view.folder),
-  menu: () => (view.menu = !view.menu),
+  menu: (name) => (view.menu = name === view.menu ? null : name),
+  sort(key) {
+    if (document.activeElement.matches(':focus-visible'))
+      view.returnFocus = '[data-action=menu][data-value=sort]';
+    if (key !== sorting().key) sortBy(key, SORTS[key]);
+  },
+  reverse() {
+    const { key, direction } = sorting();
+    sortBy(key, direction === 'up' ? 'down' : 'up');
+  },
   'ask-rename-folder'() {
     view.dialog = { kind: 'folder', title: titleOf(view.folder), isOld: true };
   },
@@ -3736,8 +3826,11 @@ const actions = {
     view.dialog = null;
     view.selection.clear();
     const next = names.includes(view.photo) ? (nextPhoto(1) ?? nextPhoto(-1)) : null;
+    const { order } = view;
     const done = await api('POST', 'photos/delete', { photos });
-    if (done !== undefined && next && !names.includes(next)) open(next);
+    if (done === undefined || !next || names.includes(next)) return;
+    open(next);
+    view.order = order; // the photo may have been gone before the answer came
   },
   'take-date': (taken) => savePhoto(view.photo, { taken }),
   async 'take-text'(file) {
@@ -3897,7 +3990,7 @@ document.addEventListener('click', async (event) => {
   if (event.target.matches('.chips')) $('input', event.target).focus();
   const target = event.target.closest('[data-action]');
   if (view.menu && target?.dataset.action !== 'menu') {
-    view.menu = false; // a click beside it only closes it
+    view.menu = null; // a click beside it only closes it
     if (!event.target.closest('.menu')) return render();
   }
   if (!target || target.disabled) return;

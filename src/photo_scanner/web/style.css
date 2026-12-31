@@ -1025,6 +1025,21 @@ input[type='range'] {
 .menu button:disabled {
   opacity: 0.38;
 }
+.sort {
+  display: flex;
+}
+.sort > .button .icon {
+  display: none;
+}
+.sort .menu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 52px;
+}
+.sort .menu .icon {
+  margin-left: -36px;
+}
 .path .first {
   flex: none;
   padding: 8px;
@@ -1175,6 +1190,9 @@ input[type='range'] {
   }
   .path .button span {
     display: none;
+  }
+  .sort > .button .icon {
+    display: block;
   }
 }
 @container (max-width: 400px) {

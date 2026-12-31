@@ -170,6 +170,11 @@ def _now() -> str:
     return datetime.now().isoformat(sep=" ", timespec="seconds")
 
 
+def _time_of(info: tuple[int, int]) -> str:
+    """When a file was changed, written like the time of a scan."""
+    return datetime.fromtimestamp(info[1] / 1e9).isoformat(sep=" ", timespec="seconds")
+
+
 def _cut(samples: np.ndarray, area: Area, wanted: Area, dpi: tuple[int, int]) -> np.ndarray:
     x, y = dpi[0] / MM_PER_INCH, dpi[1] / MM_PER_INCH
     rows = slice(round((wanted.top - area.top) * y), round((wanted.bottom - area.top) * y))
@@ -1082,7 +1087,7 @@ class Service:
                     {
                         "scan": str(scan.version),
                         "waits": scan.is_told,
-                        **{key: scan.entry.get(key) for key in LOOK},
+                        **{key: scan.entry.get(key) for key in ("scanned", *LOOK)},
                     }
                     for scan in pending
                 ],
@@ -1203,6 +1208,7 @@ class Service:
             "taken": sidecar.get("taken", ""),
             "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
             "suggested": _suggested(sidecar),
+            "scanned": self._first_scan(photo, album),
             "check": ["unreadable"] if is_unreadable else _to_check(sidecar),
             "tags": sidecar.get("tags", []),
             "keep_scans": sidecar.get("keep_scans", False),
@@ -1369,9 +1375,16 @@ class Service:
             if scan := self._unsaved.get(path):
                 times.append(scan.entry["scanned"])
             elif info := album.files.get(path.name):
-                when = datetime.fromtimestamp(info[1] / 1e9)
-                times.append(when.isoformat(" ", "seconds"))
+                times.append(_time_of(info))
         return times
+
+    def _first_scan(self, photo: Photo, album: Album) -> str:
+        """When a photo was scanned first. Pictures from others have only the time of their file."""
+        if times := [time for time in self._scan_times(photo, album) if time]:
+            return min(times)
+        paths = [photo.master, *photo.scans.values(), *photo.notes.values()]
+        infos = [album.files[path.name] for path in paths if path and path.name in album.files]
+        return min(map(_time_of, infos), default="")
 
     def choose_for_note(self, name: str | None, folder: str | None = None) -> None:
         """The photo that the next note belongs to, None for the one that was scanned last."""
