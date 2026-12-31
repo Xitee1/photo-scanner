@@ -2291,7 +2291,7 @@ function viewer(photo) {
       : '';
   // What is there for every picture is on the right, so that it always keeps its place.
   const tools = `${confirm}${checkDate}${canSeparate ? iconButton('separate', 'separate', t('separate'), '', locked) : ''}
-    ${isNote && server.photos.length > 1 ? iconButton('ask-move-note', 'moveNote', t('move_note'), '', locked) : ''}
+    ${isNote && server.photos.length > 1 ? iconButton('ask-move-note', 'moveNote', t('move_note'), '', locked || (file.saving ? t('saving') : '')) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), '', locked) : ''}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), '', lockedRaws) : ''}
     ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), '', lockedRaws) : ''}
