@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -33,6 +33,7 @@ from photo_scanner.library import (
     Album,
     Library,
     Photo,
+    at_once,
     folder_of,
     inside,
     renamed,
@@ -1826,7 +1827,7 @@ class Service:
                 sidecar.update(taken=day, stamped=day)
                 key = f"date-{uuid4().hex}"
                 self._entered[key] = photo.name, day
-            self._save_texts(photo.name, sidecar, before)
+            self._save_texts([(photo, sidecar, before)])
         if key:
             self._message("date_entered", key, name=photo.name, date=day)
         self.emit_photos()
@@ -1860,7 +1861,7 @@ class Service:
         before = _texts(sidecar)
         _set_taken(sidecar, "")
         sidecar["dismissed"] = [*sidecar.get("dismissed", []), day]
-        self._save_texts(name, sidecar, before)
+        self._save_texts([(photo, sidecar, before)])
         self.emit_photos()
 
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
@@ -2041,11 +2042,12 @@ class Service:
     @staticmethod
     def _memory_for(scans: Iterable[Path]) -> int:
         """Bytes for the master of these scans, measured with photos of different sizes."""
+        scans = list(scans)
+        shapes, resolutions = at_once(images.read_shape, scans), at_once(images.read_dpi, scans)
         sizes, pixels = [], []
-        for path in scans:
-            shape, dpi = images.read_shape(path), images.read_dpi(path) or (300, 300)
+        for shape, dpi in zip(shapes, resolutions, strict=True):
             sizes.append(math.prod(shape))
-            pixels.append(_compared_pixels(shape, dpi))
+            pixels.append(_compared_pixels(shape, dpi or (300, 300)))
         need = SCAN_FACTOR * max(sizes) + sum(sizes) / 2 + MEMORY_MORE
         if len(sizes) > 1:
             compared = COMPARED_FACTOR * max(sizes) + COMPARED_BYTES * max(pixels) + COMPARED_MORE
@@ -2277,7 +2279,21 @@ class Service:
     def _photo(self, name: str, *, calculating: bool = False) -> Photo:
         """A photo to change. ``calculating`` allows it also while the master is made, or while a
         new scan is on the way."""
-        photo = self.library.photos(folder_of(name)).get(name)
+        return self._checked(name, self.library.find(name), calculating)
+
+    def _photos(self, names: list[str], *, calculating: Collection[str] = ()) -> list[Photo]:
+        """The same for several with a single look at their folder. ``calculating`` are those for
+        which it is allowed."""
+        there = self._there(names)
+        return [self._checked(name, photo, name in calculating) for name, photo in there.items()]
+
+    def _there(self, names: Iterable[str]) -> dict[str, Photo | None]:
+        """Photos as they are right now, None for those that are gone."""
+        names = list(names)
+        found = {folder: self.library.photos(folder) for folder in set(map(folder_of, names))}
+        return {name: found[folder_of(name)].get(name) for name in names}
+
+    def _checked(self, name: str, photo: Photo | None, calculating: bool) -> Photo:
         if not photo:
             raise RequestError("unknown_photo", name=name)
         requests = [request for request in (self._current, self._queued) if request]
@@ -2418,34 +2434,51 @@ class Service:
                 self.library.rename(change, photo, new_name, sidecar)
             self._follow(name, new_name)
             name = new_name
-            self._touch(name, sidecar, before)
+            photo = self.library.photo(name)
+            if photo.master:
+                self._follow_plain(photo, self._touch(photo, photo.master.stat(), sidecar, before))
         else:
-            self._save_texts(name, sidecar, before)
+            self._save_texts([(photo, sidecar, before)])
         self.emit_photos()
         return name
 
-    def _save_texts(self, name: str, sidecar: Sidecar, before: tuple) -> None:
-        self.library.write_sidecar(name, sidecar)
-        self._touch(name, sidecar, before)
+    def _save_texts(self, changed: list[tuple[Photo, Sidecar, tuple]]) -> None:
+        """Photos that were read just now, their sidecars and the texts from before."""
 
-    def _touch(self, name: str, sidecar: Sidecar, before: tuple) -> None:
+        def save(one: tuple[Photo, Sidecar, tuple]) -> int | None:
+            photo, sidecar, before = one
+            try:
+                info = photo.master and photo.master.stat()
+            except FileNotFoundError:  # another program was faster
+                raise RequestError("unknown_photo", name=photo.name) from None
+            self.library.write_sidecar(photo.name, sidecar, photo)
+            return self._touch(photo, info, sidecar, before) if info else None
+
+        for (photo, *_), time_before in zip(changed, at_once(save, changed), strict=True):
+            self._follow_plain(photo, time_before)
+
+    def _touch(
+        self, photo: Photo, info: os.stat_result, sidecar: Sidecar, before: tuple
+    ) -> int | None:
         """If the texts are not those of ``before`` any more, the master gets the present time.
 
-        Programs like Immich only look for that to read the sidecar again.
+        Programs like Immich only look for that to read the sidecar again. Returns the time that it
+        had until now.
         """
-        master = self.library.photo(name).master
-        if not master or _texts(sidecar) == before:
-            return
-        info = master.stat()
+        if _texts(sidecar) == before:
+            return None
         try:
-            os.utime(master)
+            os.utime(photo.master)
         except OSError as error:  # not every folder allows it
-            log.warning("cannot change the time of %s: %s", master.name, error)
-            return
-        self.library.changed(master)
-        self.previews.touched(master, info)
-        if plain := self._plain.pop((name, info.st_mtime_ns), None):
-            self._keep_plain(name, master, plain)
+            log.warning("cannot change the time of %s: %s", photo.master.name, error)
+            return None
+        self.library.changed(photo.master)
+        self.previews.touched(photo.master, info)
+        return info.st_mtime_ns
+
+    def _follow_plain(self, photo: Photo, time_before: int | None) -> None:
+        if plain := self._plain.pop((photo.name, time_before), None):
+            self._keep_plain(photo.name, photo.master, plain)
 
     @staticmethod
     def _rename_entries(sidecar: Sidecar, name: str, new_name: str) -> None:
@@ -2473,10 +2506,10 @@ class Service:
     def describe(self, names: list[str], taken: str, note: str, tags: list[str]) -> None:
         """Set the date of several photos and add a note and tags, all only if given."""
         taken = self.parse_date(taken)
-        photos = [self._photo(name, calculating=True) for name in names]
-        sidecars = {photo.name: self.library.read_sidecar(photo) for photo in photos}
-        changed = {}
-        for name, sidecar in sidecars.items():
+        photos = self._photos(names, calculating=names)
+        sidecars = list(at_once(self.library.read_sidecar, photos))
+        changed, texts = {}, []
+        for photo, sidecar in zip(photos, sidecars, strict=True):
             before, was = _texts(sidecar), _described(sidecar)
             if taken:
                 _set_taken(sidecar, taken)
@@ -2484,8 +2517,9 @@ class Service:
                 sidecar["note"] = "\n".join(filter(None, [sidecar.get("note"), note]))
             if tags:
                 sidecar["tags"] = clean_tags([*sidecar.get("tags", []), *tags])
-            self._save_texts(name, sidecar, before)
-            changed[name] = was, _described(sidecar)
+            texts.append((photo, sidecar, before))
+            changed[photo.name] = was, _described(sidecar)
+        self._save_texts(texts)
         key = f"described-{uuid4().hex}"
         self._described[key] = changed
         self._message("described" if len(names) == 1 else "described_photos", key, n=len(names))
@@ -2494,14 +2528,15 @@ class Service:
     @_alone
     def _take_back_texts(self, key: str) -> None:
         """Only for photos that nobody has described in another way since."""
-        changed, restored = self._described.pop(key), 0
-        for name, (was, now) in changed.items():
-            photo = self.library.photos(folder_of(name)).get(name)
-            sidecar = self.library.read_sidecar(photo) if photo else {}
-            if photo and _described(sidecar) == now and name not in self._moving:
-                before = _texts(sidecar)
-                self._save_texts(name, sidecar | was, before)
-                restored += 1
+        changed = self._described.pop(key)
+        found = self._there(name for name in changed if name not in self._moving)
+        photos, restored = [photo for photo in found.values() if photo], []
+        sidecars = at_once(self.library.read_sidecar, photos)
+        for photo, sidecar in zip(photos, sidecars, strict=True):
+            was, now = changed[photo.name]
+            if _described(sidecar) == now:
+                restored.append((photo, sidecar | was, _texts(sidecar)))
+        self._save_texts(restored)
         if not restored:
             raise RequestError("cannot_undo")
         self.emit_photos()
@@ -2551,11 +2586,14 @@ class Service:
     @_alone
     def keep_scans(self, names: list[str], keep: bool) -> None:
         """Mark photos whose raw scans are left out when those of many are deleted."""
-        photos = [self._photo(name, calculating=True) for name in self._from_one_folder(names)]
-        for photo in photos:
+        photos = self._photos(self._from_one_folder(names), calculating=names)
+
+        def mark(photo: Photo) -> None:
             sidecar = self.library.read_sidecar(photo)
             if sidecar.get("keep_scans", False) != keep:
-                self.library.write_sidecar(photo.name, sidecar | {"keep_scans": keep})
+                self.library.write_sidecar(photo.name, sidecar | {"keep_scans": keep}, photo)
+
+        list(at_once(mark, photos))
         self.emit_photos()
 
     @_alone
@@ -2610,7 +2648,6 @@ class Service:
         master = self.library.read_sidecar(self._photo(name)).get("master", {})
         return self.plain(name).spot(x, y, min(size, SPOT_MM / master["size_mm"][0]))
 
-    @_alone
     def freshen(self, names: list[str], look: Look) -> None:
         """Give photos the same settings, with everything at 0 none at all. The brightness may be
         their own one.
@@ -2619,29 +2656,31 @@ class Service:
         """
         after = look if visible(look) else None
         for name in dict.fromkeys(names):
-            try:
-                photo = self._photo(name)
-                self._check_raws(photo)
-                if not photo.scans:
-                    raise RequestError("no_scans", name=name)
-            except RequestError as error:  # the others still get them
-                self._message(error.key, **error.params)
-                continue
-            sidecar = self.library.read_sidecar(photo)
-            master = sidecar.setdefault("master", {})
-            before = master.pop("freshen", None)
-            if before == after:
-                continue
-            if after:
-                master["freshen"] = after
-            is_gray = master.get("color") == "gray"
-            is_other = visible(before, is_gray) != visible(after, is_gray)
-            is_other = is_other or "automatic" in look
-            with self._change(masters=[name] if is_other else []) as change:
-                self._put_sidecar(change, photo, sidecar)
-            if is_other:
-                self._ask_rebuild(name)
+            with self._lock:  # only for one at a time, this takes a while for many
+                try:
+                    self._freshen(name, after, "automatic" in look)
+                except RequestError as error:  # the others still get them
+                    self._message(error.key, **error.params)
         self.emit_photos()
+
+    def _freshen(self, name: str, after: Look | None, is_automatic: bool) -> None:
+        photo = self._photo(name)
+        self._check_raws(photo)
+        if not photo.scans:
+            raise RequestError("no_scans", name=name)
+        sidecar = self.library.read_sidecar(photo)
+        master = sidecar.setdefault("master", {})
+        before = master.pop("freshen", None)
+        if before == after:
+            return
+        if after:
+            master["freshen"] = after
+        is_gray = master.get("color") == "gray"
+        is_other = is_automatic or visible(before, is_gray) != visible(after, is_gray)
+        with self._change(masters=[name] if is_other else []) as change:
+            self._put_sidecar(change, photo, sidecar)
+        if is_other:
+            self._ask_rebuild(name)
 
     def jpgs(self, names: list[str]) -> Iterator[tuple[str, bytes]]:
         """Pictures to send to others, without photos whose master is not there yet."""
@@ -2663,7 +2702,7 @@ class Service:
         with self._lock:
             names = self._from_one_folder(names)
             running = self._current and self._current.photo
-            photos = [self._photo(name, calculating=name == running) for name in names]
+            photos = self._photos(names, calculating=[running])
             if running in names and self._is_busy(running):
                 raise RequestError("photo_busy", name=running)
             files = [path for photo in photos for path in photo.files]
@@ -3156,13 +3195,19 @@ class Service:
 
         try:
             photos = self.library.photos(folder)
-            for number, name in enumerate(free):
+
+            def check(name: str) -> tuple[Photo, Sidecar] | None:
+                if not (photo := photos.get(name)) or not photo.scans:
+                    return None
+                sidecar = self.library.read_sidecar(photo)
+                is_fine = not self._why_not(photo, sidecar) and images.is_complete(photo.master)
+                return (photo, sidecar) if is_fine else None
+
+            tell(0)
+            for number, (name, found) in enumerate(zip(free, at_once(check, free), strict=True)):
                 tell(number)
-                if photo := photos.get(name):
-                    sidecar = self.library.read_sidecar(photo)
-                    is_fine = photo.scans and not self._why_not(photo, sidecar)
-                    if is_fine and images.is_complete(photo.master):
-                        ready[name] = photo, sidecar
+                if found:
+                    ready[name] = found
             if ready:
                 with self._lock:
                     key = self._raws_to_trash(folder, ready)

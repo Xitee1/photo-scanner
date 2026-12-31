@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from photo_scanner.service import Service
+from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_service
 from tests.conftest import draw_photo, until
 from tests.test_folders import make, put
@@ -33,6 +33,41 @@ def sent(app) -> list[dict]:
 
 def shown(app: Service) -> None:
     app._showing.submit(lambda: None).result(20)
+
+
+def test_many_photos_need_one_look_at_their_folder(app, lists):
+    names = [f"foto-{n:04}" for n in range(1, 31)]
+    for name in names:
+        put(app, name)
+    app.describe(names, "1965", "Oma", ["Garten"])
+    assert lists == [""]
+    app.keep_scans(names, True)
+    assert lists == ["", ""]
+    photos = app.photos_state()["photos"]
+    assert {(photo["taken"], photo["note"], photo["keep_scans"]) for photo in photos} == {
+        ("1965", "Oma", True)
+    }
+    lists.clear()
+    app.undo(app.events[-1]["undo"])
+    assert lists == [""]
+    assert {photo["taken"] for photo in app.photos_state()["photos"]} == {""}
+
+
+def test_nothing_is_written_if_one_photo_is_gone(app):
+    path = put(app, "a")
+    put(app, "b")
+    path.unlink()
+    with pytest.raises(RequestError, match="unknown_photo"):
+        app.describe(["b", "a"], "1965", "", [])
+    assert not list(app.library.folder.glob("*.xmp"))
+
+
+def test_a_photo_that_goes_at_the_last_moment_leaves_no_sidecar(app, monkeypatch):
+    path, read = put(app, "a"), app.library.read_sidecar
+    monkeypatch.setattr(app.library, "read_sidecar", lambda photo: (path.unlink(), read(photo))[1])
+    with pytest.raises(RequestError, match="unknown_photo"):
+        app.describe(["a"], "1965", "", [])
+    assert not list(app.library.folder.glob("*.xmp"))
 
 
 def test_only_open_folders_are_read(app, sent, lists):
