@@ -28,7 +28,7 @@ from tests.test_safety import (
     told,
     two_photos,
 )
-from tests.test_service import draw_photo, files, last_undo, photos, scan, state, wait
+from tests.test_service import draw_photo, files, in_trash, last_undo, photos, scan, state, wait
 
 app = drawn.app  # the fixture
 
@@ -236,7 +236,7 @@ def test_other_file_in_the_trash_is_not_erased(app, monkeypatch):
     monkeypatch.setattr("photo_scanner.trash.DAYS", -1)
     app._clean_trash()
     assert path.read_bytes() == content
-    app.empty_trash("")
+    app.erase(in_trash(app))
     assert path.read_bytes() == content
     app.undo(app.trash_state("")[0]["key"])  # it is still shown
     assert files(app)["a.tif"] == content
@@ -476,7 +476,7 @@ def test_empty_album_can_be_deleted(app):
     picture(app, "Oma/a.tif")
     app.delete_photos(["Oma/a"])
     assert not app.photos_state("Oma")["empty"]
-    app.empty_trash("Oma")
+    app.erase(in_trash(app, "Oma"))
     assert app.photos_state("Oma")["empty"]
     (app.library.folder / "Oma" / ".trash").mkdir(exist_ok=True)  # from an earlier version
     assert app.photos_state("Oma")["empty"]

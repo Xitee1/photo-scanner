@@ -13,7 +13,7 @@ from photo_scanner import changes, images, service
 from photo_scanner.service import RequestError, Service
 from tests import test_folders, test_service
 from tests.conftest import all_files
-from tests.test_service import last_undo, photos
+from tests.test_service import in_trash, last_undo, photos
 
 app, web = test_service.app, test_folders.web  # the fixtures
 
@@ -172,25 +172,45 @@ def test_deletes_forever_only_what_the_app_has_put_there(app):
     (trash / "not from the app").mkdir()
     (trash / "note.txt").touch()
     (trash / newest / "foreign.txt").touch()
-    app.erase(oldest)
+    app.erase({oldest: in_trash(app)[oldest]})
     assert not (trash / oldest).exists() and shown(app) == [("photos", "b", 1)]
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(oldest)
-    app.empty_trash("")
+    app.erase(in_trash(app))
     left = sorted(path.relative_to(trash).as_posix() for path in trash.rglob("*"))
     assert left == [newest, f"{newest}/foreign.txt", "not from the app", "note.txt"]
     assert shown(app) == [] and shown(app, "Oma") == [("photos", "a", 1)]
+
+
+def test_erases_only_what_was_shown_with_the_question(app):
+    for name in ("a", "b"):
+        put(app, name)
+        app.delete_photos([name])
+    asked = in_trash(app)
+    put(app, "c")
+    app.delete_photos(["c"])  # in another window, while the question is open
+    first = min(asked)
+    trash = app.library.trash
+    with app.library.changes.begin() as change:  # and a part of "a" was restored
+        kept = trash.deletion(first).files
+        trash.add(change, first, {"files": {"a.tif": list(kept["a.tif"])}})
+    app.erase(asked)
+    assert shown(app) == [("photos", "c", 1), ("photos", "a", 1)]
+    assert (app.events[-1]["key"], app.events[-1]["params"]) == ("erased_some", {"n": 1})
+    with pytest.raises(RequestError, match="trash_has_changed"):
+        app.erase({first: asked[first]})
+    app.erase(in_trash(app) | {"../x/20261231-000000-000000": "", max(asked): ""})
+    assert shown(app) == [] and app.events[-1]["key"] == "erased"  # the last one was gone before
 
 
 def test_keeps_what_a_master_still_needs(app):
     put(app, "a")
     app.delete_file("a", "a-1.tif")
     app._waiting.add("a")  # rotation and crop refer to the scan in the trash
-    for erase in (lambda: app.erase(last_undo(app)), lambda: app.empty_trash("")):
-        with pytest.raises(RequestError, match="still_working"):
-            erase()
+    with pytest.raises(RequestError, match="still_working"):
+        app.erase(in_trash(app))
     app._waiting.clear()
-    app.empty_trash("")
+    app.erase(in_trash(app))
     assert shown(app) == []
 
 
@@ -273,7 +293,7 @@ def test_erasing_goes_on_after_a_restart(app, monkeypatch):
 
     monkeypatch.setattr(Path, "unlink", end)
     with pytest.raises(RequestError, match="cannot_erase"):
-        app.empty_trash("")
+        app.erase(in_trash(app))
     monkeypatch.setattr(Path, "unlink", unlink)
     assert shown(app) == []
     with pytest.raises(RequestError, match="cannot_undo"):
@@ -337,10 +357,9 @@ def test_trash_for_the_browser(app, web):
     assert web.get("/api/trash/..%2Fsettings.jpg").status_code in (404, 405)
     assert web.get("/api/trash", params={"folder": "../x"}).status_code == 409
     for key in ("Oma/../20261231-000000-000000", "20261231-000000-000000", "Oma/x"):
-        assert web.delete(f"/api/trash/{key.replace('/', '%2F')}").status_code == 409
-    assert web.delete(f"/api/trash/{entry['key'].replace('/', '%2F')}").status_code == 204
+        assert web.post("/api/trash/erase", json={"entries": {key: "x"}}).status_code == 409
+    assert web.post("/api/trash/erase", json={"entries": entry["entries"]}).status_code == 204
     assert web.get("/api/trash", params={"folder": "Oma"}).json() == []
-    assert web.delete("/api/trash", params={"folder": "Oma"}).status_code == 204
 
 
 def test_does_not_follow_links_in_the_trash(app, tmp_path):
@@ -350,7 +369,7 @@ def test_does_not_follow_links_in_the_trash(app, tmp_path):
     outside: Path = tmp_path / "outside"
     (trash / shown_key(app)).rename(outside)
     (trash / "20261231-000000-000000").symlink_to(outside)
-    app.empty_trash("")
+    app.erase(in_trash(app))
     assert list(outside.glob("*.tif")) and shown(app) == []
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo("20261231-000000-000000")

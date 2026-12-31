@@ -3783,6 +3783,7 @@ class Service:
         path = self.library.folder / folder_of(deletion.key)
         return {
             "key": deletion.key,
+            "entries": {deletion.key: deletion.version},
             "deleted": deletion.time.isoformat(sep=" ", timespec="seconds"),
             "days_left": deletion.days_left,
             "bytes": deletion.size,
@@ -3790,25 +3791,36 @@ class Service:
             **state,
         }
 
-    def erase(self, key: str) -> None:
-        """Delete something forever that is in the trash."""
-        self._deleted(key)
-        if self._is_needed(key):
-            raise RequestError("still_working")
-        self._erase([key])
-        self._message("erased")
+    def erase(self, entries: dict[str, str]) -> None:
+        """Delete exactly these entries of the trash forever, by their keys and versions.
+
+        This is what was shown with the question. Whatever has changed since stays there.
+        """
+        with self._lock:
+            now = {self._key_now(key): version for key, version in entries.items()}
+            trash, is_folder = self.library.trash, self.library.is_folder
+            there = [key for key in now if is_folder(folder_of(key)) and trash.is_there(key)]
+            free = [
+                key
+                for key in there
+                if not self._is_needed(key) and self._version_of_deletion(key) == now[key]
+            ]
+            if not free:
+                is_needed = any(map(self._is_needed, there))
+                raise RequestError("still_working" if is_needed else "trash_has_changed")
+            self._erasing.update(free)  # they cannot be restored meanwhile
+        self._erase(free)
+        if left := len(there) - len(free):
+            self._message("erased_some", n=left)
+        else:
+            self._message("erased")
         self.emit_photos()
 
-    def empty_trash(self, folder: str) -> None:
-        if not self.library.is_folder(folder):
-            raise RequestError("folder_gone", folder=folder)
-        keys = self.library.trash.keys(folder)
-        free = [key for key in keys if not self._is_needed(key)]
-        if keys and not free:
-            raise RequestError("still_working")
-        self._erase(free)
-        self._message("trash_emptied")
-        self.emit_photos()
+    def _version_of_deletion(self, key: str) -> str | None:
+        try:
+            return self.library.trash.deletion(key).version
+        except (OSError, yaml.YAMLError, AttributeError):
+            return None
 
     def _is_needed(self, key: str) -> bool:
         """A master that is being made may take its rotation and crop from a scan in the trash."""
@@ -3816,9 +3828,7 @@ class Service:
             return any(key in self._deletions.get(name, []) for name in self._waiting)
 
     def _erase(self, keys: list[str]) -> None:
-        """Nothing waits for this, but it cannot be restored meanwhile."""
-        with self._lock:
-            self._erasing.update(keys)
+        """Nothing waits for this."""
         try:
             with self._lock:
                 self._check_open()

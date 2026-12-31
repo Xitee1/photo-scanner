@@ -1419,15 +1419,15 @@ function trashView() {
     </div></div>`;
 }
 
-function askErase(entries, title, action, label) {
-  const bytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+function askErase(shown, title, label) {
+  const bytes = shown.reduce((sum, entry) => sum + entry.bytes, 0);
   view.dialog = {
     kind: 'confirm',
     title,
     text: t('erase_text', { size: megabytes(bytes) }),
-    action,
+    action: 'erase',
     label,
-    key: entries[0].key,
+    entries: Object.assign({}, ...shown.map(({ entries }) => entries)),
   };
 }
 
@@ -3528,23 +3528,18 @@ const actions = {
   'ask-erase'(key) {
     const entry = view.trash.find((other) => other.key === key);
     if (!entry) return;
-    askErase([entry], t('erase_title', { what: whole(deletedName(entry)) }), 'erase', t('erase'));
+    askErase([entry], t('erase_title', { what: whole(deletedName(entry)) }), t('erase'));
   },
   erase() {
-    const { key } = view.dialog;
+    const { entries } = view.dialog; // what was shown with the question, and nothing else
     leaveDialog();
-    removeUndo(key);
-    return api('DELETE', `trash/${encodeURIComponent(key)}`);
+    for (const key of Object.keys(entries)) removeUndo(key);
+    return api('POST', 'trash/erase', { entries });
   },
   'ask-empty-trash'() {
     const { length: n } = view.trash;
     const title = t(n === 1 ? 'empty_trash_title_one' : 'empty_trash_title', { n });
-    askErase(view.trash, title, 'empty-trash', t('empty_trash'));
-  },
-  'empty-trash'() {
-    leaveDialog();
-    for (const { key } of view.trash) removeUndo(key);
-    return api('DELETE', `trash?${new URLSearchParams({ folder: view.folder })}`);
+    askErase(view.trash, title, t('empty_trash'));
   },
   home: () => open(null),
   step(offset) {

@@ -90,6 +90,10 @@ class NamesBody(BaseModel):
     names: list[str] = Field(min_length=1)
 
 
+class EraseBody(BaseModel):
+    entries: dict[str, str] = Field(min_length=1)  # versions by keys, as they were shown
+
+
 class KeepBody(NamesBody):
     keep: bool
 
@@ -531,14 +535,9 @@ def _get_trash(folder: str) -> list[dict]:
     return service.trash_state(folder)
 
 
-@app.delete("/api/trash", status_code=204)
-def _delete_trash(folder: str) -> None:
-    service.empty_trash(folder)
-
-
-@app.delete("/api/trash/{key:path}", status_code=204)
-def _delete_deletion(key: str) -> None:
-    service.erase(key)
+@app.post("/api/trash/erase", status_code=204)
+def _post_erase(body: EraseBody) -> None:
+    service.erase(body.entries)
 
 
 @app.get("/api/trash/{picture}.jpg")

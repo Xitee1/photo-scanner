@@ -627,6 +627,21 @@ def test_describes_all_photos_at_once(app, page, album):
     assert [photo["taken"] for photo in photos(app).values()] == ["", "1965", *[""] * 58]
 
 
+def test_empties_only_what_the_trash_has_shown(app, page):
+    for name in ("Garden", "House"):
+        put(app, name)
+    app.delete_photos(["Garden"])
+    page.get_by_role("button", name="Trash").click()
+    page.get_by_role("button", name="Empty trash").click()
+    question = page.get_by_role("alertdialog")
+    expect(question).to_contain_text("Delete 1 entry forever?")
+    app.delete_photos(["House"])  # in another window
+    expect(page.locator(".trash li")).to_have_count(2)
+    question.get_by_role("button", name="Empty trash").click()
+    expect(page.locator(".trash li")).to_have_count(1)
+    expect(page.locator(".trash li")).to_contain_text("House")
+
+
 def test_goes_on_after_deleting(app, page, album):
     tile(page, "foto-0002").click()
     page.keyboard.press("Delete")

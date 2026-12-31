@@ -649,6 +649,12 @@ def last_undo(app: Service) -> str:
     return [event["undo"] for event in app.events if event["undo"]][-1]
 
 
+def in_trash(app: Service, folder: str = "") -> dict[str, str]:
+    """What the page sends to erase everything that it shows."""
+    shown = app.trash_state(folder)
+    return {key: version for one in shown for key, version in one["entries"].items()}
+
+
 def test_describes_several_photos(app):
     add_photos(app, "a", "b", "c")
     app.update_photo("a", None, "Oma", "1960", ["Oma"])

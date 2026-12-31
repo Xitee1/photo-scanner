@@ -6,6 +6,8 @@ with the photos, like "Oma/Album 1/20261231-235959-123456".
 """
 
 import contextlib
+import hashlib
+import json
 import logging
 import math
 import os
@@ -57,6 +59,11 @@ class Deletion:
     @property
     def size(self) -> int:
         return sum(size for size, _ in self.files.values())
+
+    @property
+    def version(self) -> str:
+        """Another one as soon as there are other files in it."""
+        return hashlib.sha256(json.dumps(sorted(self.files.items())).encode()).hexdigest()[:16]
 
 
 def _time_of(key: str) -> datetime | None:
