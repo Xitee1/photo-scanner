@@ -526,7 +526,7 @@ def _post_split(name: str, body: SplitBody) -> None:
 
 
 @app.put("/api/photos/{name:path}/confirmed/{reason}", status_code=204)
-def _put_confirmed(name: str, reason: Literal["turn", "cut_off"]) -> None:
+def _put_confirmed(name: str, reason: Literal["turn", "crop", "cut_off"]) -> None:
     service.confirm(name, reason)
 
 

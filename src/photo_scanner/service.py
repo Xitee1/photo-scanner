@@ -46,7 +46,7 @@ from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
 from photo_scanner.settings import Folders, ScannerSettings, ScanSettings, Settings, own
-from photo_scanner.sidecar import MasterEntry, ScanEntry, Sidecar, clean_tags
+from photo_scanner.sidecar import Automatic, MasterEntry, ScanEntry, Sidecar, clean_tags
 from photo_scanner.sidecar import read as read_sidecar
 from photo_scanner.trash import Deletion
 from photo_scanner.unsaved import Shelf, Unsaved
@@ -186,11 +186,18 @@ def _to_check(sidecar: Sidecar) -> list[str]:
     scans = sidecar.get("scans", [])
     reasons = {
         "cut_off": any(entry.get("cut_off") and entry.get("used", True) for entry in scans),
+        "crop": sidecar.get("master", {}).get("check_crop", False),
         "turn": sidecar.get("master", {}).get("check_turn", False),
         "scan": any(entry.get("used") is False for entry in scans),
         "date": bool(_suggested(sidecar)),
     }
     return [reason for reason, is_open in reasons.items() if is_open]
+
+
+def _rounded(geometry: Geometry) -> Automatic:
+    """How a crop is kept in the sidecar."""
+    crop = [round(value, 2) for value in geometry.crop]
+    return {"angle": round(geometry.angle, 3), "crop_mm": crop}
 
 
 def _accept_edges(sidecar: Sidecar) -> None:
@@ -1950,6 +1957,8 @@ class Service:
                 geometry = automatic
                 if master.get("edited"):
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
+                elif master.get("automatic") != _rounded(automatic):  # or it may be confirmed
+                    master["check_crop"] = automatic.is_unsure
             elif not (alignment := self._align(first, (path, small))) or (
                 entry.get("added") == "by_hand" and not self._is_same(first[1], geometry, small)
             ):
@@ -2155,12 +2164,8 @@ class Service:
             size_mm=[round(v / dpi * MM_PER_INCH, 1) for v in (result.shape[1], result.shape[0])],
             depth=depth,
             color="gray" if result.shape[2] == 1 else "color",
-            angle=round(geometry.angle, 3),
-            crop_mm=[round(v, 2) for v in geometry.crop],
-            automatic={
-                "angle": round(automatic.angle, 3),
-                "crop_mm": [round(v, 2) for v in automatic.crop],
-            },
+            **_rounded(geometry),
+            automatic=_rounded(automatic),
         )
 
         def save() -> Callable[[], None]:
@@ -2597,13 +2602,13 @@ class Service:
         self.emit_photos()
 
     @_alone
-    def confirm(self, name: str, reason: Literal["turn", "cut_off"]) -> None:
+    def confirm(self, name: str, reason: Literal["turn", "crop", "cut_off"]) -> None:
         """What was to be checked is right, the master stays as it is."""
         sidecar = self.library.read_sidecar(self._photo(name))
-        if reason == "turn":
-            sidecar.setdefault("master", {})["check_turn"] = False
-        else:
+        if reason == "cut_off":
             _accept_edges(sidecar)
+        else:
+            sidecar.setdefault("master", {})[f"check_{reason}"] = False
         self.library.write_sidecar(name, sidecar)
         self.emit_photos()
 
@@ -2617,7 +2622,8 @@ class Service:
         master = sidecar.setdefault("master", {})
         automatic = master.get("automatic", {})
         edited = {"angle": angle, "crop_mm": crop} != automatic
-        master.update(turn=turn % 360, check_turn=False, angle=angle, crop_mm=crop, edited=edited)
+        master.update(turn=turn % 360, angle=angle, crop_mm=crop, edited=edited)
+        master.update(check_turn=False, check_crop=False)
         _accept_edges(sidecar)
         with self._change(masters=[name]) as change:
             self._put_sidecar(change, photo, sidecar)
@@ -3171,6 +3177,8 @@ class Service:
             return "no_master"
         if "cut_off" in _to_check(sidecar):
             return "cut_off"
+        if master.get("check_crop"):
+            return "check_crop"
         return "check_turn" if master.get("check_turn") else None
 
     def delete_raws(self, names: list[str]) -> None:

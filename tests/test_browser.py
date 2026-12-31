@@ -16,7 +16,7 @@ from photo_scanner import images
 from photo_scanner.backs import Reading
 from photo_scanner.service import Request
 from tests import test_service as drawn
-from tests.conftest import only_if
+from tests.conftest import WHITE_PAPER, draw_snow, only_if
 from tests.test_folders import put
 from tests.test_service import draw_photo, lay_together, photos, wait
 
@@ -370,6 +370,17 @@ def test_a_cut_off_photo_tells_why_it_is_to_be_checked(app, page):
     page.get_by_role("button", name="To check (1)").click()
     expect(page.locator(".to-check")).to_have_text("Cut off")
     page.get_by_role("button", name="Edges are fine").click()
+    expect(page.locator(".item")).to_have_count(0)
+
+
+def test_an_unclear_crop_is_confirmed_on_the_tile(app, page):
+    app.scanner.glass[:] = np.float32(WHITE_PAPER) * 65535  # a page like the paper of the photo
+    photo = (draw_snow() * 65535).astype(np.uint16)
+    app.scanner.glass[500 : 500 + photo.shape[0], 500 : 500 + photo.shape[1]] = photo
+    scan(page, app)
+    page.get_by_role("button", name="To check (1)").click()
+    expect(page.locator(".to-check")).to_have_text("Check the crop")
+    page.get_by_role("button", name="Crop is fine").click()
     expect(page.locator(".item")).to_have_count(0)
 
 

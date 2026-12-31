@@ -69,6 +69,7 @@ class MasterEntry(TypedDict, total=False):
     even_light: bool
     turn: int  # clockwise, angle and crop refer to the first scan as it lay on the glass
     check_turn: bool
+    check_crop: bool  # it is not sure where the photo ends, so there may be more in it
     angle: float
     crop_mm: list[float]
     automatic: Automatic

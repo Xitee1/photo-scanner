@@ -6,7 +6,15 @@ import pytest
 
 from photo_scanner import finding, processing
 from photo_scanner.scanner import Area
-from tests.conftest import LID, PAPER, draw_photo, lay_out
+from tests.conftest import (
+    LID,
+    PAPER,
+    WHITE_PAGE,
+    WHITE_PAPER,
+    draw_photo,
+    draw_snow,
+    lay_out,
+)
 
 GLASS = Area(0, 0, 216, 297)
 FIRST, OTHER, WIDE = draw_photo(100, 75), draw_photo(100, 75, seed=7), draw_photo(130, 90, border=0)
@@ -100,6 +108,32 @@ def test_photos_that_touch(other, x, y, angle):
 def test_tells_if_the_outline_is_not_clear(x, y, angle):
     found = finding.find_photos(lay_out((FIRST, 80, 60, 0), (OTHER, x, y, angle)), 100)
     assert [one.is_unclear for one in found] == [True]
+
+
+def on_page(page: tuple, *photos: tuple) -> np.ndarray:
+    """Glued to a page, each with its upper left corner in mm."""
+    glass = np.full((1169, 850, 3), page, np.float32)
+    for photo, x, y in photos:
+        photo = cv2.resize(photo, None, fx=1 / 3, fy=1 / 3, interpolation=cv2.INTER_AREA)
+        row, column = round(y / 25.4 * 100), round(x / 25.4 * 100)
+        glass[row : row + photo.shape[0], column : column + photo.shape[1]] = photo
+    return glass + np.random.default_rng(5).normal(0, 0.002, glass.shape).astype(np.float32)
+
+
+@pytest.mark.parametrize("border", [0, 4])
+def test_white_part_on_a_white_page(border):
+    (found,) = finding.find_photos(on_page(WHITE_PAGE, (draw_snow(border), 40, 60)), 100)
+    area = found.area
+    found_area = area.left, area.top, area.width, area.height
+    assert found_area == pytest.approx((40, 60, 100, 70), abs=1)
+
+
+def test_scans_more_if_the_end_is_not_seen():
+    photos = (draw_snow(), 40, 30), (draw_photo(100, 70, 0), 40, 120)
+    first, other = finding.find_photos(on_page(WHITE_PAPER, *photos), 100)
+    assert first.sides == ()  # it is not cut off
+    assert first.area.top == pytest.approx(30, abs=1)
+    assert 100 < first.area.bottom <= other.area.top + 0.5  # but nothing of the next one
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,16 @@ import pytest
 
 from photo_scanner import images, processing
 from photo_scanner.processing import Scan
-from tests.conftest import DPI, PAPER, display, draw_photo, place
+from tests.conftest import (
+    DPI,
+    PAPER,
+    WHITE_PAGE,
+    WHITE_PAPER,
+    display,
+    draw_photo,
+    draw_snow,
+    place,
+)
 
 
 def similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -61,6 +70,38 @@ def test_snow_at_two_edges(photo, border):
     geometry = processing.find_geometry(place(photo, 1.5), cut_border=True)
     assert geometry.angle == pytest.approx(-1.5, abs=0.2)
     assert geometry.crop[2:] == pytest.approx((99 - 2 * border, 69 - 2 * border), abs=1)
+
+
+@pytest.mark.parametrize("border", [4, 0])
+@pytest.mark.parametrize("angle", [0, 1.5])
+def test_snow_on_a_white_page(border, angle):
+    """The paper is only a little brighter than the page."""
+    scan = place(draw_snow(border), angle, lid=WHITE_PAGE, shadow=0)
+    geometry = processing.find_geometry(scan, cut_border=True)
+    assert geometry.angle == pytest.approx(-angle, abs=0.2)
+    wanted = 99.2 - 2 * border, 69.2 - 2 * border
+    assert geometry.crop[2:] == pytest.approx(wanted, abs=1) and not geometry.is_unsure
+
+
+@pytest.mark.parametrize("angle", [0, 2, -2])
+@pytest.mark.parametrize("border", [0, 4])
+def test_snow_on_a_page_like_the_paper(border, angle):
+    """Nobody can see where the photo ends, so nothing is cut off."""
+    scan = place(draw_snow(border), angle, lid=WHITE_PAPER, shadow=0)
+    geometry = processing.find_geometry(scan, cut_border=True)
+    left, top, width, height = geometry.crop
+    assert geometry.is_unsure and geometry.angle == pytest.approx(-angle, abs=0.3)
+    assert width > 98.5 - 2 * border
+    middle = scan.height / 2
+    assert top < middle - 35 + border + 1.5 and top + height > middle + 35 - border - 0.5
+
+
+def test_white_strip_is_no_paper_border(photo):
+    """A sky with a straight horizon looks like one, only wider."""
+    edge = round(4 * DPI / 25.4)
+    photo[: 3 * edge] = PAPER
+    geometry = processing.find_geometry(place(photo, 1.5), cut_border=True)
+    assert geometry.crop[2:] == pytest.approx((91.5, 61.5), abs=0.7) and geometry.is_unsure
 
 
 def test_photo_without_border():

@@ -19,6 +19,8 @@ from photo_scanner.processing import Scan
 DPI = 300
 LID = (0.942, 0.950, 0.944)
 PAPER = (0.93, 0.90, 0.83)
+WHITE_PAPER = (0.945, 0.93, 0.89)
+WHITE_PAGE = (0.93, 0.92, 0.90)  # of an album
 
 workers.be_modest()
 
@@ -56,10 +58,31 @@ def draw_photo(
     return photo.astype(np.float32)
 
 
+def draw_snow(border: float = 0, paper: tuple = WHITE_PAPER) -> np.ndarray:
+    """A print whose lower half is as white as its paper, with a slope."""
+    photo = draw_photo(border=0)
+    height, width = photo.shape[:2]
+    slope = height // 2 + np.arange(width) // 10
+    photo[np.arange(height)[:, None] > slope] = paper
+    if edge := round(border * DPI / MM_PER_INCH):
+        framed = np.full_like(photo, paper)
+        framed[edge:-edge, edge:-edge] = photo[edge:-edge, edge:-edge]
+        photo = framed
+    return photo
+
+
 def place(
-    photo: np.ndarray, angle: float, margin: float = 5, seed: int = 0, lid: tuple = LID
+    photo: np.ndarray,
+    angle: float,
+    margin: float = 5,
+    seed: int = 0,
+    lid: tuple = LID,
+    shadow: float = 0.45,
 ) -> Scan:
-    """Scan of a photo that lies on the glass rotated clockwise by ``angle`` degrees."""
+    """Scan of a photo that lies on the glass rotated clockwise by ``angle`` degrees.
+
+    Without ``shadow`` it is glued to a page with the colour ``lid``.
+    """
     px = DPI / MM_PER_INCH
     h, w = photo.shape[:2]
     a = np.radians(angle)
@@ -69,8 +92,8 @@ def place(
     matrix[:, 2] += (out_w - w) / 2, (out_h - h) / 2
     glass = np.full((out_h, out_w, 3), lid, np.float32)
     cover = cv2.warpAffine(np.ones((h, w), np.float32), matrix, (out_w, out_h))
-    shadow = np.roll(cv2.GaussianBlur(cover, (0, 0), 0.6 * px), round(0.8 * px), axis=0)
-    glass *= 1 - 0.45 * shadow[..., None]
+    below = np.roll(cv2.GaussianBlur(cover, (0, 0), 0.6 * px), round(0.8 * px), axis=0)
+    glass *= 1 - shadow * below[..., None]
     turned = cv2.warpAffine(photo, matrix, (out_w, out_h), flags=cv2.INTER_CUBIC)
     glass = glass * (1 - cover[..., None]) + turned * cover[..., None]
     glass += np.random.default_rng(seed).normal(0, 0.004, glass.shape)

@@ -787,7 +787,7 @@ function shapeOf({ size_mm, file, version, upright = 0 } = {}) {
 const uprightStyle = ({ upright } = {}) => (upright ? `class="upright turn-${upright}"` : '');
 
 /** Why somebody should look at a photo, and a button if this can be answered here. */
-const CONFIRMED = { turn: 'turn_is_right', cut_off: 'edges_are_fine' };
+const CONFIRMED = { turn: 'turn_is_right', crop: 'crop_is_fine', cut_off: 'edges_are_fine' };
 function checkStrip(photo) {
   const [reason] = isBusy(photo) ? [] : photo.check;
   if (!reason) return '';
@@ -1227,7 +1227,7 @@ function freeTitle(folders) {
 // --- Raw scans --------------------------------------------------------------
 
 /** Photos whose raw scans can only be deleted after a look at them. */
-const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'cut_off', 'check_turn'];
+const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'cut_off', 'check_crop', 'check_turn'];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
 const chosenForReview = () =>
   server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));
@@ -3334,6 +3334,7 @@ const actions = {
     scrollToTop();
   },
   'confirm-turn': (name) => api('PUT', `${photoPath(name)}/confirmed/turn`),
+  'confirm-crop': (name) => api('PUT', `${photoPath(name)}/confirmed/crop`),
   'confirm-cut_off': (name) => api('PUT', `${photoPath(name)}/confirmed/cut_off`),
   'toggle-missing'(what) {
     if (!view.missing.delete(what)) view.missing.add(what);

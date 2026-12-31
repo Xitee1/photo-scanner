@@ -1466,7 +1466,8 @@ def test_a_photo_that_was_cut_off_is_marked(app):
     [photo] = photos(app).values()
     assert photo["check"] == []
     assert [entry["file"] for entry in photo["scans"]] == ["foto-0001-2.tif"]
-    assert photo["master"]["size_mm"][0] > width + 4
+    # 6 mm lay outside, 4 of them were the border.
+    assert photo["master"]["size_mm"][0] == pytest.approx(width + 2, abs=0.3)
     [replaced] = [event for event in app.events if event["key"] == "cut_off_replaced"]
     app.undo(replaced["undo"])  # somebody wants to have both
     wait(app)
@@ -1483,6 +1484,30 @@ def test_a_photo_that_was_cut_off_may_stay(app):
     wait(app)
     assert state(app)["check"] == []
     assert np.array_equal(images.read(app.library.folder / "foto-0001.tif"), np.rot90(before, 2))
+
+
+def test_an_unclear_crop_is_marked(app, monkeypatch):
+    find = processing.find_geometry
+
+    def unsure(*args: object) -> processing.Geometry:
+        return replace(find(*args), is_unsure=True)
+
+    monkeypatch.setattr(processing, "find_geometry", unsure)
+    app.scanner.lay(draw_photo(), 2)
+    scan(app, "photo")
+    assert state(app)["check"] == ["crop"] and state(app)["raws"] == "check_crop"
+    app.confirm("foto-0001", "crop")
+    app.turn("foto-0001", 90)
+    wait(app)
+    assert state(app)["check"] == [] and state(app)["raws"] == "ready"
+    left, top, width, height = state(app)["master"]["crop_mm"]
+    monkeypatch.setattr(processing, "find_geometry", lambda *args: replace(unsure(*args), angle=1))
+    app._ask_rebuild("foto-0001")  # something else is found now
+    wait(app)
+    assert state(app)["check"] == ["crop"]
+    app.edit("foto-0001", 0, 1, [left, top, width - 5, height])
+    wait(app)
+    assert state(app)["check"] == []
 
 
 def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
