@@ -646,7 +646,7 @@ def test_note_does_not_wait_for_the_master(app, monkeypatch):
     app.request(Request("note", "foto-0001"))
     until(lambda: state(app)["notes"] and not state(app)["notes"][0]["saving"])
     assert state(app)["busy"] and not state(app)["master"]
-    app._on_back(mark_of(app, "foto-0001-note-1.tif"), Reading(["1996-04"], True))
+    answer(app, "foto-0001-note-1.tif", "1996-04")
     app.update_photo("foto-0001", note="Oma", tags=["Family"])
     app.request(Request("scan", "foto-0001"))
     until(lambda: len(state(app)["scans"]) == 2 and not state(app)["scans"][1]["saving"])
@@ -889,17 +889,17 @@ def test_photo_is_deleted_while_it_is_scanned(app):
     assert files(app)[f"{old}-1.tif"] == before["foto-0001-1.tif"]
 
 
-def mark_of(app: Service, note: str) -> tuple[str, int, int]:
-    """What the app knows a note by while its text is read."""
-    info = (app.library.folder / note).stat()
-    return note, info.st_size, info.st_mtime_ns
+def answer(app: Service, name: str, *days: str, sure: bool = True) -> None:
+    """The text on a note is read."""
+    app._being_read[name] = app.library.folder / name
+    app._on_back(name, Reading(list(days), sure))
 
 
 def add_note(app: Service, *days: str, sure: bool = True) -> None:
     """Scan a note on which these dates are read."""
     scan(app, "note", "foto-0001")
     note = max(app.library.photo("foto-0001").notes.values())
-    app._on_back(mark_of(app, note.name), Reading(list(days), sure))
+    answer(app, note.name, *days, sure=sure)
 
 
 def dated(app: Service) -> tuple[str, bool, list[str]]:
@@ -953,15 +953,15 @@ def test_photo_is_renamed_while_its_back_is_read(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")
     scan(app, "note", "foto-0001")
-    mark = mark_of(app, "foto-0001-note-1.tif")
+    app._being_read = dict.fromkeys((1, 2), app.library.folder / "foto-0001-note-1.tif")
     app.update_photo("foto-0001", "Garden")
-    app._on_back(mark, Reading(["1996-04"], True))
+    app._on_back(1, Reading(["1996-04"], True))
     assert dated(app) == ("1996-04", True, [])
     app.update_photo("Garden", "House")
     app.undo(last_undo(app))
     assert dated(app) == ("", False, [])
     app.delete_file("House", "House-note-1.tif")
-    app._on_back(mark, Reading(["1998-04"], True))
+    app._on_back(2, Reading(["1998-04"], True))
     assert dated(app) == ("", False, [])
 
 
@@ -1399,7 +1399,7 @@ def test_a_photo_that_needs_more_memory_than_there_is(app, monkeypatch):
         scan(app, "photo")
     assert [event["key"] for event in app.events] == ["too_large"]
     assert state(app)["master"] is None and not state(app)["busy"]
-    assert app._unfinished() == ["foto-0001"]  # it is tried again after the next start
+    assert app._unfinished == {"foto-0001"}  # it is tried again after the next start
     app._ask_rebuild("foto-0001")
     wait(app)
-    assert state(app)["master"] and app._unfinished() == []
+    assert state(app)["master"] and not app._unfinished

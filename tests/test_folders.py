@@ -12,11 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from photo_scanner import images, processing, settings
-from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.conftest import all_files, soon, until
-from tests.test_service import draw_photo, last_undo, photos, scan, state, wait
+from tests.test_service import answer, draw_photo, last_undo, photos, scan, state, wait
 
 app = drawn.app  # the fixture
 
@@ -226,7 +225,7 @@ def test_stamp_is_read_after_the_change(app):
         note = {"file": "foto-0001-note-1.tif"}
         app.library.write_sidecar(f"{folder}/foto-0001", {"note_scans": [note]})
     app.scan_to("B")
-    app._on_back(("A/foto-0001-note-1.tif", 0, 0), Reading(["1996-04"], True))
+    answer(app, "A/foto-0001-note-1.tif", "1996-04")
     assert app.photos_state("A")["photos"][0]["taken"] == "1996-04"
     assert state(app)["taken"] == ""
     app.undo(last_undo(app))

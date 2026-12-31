@@ -113,6 +113,11 @@ class Changes:
             return
         for path in change.new:
             _to_disk(path)
+        if len(change.moves) == 2 and change.old == [change.moves[0][1]] and change.new:
+            (place, _), (file, new_place) = change.moves
+            if place == new_place:  # a single file gets new contents, that is one step
+                file.replace(place)
+                return
         self._write_down(change)
         try:
             for old, new in change.moves:

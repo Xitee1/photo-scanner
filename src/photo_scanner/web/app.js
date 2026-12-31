@@ -427,13 +427,14 @@ function renderSide() {
   let label = t(settings.scan_button === 'auto' ? 'scan' : 'scan_new');
   if (view.kind === 'note') label = t('scan_note');
   else if (view.photo) label = t('add_scan');
-  const lacksRaws = view.kind === 'photo' && currentPhoto()?.raws === 'gone';
-  const possible = !lacksRaws && (view.kind === 'photo' || view.photo || server.noted);
+  const reason = view.kind === 'photo' ? whyNoScan(currentPhoto()) : '';
+  const isNoted = view.photo || server.noted || server.pending.length;
+  const possible = !reason && (view.kind === 'photo' || isNoted);
   const start = isDestination()
     ? button('scan', label, 'filled', {
         iconName: view.kind === 'note' ? 'note' : 'scanner',
         attributes: `${scanner.connected && possible ? '' : 'disabled'}
-      ${lacksRaws ? `title="${t('raws_needed')}"` : ''}`,
+      ${reason ? `title="${reason}"` : ''}`,
       })
     : button('scan-here', t('scan_here'), 'filled', { iconName: 'folder' });
   const stop = button('stop', t('stop'), 'outlined', {
@@ -468,9 +469,19 @@ function renderSide() {
   showProgress();
 }
 
+/** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
+function whyNoScan(photo) {
+  if (photo?.raws === 'gone') return t('raws_needed');
+  const isPicture = photo?.master && !photo.scans.length;
+  return isPicture ? escape(t('message_no_scans', { name: titleOf(photo.name) })) : '';
+}
+
 /** The photo that gets the next note, or those of the last scan to choose from. */
 function notedPhotos() {
   const chosen = view.photo ?? server.noted;
+  if (!chosen && server.pending.length)
+    return `<div class="noted" role="group" aria-label="${t('note_for')}" title="${t('note_for')}">
+      <div><i>${pendingImage(server.pending.at(-1))}</i><span>${t('busy')}</span></div></div>`;
   const names = view.photo || !server.last.includes(chosen) ? [chosen] : server.last;
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const content = ({ name, master, scans }) =>
@@ -1049,7 +1060,7 @@ function viewer(photo) {
   );
   const addTile = (kind, name, label) =>
     `<button class="tile add" data-action="slot" data-value="${kind}"
-      ${isGone && kind === 'scan' ? `disabled title="${t('raws_needed')}"` : ''}
+      ${kind === 'scan' && whyNoScan(photo) ? `disabled title="${whyNoScan(photo)}"` : ''}
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 

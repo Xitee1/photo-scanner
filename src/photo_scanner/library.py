@@ -13,6 +13,7 @@ One photo consists of these files:
 """
 
 import contextlib
+import json
 import os
 import re
 from collections.abc import Collection, Iterable
@@ -21,12 +22,13 @@ from itertools import count
 from pathlib import Path
 
 from photo_scanner import sidecar
-from photo_scanner.changes import Change, Changes
+from photo_scanner.changes import FOLDER, Change, Changes
 from photo_scanner.errors import RequestError
-from photo_scanner.settings import FORBIDDEN, make_folder, own
+from photo_scanner.settings import FORBIDDEN, make_folder, own, write_text
 from photo_scanner.sidecar import Sidecar
 from photo_scanner.trash import Trash
 
+UNFINISHED = "unfinished.json"
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 _NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
 _PART = re.compile(r"^(?P<name>.+?)-(?P<note>note-)?(?P<number>[1-9]\d{0,2})$")
@@ -95,6 +97,14 @@ class Library:
             if not part or not _is_shown(part) or path.is_symlink() or not path.is_dir():
                 return False
         return True
+
+    def is_reachable(self) -> bool:
+        """A network drive may be gone for a while."""
+        try:
+            with os.scandir(self.folder):
+                return True
+        except OSError:
+            return False
 
     def nearest(self, folder: str) -> str:
         """The folder itself, or if it is gone the first one above it that is there."""
@@ -185,6 +195,25 @@ class Library:
     def saved_scans(self, name: str) -> dict[int, Path]:
         scans = self.photo(name).scans
         return {number: path for number, path in scans.items() if path not in self.unsaved}
+
+    def unfinished(self) -> set[str]:
+        """The photos that were remembered with ``keep_unfinished``."""
+        try:
+            names = json.loads((self.folder / FOLDER / UNFINISHED).read_text(encoding="utf-8"))
+            return {name for name in names if isinstance(name, str)}
+        except (OSError, ValueError, TypeError):
+            return set()
+
+    def keep_unfinished(self, names: set[str]) -> None:
+        """Remember which masters have to be made again, next to the photos themselves."""
+        path = self.folder / FOLDER / UNFINISHED
+        if names:
+            make_folder(path.parent)
+            write_text(path, json.dumps(sorted(names)))
+        else:
+            path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                path.parent.rmdir()
 
     def photo(self, name: str) -> Photo:
         return self.photos(folder_of(name)).get(name, Photo(name))

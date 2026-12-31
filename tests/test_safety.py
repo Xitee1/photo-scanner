@@ -1,19 +1,22 @@
 """Nothing that was scanned may get lost, whatever fails and whoever else changes files."""
 
+import json
 import signal
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from photo_scanner import images, settings
+from photo_scanner.backs import Reading
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
+from tests.conftest import until
 from tests.test_service import (
     LINEAR,
+    SlowFiles,
     connect,
     draw_photo,
     files,
@@ -38,7 +41,7 @@ def in_time() -> Iterator[None]:
         raise TimeoutError("the test takes too long")
 
     signal.signal(signal.SIGALRM, stop)
-    signal.alarm(60)
+    signal.alarm(400)
     yield
     signal.alarm(0)
 
@@ -71,13 +74,6 @@ def restart(app: Service) -> Service:
 
 def told(app: Service) -> list[str]:
     return [event["key"] for event in app.events]
-
-
-def until(is_true: Callable[[], object], seconds: float = 20) -> None:
-    end = time.monotonic() + seconds
-    while not is_true():
-        assert time.monotonic() < end, "it did not happen in time"
-        time.sleep(0.01)
 
 
 def raws(app: Service, folder: str = "") -> list[bytes]:
@@ -118,6 +114,30 @@ def fail(monkeypatch, *names: str) -> list[str]:
 
     monkeypatch.setattr(images, "write", write_or_fail)
     return failing
+
+
+# --- 1. Saving ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["scan", "note"])
+def test_scan_that_was_saved_later_overwrites_nothing(app, monkeypatch, taken, kind):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    failing = fail(monkeypatch)
+    app.scanner.lay(draw_photo(), 3)
+    scan(app, kind, "foto-0001")
+    assert "not_saved" in told(app)
+    failing.clear()
+    app.scanner.lay(draw_photo(), 6)
+    scan(app, kind, "foto-0001")
+    saved = files(app)
+    again = restart(app)
+    photo = state(again)
+    assert len(photo["scans"]) + len(photo["notes"]) == 3
+    if kind == "scan":
+        assert sorted(raws(again)) == sorted(taken)
+    else:  # these are straightened, so only the one that was there before can be compared
+        assert saved["foto-0001-note-2.tif"] in files(again).values()
 
 
 # --- 2. Undo ------------------------------------------------------------------------------
@@ -197,6 +217,184 @@ def test_renaming_fails(app, monkeypatch):
     assert files(app) == before
 
 
+# --- 4. Pictures from somewhere else ------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["Garden.tif", "Garden.png"])
+def test_picture_without_scans_gets_none(app, name):
+    before = picture(app, name).read_bytes()
+    app.scanner.lay(draw_photo(), 0)
+    with pytest.raises(RequestError):
+        app.request(Request("scan", "Garden"))
+    wait(app)
+    assert files(app) == {name: before}
+
+
+def test_master_from_somewhere_else_is_kept(app):
+    """The app has not made it, so it is not simply replaced by one that is made from the scans."""
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    folder = app.library.folder
+    (folder / "foto-0001-1.tif").rename(folder / "Garden-1.tif")
+    (folder / "foto-0001.tif").unlink()
+    (folder / "foto-0001.tif.xmp").unlink()
+    original = picture(app, "Garden.tif", 7).read_bytes()
+    app.turn("Garden", 90)
+    wait(app)
+    assert state(app)["master"]["combined_from"] == ["Garden-1.tif"]
+    kept = [path.read_bytes() for path in (folder / ".trash").rglob("*.tif")]
+    assert original in kept
+
+
+# --- 5. The last photo --------------------------------------------------------------------
+
+
+@pytest.fixture
+def late(app, monkeypatch) -> threading.Event:
+    """Recognising takes until the event is set."""
+    gate, find = threading.Event(), app._find_same
+
+    def find_late(*args: object) -> str | None:
+        assert gate.wait(20)
+        return find(*args)
+
+    monkeypatch.setattr(app, "_find_same", find_late)
+    return gate
+
+
+def scan_while_recognising(app: Service, seed: int) -> None:
+    app.scanner.lay(draw_photo(seed=seed), 0)
+    app.request(Request("auto"))
+    until(lambda: app.scanner_state()["phase"] == "idle")
+
+
+@pytest.mark.parametrize("action", ["note", "scan", "replace"])
+def test_button_means_the_photo_that_is_not_recognised_yet(app, late, action):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    before = files(app)["foto-0001-1.tif"]
+    scan_while_recognising(app, 7)
+    buttons = {"1": action}
+    app.update_scanner_settings(app.profile.settings.model_copy(update={"buttons": buttons}))
+    app._on_button("1")
+    assert app.photos_state()["noted"] is None  # the browser shows the new one
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    late.set()
+    wait(app)
+    found = {name: (len(p["scans"]), len(p["notes"])) for name, p in photos(app).items()}
+    new = {"note": (1, 1), "scan": (2, 0), "replace": (1, 0)}[action]
+    assert found == {"foto-0001": (1, 0), "foto-0002": new}
+    assert files(app)["foto-0001-1.tif"] == before
+
+
+def test_replaced_scan_is_in_the_trash(app, taken):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    app.scanner.lay(draw_photo(), 4)
+    app.request(Request("scan", "foto-0001", replace=True))
+    wait(app)
+    assert len(state(app)["scans"]) == 1 and raws(app) == [taken[1]]
+    app.undo(app.library.trash.keys()[0])
+    wait(app)
+    assert sorted(raws(app)) == sorted(taken)
+
+
+@pytest.mark.parametrize("suffix", ["tiff", "png"])
+def test_scan_is_not_replaced_before_the_new_one_is_there(app, monkeypatch, suffix):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    before = files(app)["foto-0001-1.tif"]
+    app.update_settings(app.settings.model_copy(update={"file_format": suffix}))
+    fail(monkeypatch)
+    app.request(Request("scan", "foto-0001", replace=True))
+    wait(app)
+    assert files(app)["foto-0001-1.tif"] == before
+    entry = app.library.read_sidecar(app.library.photo("foto-0001"))["scans"]
+    assert [one["file"] for one in entry] == ["foto-0001-1.tif"]
+
+
+# --- 7. Copies on the computer ------------------------------------------------------------
+
+
+def test_says_only_that_a_scan_is_safe_if_it_is(app, monkeypatch, taken):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    failing, put = fail(monkeypatch), app._shelf.put
+
+    def put_or_fail(scan: object) -> None:
+        if failing:
+            raise FULL
+        put(scan)
+
+    monkeypatch.setattr(app._shelf, "put", put_or_fail)
+    app.scanner.lay(draw_photo(), 3)
+    scan(app, "scan", "foto-0001")
+    assert "not_saved" not in told(app) and "not_safe" in told(app)
+    with pytest.raises(RequestError, match="not_safe"):  # another one would be in danger as well
+        app.request(Request("photo"))
+    failing.clear()
+    app.try_again()
+    wait(app)
+    assert sorted(raws(app)) == sorted(taken)
+
+
+def test_copy_is_never_half_written(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    fail(monkeypatch)
+    write = Path.write_text
+
+    def cut_off(path: Path, text: str, **options: object) -> int:
+        if path.parent.name == "unsaved" and any(path.parent.glob("*.json")):
+            write(path, text[:20], **options)
+            raise FULL
+        return write(path, text, **options)
+
+    monkeypatch.setattr(Path, "write_text", cut_off)
+    scan(app, "photo")
+    (record,) = (settings.CONFIG_DIR / "unsaved").glob("*.json")
+    assert json.loads(record.read_text())["kind"] == "photo"
+
+
+def test_every_copy_is_tried(app, monkeypatch, taken):
+    failing = fail(monkeypatch)
+    for seed in (1, 7):
+        app.scanner.lay(draw_photo(seed=seed), 0)
+        scan(app, "photo")
+    first, _ = sorted((settings.CONFIG_DIR / "unsaved").glob("*.npy"))
+    first.write_bytes(b"broken")
+    failing.clear()
+    again = restart(app)
+    assert taken[1] in raws(again)
+
+
+def test_note_stays_a_note_after_a_crash(app, monkeypatch, late):
+    """The app ends before it is clear which photo the note belongs to."""
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    scan_while_recognising(app, 7)
+    app.update_scanner_settings(app.profile.settings.model_copy(update={"buttons": {"1": "note"}}))
+    app._on_button("1")
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    again = Service(lambda event: None)
+    connect(again, LINEAR)
+    again._masters.start()
+    again._resume()
+    wait(again)
+    late.set()
+    assert [len(one["notes"]) for one in photos(again).values()] == [0, 1]
+    again._masters.close()
+
+
+def test_time_cannot_be_written(app, monkeypatch, taken):
+    def learn(*args: object) -> None:
+        raise FULL
+
+    monkeypatch.setattr(app.profile.times, "learn", learn)
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    assert raws(app) == taken and len(taken) == 1
+
+
 # --- 8. Notes -----------------------------------------------------------------------------
 
 
@@ -217,6 +415,102 @@ def test_note_comes_back_while_a_new_one_is_saved(app, monkeypatch):
     wait(app)
     notes = [name for name in files(app) if "-note-" in name]
     assert len(notes) == 2 and old in files(app).values()
+
+
+# --- 9., 10. and 17. Masters --------------------------------------------------------------
+
+
+def test_scan_is_replaced_while_the_master_is_made(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    slow = SlowFiles(monkeypatch)
+    slow.stop()
+    app.turn("foto-0001", 90)
+    assert slow.waits.wait(5)
+    drawn.change_photo(app, dpi_x=300, dpi_y=600)
+    app.scanner.lay(draw_photo(), 91)
+    app.request(Request("scan", "foto-0001", replace=True))
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    slow.gate.set()
+    wait(app)
+    (entry,) = state(app)["scans"]
+    assert entry["dpi"] == [300, 600]
+    path = app.library.folder / entry["file"]
+    lies = (600, 300) if entry.get("turn", 0) % 180 else (300, 600)
+    assert images.read_dpi(path) == pytest.approx(lies)
+    assert round(entry["size_mm"][0] / 25.4 * lies[0]) == pytest.approx(
+        images.read_shape(path)[1], abs=2
+    )
+
+
+class Cut(BaseException):
+    """The power is gone, nothing more can be done."""
+
+
+def test_master_follows_after_a_crash(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    app.new_folder("", "Oma")
+
+    def cut(name: str) -> None:
+        raise Cut
+
+    monkeypatch.setattr(app, "_ask_rebuild", cut)
+    app.scanner.lay(draw_photo(), 3)
+    app.request(Request("scan", "foto-0001"))
+    until(lambda: len(raws(app)) == 2)
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    app.scan_to("Oma")  # so another folder is open at the next start
+    again = restart(app)
+    photo = again.photos_state("")["photos"][0]
+    assert photo["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
+
+
+def test_master_that_has_failed_is_made_at_the_next_start(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    before = files(app)["foto-0001.tif"]
+    failing = fail(monkeypatch)
+    app.turn("foto-0001", 90)
+    wait(app)
+    assert files(app)["foto-0001.tif"] == before
+    failing.clear()
+    again = restart(app)
+    assert files(again)["foto-0001.tif"] != before
+
+
+def test_photo_is_free_if_its_job_cannot_be_begun(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+
+    def broken(path: Path) -> tuple:
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "read_shape", broken)
+        app.turn("foto-0001", 90)
+    until(lambda: not app.is_working)
+    app.turn("foto-0001", -90)
+    wait(app)
+    assert not state(app)["busy"]
+
+
+def test_rejected_scan_leaves_the_others_alone(app):
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    app.turn("foto-0001", 90)
+    wait(app)
+    wanted = files(app)
+    app.turn("foto-0001", -90)
+    wait(app)
+    app.scanner.lay(draw_photo(seed=7)[:, ::-1], 0)
+    scan(app, "scan", "foto-0001")
+    assert state(app)["scans"][1]["used"] is False
+    app.turn("foto-0001", 90)
+    wait(app)
+    entry = state(app)["scans"][0]
+    assert files(app)["foto-0001-1.tif"] == wanted["foto-0001-1.tif"] and entry["turn"] == 90
+    assert files(app)["foto-0001.tif"] == wanted["foto-0001.tif"]
 
 
 # --- 11. Separating -----------------------------------------------------------------------
@@ -280,6 +574,65 @@ def test_dates_of_others_are_checked(app):
     assert state(app)["suggested"] == ["1996-04"]
 
 
+def test_scan_waits_for_its_folder(app, monkeypatch, taken):
+    app.new_folder("", "Oma")
+    app.scan_to("Oma")
+    app.scanner.lay(draw_photo(), 0)
+    folder = app.library.folder / "Oma"
+    app.scanner.on_line = lambda: folder.exists() and folder.rename(folder.with_name("Opa"))
+    scan(app, "photo")
+    assert not folder.exists() and raws(app) == []
+    folder.mkdir()
+    app.try_again()
+    wait(app)
+    assert raws(app, "Oma") == taken
+
+
+# --- 13. Dates from the backs -------------------------------------------------------------
+
+
+def test_date_belongs_to_the_note_that_was_read(app):
+    for name, value in (("a", 1), ("b", 2)):
+        picture(app, f"{name}.tif", value)
+        picture(app, f"{name}-note-1.tif", value + 10)
+        app.library.write_sidecar(name, {"note_scans": [{"file": f"{name}-note-1.tif"}]})
+    app._being_read["mark"] = app.library.folder / "a-note-1.tif"
+    app.update_photo("a", "c")
+    app.update_photo("b", "a")
+    app._on_back("mark", Reading(["1996-04"], True))
+    assert {name: photo["taken"] for name, photo in photos(app).items()} == {
+        "a": "",
+        "c": "1996-04",
+    }
+
+
+def test_no_date_for_a_note_that_was_replaced(app):
+    picture(app, "a.tif")
+    path = picture(app, "a-note-1.tif")
+    app._being_read["mark"] = path
+    app.delete_file("a", path.name)
+    picture(app, path.name, 9)
+    app._on_back("mark", Reading(["1996-04"], True))
+    assert state(app)["taken"] == ""
+
+
+# --- 14. The photo for the next note ------------------------------------------------------
+
+
+def test_every_folder_has_its_own_photo_for_a_note(app, late):
+    app.new_folder("", "Oma")
+    for name in ("Oma/a", "Oma/b"):
+        picture(app, f"{name}.tif")
+        app.library.write_sidecar(name, {"scans": [{"file": "x", "scanned": f"2026-{name}"}]})
+    scan_while_recognising(app, 7)
+    app.scan_to("Oma")
+    app.choose_for_note("Oma/a")
+    late.set()
+    wait(app)
+    assert app.photos_state("Oma")["noted"] == "Oma/a"
+    assert app.photos_state("")["noted"] == "foto-0001"
+
+
 # --- 16. Merging --------------------------------------------------------------------------
 
 
@@ -319,3 +672,52 @@ def test_merging_fails(app, monkeypatch):
     with pytest.raises(OSError):
         app.merge(["foto-0001", "foto-0002"])
     assert files(app) == before
+
+
+@pytest.mark.parametrize("kind", ["photo", "scan", "note"])
+def test_folder_is_away_at_the_next_start(app, monkeypatch, taken, kind):
+    app.new_folder("", "Oma")
+    app.scan_to("Oma")
+    app.scanner.lay(draw_photo(), 0)
+    scan(app, "photo")
+    failing = fail(monkeypatch)
+    app.scanner.lay(draw_photo(), 3)
+    scan(app, kind, *(["Oma/foto-0001"] if kind != "photo" else []))
+    failing.clear()
+    folder, away = app.library.folder / "Oma", app.library.folder / "away"
+    folder.rename(away)
+    again = restart(app)
+    assert "scan_waits" in told(again) and not folder.exists()
+    away.rename(folder)
+    if kind == "photo":  # its name was given to another one in the meantime
+        picture(app, "Oma/foto-0002.tif", 9)
+    again.try_again()
+    wait(again)
+    found = {p["name"]: p for p in again.photos_state("Oma")["photos"]}
+    counts = {name: (len(p["scans"]), len(p["notes"])) for name, p in found.items()}
+    if kind == "photo":
+        assert counts == dict(zip(found, [(1, 0), (0, 0), (1, 0)], strict=True))
+    else:
+        assert counts == {"Oma/foto-0001": (2, 0) if kind == "scan" else (1, 1)}
+    if kind != "note":
+        assert sorted(raws(again, "Oma")) == sorted(taken)
+
+
+def test_drive_is_gone_right_after_saving(app, monkeypatch, taken):
+    """The scan has its file, so it must not be saved a second time."""
+    real = type(app.library).photo
+
+    def gone(library: object, name: str) -> object:
+        if raws(app):
+            raise OSError(5, "Input/output error")
+        return real(library, name)
+
+    app.scanner.lay(draw_photo(), 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(type(app.library), "photo", gone)
+        scan(app, "photo")
+    assert raws(app) == taken
+    app.try_again()
+    wait(app)
+    assert raws(app) == taken and state(app)["master"]["combined_from"] == ["foto-0001-1.tif"]
+    assert not list((settings.CONFIG_DIR / "unsaved").iterdir())
