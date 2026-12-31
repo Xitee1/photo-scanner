@@ -378,6 +378,8 @@
   "no_free_place": "Kein Platz mehr frei",
   "before_start": "Liegt vor dem Beginn",
   "years_only": "Nur {first} bis {last}",
+  "preparing_download": "Download wird vorbereitet",
+  "download_failed": "Der Download hat nicht geklappt.",
   "waits": "Wartet auf das Netzlaufwerk",
   "stop": "Stoppen",
   "stopping": "Wird gestoppt",

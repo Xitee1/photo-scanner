@@ -6,7 +6,7 @@ import hashlib
 import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -538,11 +538,12 @@ def _get_date(text: str) -> dict:
 
 
 @app.get("/api/download")
-def _get_download(name: Annotated[list[str], Query()]) -> Response:
-    """One photo as a JPG file, several in a ZIP file."""
-    files = service.jpgs(name)
+def _get_download(name: Annotated[list[str], Query()], mark: str = "") -> Response:
+    """One photo as a JPG file, several in a ZIP file. Events with ``mark`` tell how far it is."""
+    files = _told(service.jpgs(name), mark, len(name))
     if len(name) == 1:
-        file = next(files, None)
+        with contextlib.closing(files):
+            file = next(files, None)
         if not file:
             raise HTTPException(404)
         return Response(file[1], media_type="image/jpeg", headers=_attachment(file[0]))
@@ -550,6 +551,25 @@ def _get_download(name: Annotated[list[str], Query()]) -> Response:
     title = title_of(folder_of(name[0])) or base
     content = zip_file(files)
     return StreamingResponse(content, 200, _attachment(f"{title}.zip"), "application/zip")
+
+
+def _told(
+    files: Iterator[tuple[str, bytes]], mark: str, total: int
+) -> Generator[tuple[str, bytes]]:
+    """The browser itself shows a download only once it has begun, and never what has failed."""
+    state = {"type": "download", "mark": mark, "total": total}
+    done, has_failed = 0, True
+    try:
+        for file in files:
+            yield file
+            done += 1
+            events.emit(state | {"done": done})
+        has_failed = not done
+    except GeneratorExit:  # there are no more, or somebody has stopped it
+        has_failed = False
+        raise
+    finally:
+        events.emit(state | {"done": done, "has_ended": True, "has_failed": has_failed})
 
 
 def _attachment(name: str) -> dict[str, str]:

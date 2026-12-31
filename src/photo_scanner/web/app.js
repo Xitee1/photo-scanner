@@ -141,6 +141,7 @@ const WORK = {
 };
 /** They show the new state at once, so another click counts. */
 const REPEATED = ['toggle', 'toggle-sound', 'freshen-step'];
+const downloads = new Map(); // how far they are, and what ends them, by their marks
 
 const isSame = (action, value) => (task) => task.action === action && task.value === value;
 const taskOf = (name) => [...tasks].findLast(({ open }) => open.includes(name));
@@ -185,6 +186,7 @@ function endTasks() {
 /** The app may have started again and counts from the beginning. */
 function startCounting() {
   Object.assign(count, { asked: 0, shown: 0 });
+  for (const { end } of downloads.values()) end();
   for (const task of tasks) if (task.isAnswered) task.asked = 0;
 }
 
@@ -227,6 +229,9 @@ function progressTexts() {
       else renderLate();
     }
   }
+  for (const { done, total, begun } of downloads.values())
+    if (total > 1 && isLate(begun))
+      texts.push(t('progress', { text: t('preparing_download'), done, total }));
   if (unsaved.length && !$('[data-saved]') && lasts('unsaved', true)) texts.push(t('saving'));
   if (!unsaved.length) since.delete('unsaved');
   return texts;
@@ -537,6 +542,7 @@ async function connect() {
   socket.onopen = () => setConnected(true);
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
   socket.onclose = () => {
+    startCounting();
     setConnected(false);
     setTimeout(connect, 2000);
   };
@@ -579,6 +585,13 @@ function receive({ type, ...data }) {
   } else if (type === 'tidying') {
     server.tidying = data.done < data.total ? data : null;
     render();
+  } else if (type === 'download') {
+    const download = downloads.get(data.mark);
+    if (!download) return; // of another window
+    download.done = data.done;
+    if (data.has_failed) showMessage(t('download_failed'), { isError: true });
+    if (data.has_ended) download.end();
+    showTasks();
   } else if (type === 'preview') {
     const selector = `img[data-preview="${CSS.escape(data.file)}"]`;
     for (const image of new Set([...$$(selector), ...grid.querySelectorAll(selector)])) {
@@ -3898,8 +3911,11 @@ function nextPhoto(offset) {
   return others.find((name) => there.has(name));
 }
 
-/** Download the photos as JPG files, the browser asks where to save them if it is set so. */
-function download(names) {
+/**
+ * Download the photos as JPG files, the browser asks where to save them if it is set so. It lasts
+ * until the app has made all of them.
+ */
+async function download(names) {
   const photos = server.photos.filter(({ name }) => names.includes(name));
   const isReady = ({ master, busy }) => master || !busy;
   const missing = photos.filter((photo) => !isReady(photo)).map(({ name }) => name);
@@ -3908,8 +3924,13 @@ function download(names) {
   const ready = photos.filter(isReady).map(({ name }) => ['name', name]);
   if (!ready.length) return;
   const link = document.createElement('a');
-  Object.assign(link, { href: `api/download?${new URLSearchParams(ready)}`, download: '' });
+  const mark = `${Date.now()}-${Math.random()}`;
+  const query = new URLSearchParams([...ready, ['mark', mark]]);
+  Object.assign(link, { href: `api/download?${query}`, download: '' });
   link.click();
+  const state = { done: 0, total: ready.length, begun: performance.now() };
+  await new Promise((end) => downloads.set(mark, { ...state, end }));
+  downloads.delete(mark);
 }
 
 const actions = {

@@ -378,6 +378,8 @@
   "no_free_place": "No space left",
   "before_start": "Is before the start",
   "years_only": "Only {first} to {last}",
+  "preparing_download": "Preparing the download",
+  "download_failed": "The download did not work.",
   "waits": "Waiting for the network drive",
   "stop": "Stop",
   "stopping": "Stopping",
