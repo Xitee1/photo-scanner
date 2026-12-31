@@ -129,8 +129,27 @@ changed.
 Deleting something in the app moves the files to the hidden folder `.trash`, so you can undo it.
 Files that have been there for more than 7 days are erased when the app starts.
 
-The XMP file belongs next to the master, also when you copy photos into an external library of
-Immich. Entries that other programs add to it are kept.
+The XMP file belongs next to the master, also when you copy photos somewhere else. Entries that other
+programs add to it are kept.
+
+## Immich
+
+[Immich](https://immich.app) shows the masters if you add the folder with your photos as an
+[external library](https://docs.immich.app/features/libraries). Checked with Immich 4.0.1:
+
+1. Add these exclusion patterns to the library. They leave out all scans and notes, also those of
+   renamed photos. Immich skips hidden files and the folder `.trash` by itself.
+
+   ```
+   **/*-[1-9].{tif,png}
+   **/*-[1-9][0-9].{tif,png}
+   ```
+
+   A photo whose own name ends like that is left out as well, for example `Garden-2`.
+2. Enter dates, notes and tags before you scan the library. Immich reads the XMP files when it
+   imports the photos.
+3. A later scan of the library does not notice if only an XMP file has changed. Click "Sync" for
+   "Sidecar metadata" under Administration → Job Queues then.
 
 ## Good to know
 
