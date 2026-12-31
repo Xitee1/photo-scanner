@@ -46,6 +46,8 @@ const view = {
 };
 let loaded = false; // the photos of the folder have arrived
 
+/** A name in a sentence, a new line must not begin after its hyphen. */
+const whole = (name) => name.replaceAll('-', '\u2011');
 const titleOf = (name) => name.split('/').at(-1);
 const inside = (folder, title) => (folder ? `${folder}/${title}` : title);
 /** New scans go to the open folder. With an old address or in several windows it may be another. */
@@ -1130,7 +1132,7 @@ function followFolder({ old, new: name }) {
 
 /** Browse to the folder that gets the selected photos. */
 function moveDialog({ names, folder, folders }) {
-  const [name] = names.map(titleOf).map(escape);
+  const [name] = names.map(titleOf).map(whole).map(escape);
   const title = names.length > 1 ? t('move_photos', { n: names.length }) : t('move_photo', { name });
   const add = iconButton('ask-folder', 'newFolder', t('new_folder'));
   return `<div class="dialog small move" role="dialog" tabindex="-1" aria-label="${title}"><h2>${title}</h2>
@@ -3418,7 +3420,7 @@ const actions = {
   },
   'ask-merge'() {
     const names = [...view.selection].sort();
-    const title = t('merge_title', { n: names.length, name: titleOf(names[0]) });
+    const title = t('merge_title', { n: names.length, name: whole(titleOf(names[0])) });
     // A date that somebody has typed wins over one from a stamp, and only one can stay.
     const photos = names.map((name) => server.photos.find((photo) => photo.name === name));
     const typed = photos.filter((photo) => photo?.taken && !photo.stamped);
@@ -3444,7 +3446,7 @@ const actions = {
   'ask-erase'(key) {
     const entry = view.trash.find((other) => other.key === key);
     if (!entry) return;
-    askErase([entry], t('erase_title', { what: deletedName(entry) }), 'erase', t('erase'));
+    askErase([entry], t('erase_title', { what: whole(deletedName(entry)) }), 'erase', t('erase'));
   },
   erase() {
     const { key } = view.dialog;
@@ -3615,7 +3617,7 @@ function askDeletePhoto(name, isOnlyScan = false) {
     kind: 'confirm',
     title: t(isOnlyScan ? 'delete_only_scan_title' : 'delete_photo_title'),
     ...(isOnlyScan && { label: t('delete_photo') }),
-    text: t('delete_photo_text', { name: titleOf(name) }),
+    text: t('delete_photo_text', { name: whole(titleOf(name)) }),
     action: 'delete-photos',
     names: [name],
   };
