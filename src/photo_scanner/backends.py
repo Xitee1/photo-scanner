@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from photo_scanner import epson, usb
 from photo_scanner.sane import backend_of
@@ -32,6 +32,7 @@ class Backend:
     # Bulk endpoint to read from when a scanner is stuck. If a query was cut off, for example
     # because its process was killed, the scanner may not answer any more until this is done.
     drain_endpoint: int | None = None
+    full_width_max_dpi: int = 0  # up to this horizontal resolution, crop full lines on read
 
 
 BACKENDS = {
@@ -69,7 +70,12 @@ BACKENDS = {
 
 def special(device: str) -> Backend:
     """The entry for a device, given by its SANE name."""
-    return BACKENDS.get(backend_of(device), Backend())
+    backend = BACKENDS.get(backend_of(device), Backend())
+    # The V330 plugin can hang before the first line of a wide scan with a left offset.
+    # At 4800 dpi a full line may exceed the scanner's width limit.
+    if device.startswith("epkowa:interpreter:"):
+        return replace(backend, full_width_max_dpi=2400)
+    return backend
 
 
 def may_hang(usb_ids: Iterable[str]) -> bool:
