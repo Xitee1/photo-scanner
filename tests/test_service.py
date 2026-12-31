@@ -669,11 +669,11 @@ def test_describes_several_photos(app):
 
 def test_invalid_date_changes_nothing(app):
     add_photos(app, "a")
-    for call in (
-        lambda: app.update_photo("a", None, "New", "31.02.1965"),
-        lambda: app.describe(["a"], "1965-1960", "New", ["Oma"]),
+    for call, reason in (
+        (lambda: app.update_photo("a", None, "New", "31.02.1965"), "no_such_date"),
+        (lambda: app.describe(["a"], "1965-1960", "New", ["Oma"]), "invalid_date"),
     ):
-        with pytest.raises(RequestError, match="invalid_date"):
+        with pytest.raises(RequestError, match=reason):
             call()
     assert list(files(app)) == ["a.tif"]
 

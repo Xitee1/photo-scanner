@@ -76,6 +76,8 @@ def test_refuses_other_texts(typed):
         ("Sommer 1974", "1974-06/1974-08"),
         ("summer 1974", "1974-06/1974-08"),
         ("Winter 1974", "1974-12/1975-02"),
+        ("Sommer 74", "1974-06/1974-08"),
+        ("Winter 74/75", "1974-12/1975-02"),
         ("Winter 1974/75", "1974-12/1975-02"),
         ("1960-1965", "1960/1965"),
         ("31.12.2026", "2026-12-31"),
@@ -93,7 +95,6 @@ def test_understands_how_people_write_dates(text, date):
         "",
         "65",
         "05.08",
-        "31.2.74",
         "13/1981",
         "20er",
         "1975er",
@@ -104,6 +105,12 @@ def test_understands_how_people_write_dates(text, date):
 )
 def test_refuses_what_is_not_clear(text):
     assert dates.typed(text, Day(2026, 12, 31)) is None
+
+
+@pytest.mark.parametrize("text", ["31.2.1974", "31.2.74", "1974-02-31", "13.1974", "31. Juni 1974"])
+def test_there_is_no_such_date(text):
+    with pytest.raises(dates.NoSuchDateError):
+        dates.typed(text, Day(2026, 12, 31))
 
 
 @pytest.mark.parametrize("text", ["2030", "01.01.2027", "1960-2030", "Sommer 2027"])

@@ -274,6 +274,7 @@
   "message_described_photos": "Für {n} Fotos eingetragen",
   "message_date_entered": "{name}: {date} vom Stempel auf der Rückseite eingetragen",
   "message_invalid_date": "Zum Beispiel 1965, 07.1965, 14.07.1965, Sommer 1974, 1970er oder 1960–1965",
+  "message_no_such_date": "Dieses Datum gibt es nicht.",
   "message_future_date": "Das Datum liegt in der Zukunft.",
   "message_at_the_edge": "Ein Foto liegt am Rand und ist abgeschnitten. Leg es etwas weiter in die Mitte.",
   "message_too_close": "Zwei Fotos liegen zu nah beieinander. Leg sie weiter auseinander.",

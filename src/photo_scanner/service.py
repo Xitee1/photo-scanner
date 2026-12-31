@@ -2846,6 +2846,8 @@ class Service:
             date = dates.typed(text)
         except dates.FutureDateError as error:
             raise RequestError("future_date") from error
+        except dates.NoSuchDateError as error:
+            raise RequestError("no_such_date") from error
         if text.strip() and not date:
             raise RequestError("invalid_date")
         return date or ""

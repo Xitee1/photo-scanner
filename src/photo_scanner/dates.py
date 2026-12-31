@@ -87,9 +87,15 @@ class FutureDateError(ValueError):
     """Nobody has a photo from then."""
 
 
+class NoSuchDateError(ValueError):
+    """It has the form of a date, for example 31.02.1965."""
+
+
 _SHORT_YEAR = r"(?P<y>\d\d)"
 _DECADE = re.compile(r"(?:the )?(?P<y>\d\d(?:\d\d)?)(?:er(?: jahre)?|'?s)", re.I)
-_SEASON = re.compile(rf"(?P<name>[^\W\d_]+) {_YEAR}(?:/(?P<next>\d\d(?:\d\d)?))?")
+_SEASON = re.compile(
+    r"(?P<name>[^\W\d_]+) (?P<y>1[89]\d\d|20\d\d|\d\d)(?:/(?P<next>\d\d(?:\d\d)?))?"
+)
 _SEASONS = {  # the first month, they last for three
     3: "frühling frühjahr spring",
     6: "sommer summer",
@@ -99,16 +105,25 @@ _SEASONS = {  # the first month, they last for three
 
 
 def typed(text: str, today: Day | None = None) -> str | None:
-    """Also what only people write, like "5.8.74", "03/1981", "1970er" or "Sommer 1974"."""
+    """Also what only people write, like "5.8.74", "03/1981", "1970er" or "Sommer 74"."""
     today = today or Day.today()
     text = " ".join(text.split())
     date = parse(text) or _short(text, today)
     parts = date.split("/") if date else []
-    if not date and (date := _decade(text, today) or _season(text)):
+    if not date and (date := _decade(text, today) or _season(text, today)):
         parts = [date.partition("/")[0]]  # it may last longer than until now
     if any(moment(part).date() > today for part in parts):
         raise FutureDateError(text)
+    if not date and _has_form(text):
+        raise NoSuchDateError(text)
     return date
+
+
+def _has_form(text: str) -> bool:
+    """Whether a text would be a date if there were such a day or month."""
+    text = re.sub(r"^(\d\d?\.\d\d?\.)(\d\d)$", r"\g<1>19\2", text)  # the century does not matter
+    names = [m.groupdict().get("name") for form in _FORMS if (m := form.fullmatch(text))]
+    return any(name is None or _month(name) for name in names)
 
 
 def _short(text: str, today: Day) -> str | None:
@@ -133,14 +148,14 @@ def _decade(text: str, today: Day) -> str | None:
     return f"{first}/{first + 9}" if first >= 1800 else None
 
 
-def _season(text: str) -> str | None:
+def _season(text: str, today: Day) -> str | None:
     match = _SEASON.fullmatch(text)
     if not match:
         return None
     first = next(
         (one for one, names in _SEASONS.items() if match["name"].lower() in names.split()), 0
     )
-    year = int(match["year"])
+    year = _full_year(match["y"], today)
     last = f"{year + 1}-02" if first == 12 else f"{year}-{first + 2:02}"
     if not first or (
         match["next"] and (first != 12 or int(match["next"]) % 100 != (year + 1) % 100)

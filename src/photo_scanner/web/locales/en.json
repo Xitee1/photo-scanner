@@ -274,6 +274,7 @@
   "message_described_photos": "Entered for {n} photos",
   "message_date_entered": "{name}: {date} entered from the stamp on the back",
   "message_invalid_date": "For example 1965, 07.1965, 14.07.1965, summer 1974, 1970s or 1960–1965",
+  "message_no_such_date": "There is no such date.",
   "message_future_date": "This date is in the future.",
   "message_at_the_edge": "A photo lies at the edge and is cut off. Move it towards the middle.",
   "message_too_close": "Two photos lie too close together. Move them apart.",
