@@ -1006,6 +1006,15 @@ input[type='range'] {
   width: 18px;
   height: 18px;
 }
+.trouble span {
+  flex: 1;
+  min-width: 0;
+}
+.trouble .icon-button {
+  flex: none;
+  margin: -11px -10px;
+  color: inherit;
+}
 .start .estimate {
   text-align: center;
   margin-top: 8px;

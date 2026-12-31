@@ -894,6 +894,10 @@ def test_a_photo_that_is_left_out_is_marked(app, page):
     scan(page, app)
     expect(start).to_contain_text("foto-0001, foto-0002 are already scanned like this.")
     expect(page.locator(".live .left-out")).to_have_count(0)
+    start.get_by_role("button", name="Close").click()
+    expect(start.get_by_role("alert")).to_have_count(0)
+    expect(page.get_by_role("button", name="Scan anyway")).to_have_count(0)
+    scan(page, app)
     scan(page, app, "Scan anyway")
     assert [len(photo["scans"]) for photo in photos(app).values()] == [2, 2]
 

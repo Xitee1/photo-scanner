@@ -1721,6 +1721,13 @@ class Service:
                 raise
             self.request(request, is_waiting=True)
 
+    def drop_question(self, question: str) -> None:
+        """Nobody wants to go on with the scan that has asked."""
+        with self._lock:
+            if self._question and self._question.id == question:
+                self._end_question()
+                self._emit_scanner()
+
     def _check_safe(self) -> None:
         """No new scan as long as there is one only in the memory, it would be in danger as well."""
         with self._lock:

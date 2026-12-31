@@ -517,6 +517,11 @@ def _post_anyway(body: AnswerBody) -> None:
     service.scan_anyway(body.question)
 
 
+@app.delete("/api/scans/question", status_code=204)
+def _delete_question(question: str) -> None:
+    service.drop_question(question)
+
+
 @app.put("/api/scans/note", status_code=204)
 def _put_note(body: NoteBody) -> None:
     service.choose_for_note(body.photo, body.folder, body.scan)

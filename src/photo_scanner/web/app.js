@@ -1168,8 +1168,9 @@ function scannerChoice() {
     ${camera}${iconButton('network', 'network', label, '', locked)}</div>`;
 }
 
-const troubleBox = (text) =>
-  `<div class="trouble" role="alert">${icon('warning')}<span>${text}</span></div>`;
+/** ``drop`` is the button for something that needs no answer. */
+const troubleBox = (text, drop = '') =>
+  `<div class="trouble" role="alert">${icon('warning')}<span>${text}</span>${drop}</div>`;
 
 function renderSide() {
   if (!server.settings) return;
@@ -1257,9 +1258,13 @@ function scanTrouble(trouble) {
     button(action, t(label), 'outlined resolve', {
       attributes: value === undefined ? '' : `data-value="${escape(value)}"`,
     });
-  return `${troubleBox(escape(messageText(trouble)))}
+  const isAsking = key === question?.keys.at(-1); // for all of its reasons
+  const drop = isAsking
+    ? iconButton('drop-question', 'close', t('close'), `data-value="${escape(question.id)}"`)
+    : '';
+  return `${troubleBox(escape(messageText(trouble)), drop)}
     ${canMove && !wrong ? resolve('save-here', 'save_here', gone) : ''}
-    ${key === question?.keys.at(-1) ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
+    ${isAsking ? resolve('scan-anyway', 'scan_anyway', question.id) : ''}`;
 }
 
 // --- Import -----------------------------------------------------------------
@@ -1351,9 +1356,8 @@ function importedAlready() {
   const names = [...new Set(known.map(({ photo }) => photo))];
   const params = { name: names };
   const key = `already_imported${names.length > 1 ? '_n' : ''}`;
-  return `${troubleBox(escape(messageText({ key, params })))}
-    <div class="again">${button('import-again', t('import_anyway'), 'outlined')}
-      ${button('import-forget', t('cancel'), 'text')}</div>`;
+  return `${troubleBox(escape(messageText({ key, params })), iconButton('import-forget', 'close', t('close')))}
+    ${button('import-again', t('import_anyway'), 'outlined resolve')}`;
 }
 
 /** What the next pictures are measured with, nothing if no camera is set up. */
@@ -4604,6 +4608,7 @@ const actions = {
 
   folder: (folder) => goTo(folder),
   'scan-anyway': (question) => api('POST', 'scans/anyway', { question }),
+  'drop-question': (question) => api('DELETE', `scans/question?${new URLSearchParams({ question })}`),
   'ask-library'() {
     const { waiting: n } = server.scanner;
     if (!n) return actions['use-library']();
