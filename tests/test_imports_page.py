@@ -1,10 +1,12 @@
 """Importing pictures of a camera with real clicks, and by dragging them into the window."""
 
 import base64
+import threading
 
 from playwright.sync_api import Page, expect
 
 from photo_scanner import images
+from photo_scanner.imports import Arriving
 from tests import test_browser as page_tests
 from tests.camera import Camera, scene, sheet
 from tests.conftest import CHROMIUM, draw_photo, only_if
@@ -126,3 +128,27 @@ def test_originals_of_a_camera_are_never_chosen_with_others(app, page):
     expect(question.get_by_role("alert")).to_contain_text("1 original from the camera, of b")
     question.get_by_role("button", name="Delete raw scans").click()
     until(lambda: not any(photo["scans"] for photo in app.photos_state()["photos"]), "still there")
+
+
+def test_a_note_finds_its_photo_although_that_was_renamed_meanwhile(app, page, monkeypatch):
+    for name in ("a", "b"):
+        put(app, name)
+    app.emit_photos()
+    is_here, go_on, finish = threading.Event(), threading.Event(), Arriving.finish
+
+    def wait_and_finish(self: Arriving) -> str:
+        is_here.set()
+        assert go_on.wait(60)
+        return finish(self)
+
+    monkeypatch.setattr(Arriving, "finish", wait_and_finish)
+    tile(page, "a").click()
+    drag(page, ".tile.add[data-value=note]", "drop", x=picture(3), y=picture(4))
+    assert is_here.wait(30)
+    app.update_photo("a", "Garden")
+    app.update_photo("b", "a")  # another one has its name now
+    go_on.set()
+    until(lambda: len(app.library.photo("Garden").notes) == 3, "the notes are missing")
+    wait(app)
+    assert sorted(app.library.photos()) == ["Garden", "a"]
+    assert len(app.library.photo("a").notes) == 1

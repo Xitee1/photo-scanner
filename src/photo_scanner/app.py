@@ -48,6 +48,7 @@ PAGE = hashlib.sha256(
     b"".join(path.read_bytes() for path in sorted(WEB.rglob("*")) if path.is_file())
 ).hexdigest()[:16]
 Share = Annotated[float, Query(ge=0, le=1)]  # of the width or height of a picture
+Others = Annotated[list[str], Query()]  # captures of the scans of a photo
 FOREVER = {"Cache-Control": "max-age=31536000"}  # the address changes with the file
 FOLDER_LABEL = os.environ.get("PHOTOS_LABEL", "")
 LIVE, HEALTH = "/api/scanner/live.jpg", "/api/health"
@@ -548,6 +549,16 @@ async def _arrived(request: Request, name: str) -> AsyncIterator[tuple[Arriving,
         await asyncio.to_thread(arriving.forget)
 
 
+@app.get("/api/imports/target")
+def _get_target(
+    folder: str, photo: str, kind: Literal["scan", "note"], others: Others = ()
+) -> dict:
+    """What to send along with pictures for a photo. It is asked for before the first one is sent,
+    and the photo may get another name until all of them are there."""
+    name = service.check_import(kind, folder, photo, others)
+    return {"others": service.captures_of(name)}
+
+
 @app.post("/api/imports")
 async def _post_import(
     request: Request,
@@ -556,17 +567,19 @@ async def _post_import(
     kind: Literal["photo", "scan", "note"] = "photo",
     photo: str | None = None,
     anyway: bool = False,
+    others: Others = (),
 ) -> dict:
     """Take a picture from a camera, the body is the file. The answer comes once it is safe.
 
     If the folder has the same file already, nothing happens and the answer names the photo.
     """
     imports = service.imports
-    target = await asyncio.to_thread(service.check_import, kind, folder, photo)
+    target = await asyncio.to_thread(service.check_import, kind, folder, photo, others)
     async with _arrived(request, name) as (arriving, digest):
         if not anyway and (known := await asyncio.to_thread(imports.known, digest, folder, target)):
             return {"known": known}
-        return {"id": await asyncio.to_thread(imports.take, arriving, digest, kind, folder, target)}
+        meant = kind, folder, target, [*others]
+        return {"id": await asyncio.to_thread(imports.take, arriving, digest, *meant)}
 
 
 @app.post("/api/cameras/sheet")

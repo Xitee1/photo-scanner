@@ -2153,8 +2153,13 @@ class Service:
 
     # --- Pictures from a camera ----------------------------------------------------------
 
-    def check_import(self, kind: str, folder: str, photo: str | None) -> str | None:
-        """Whether a picture can be taken. Returns the photo that gets it."""
+    def check_import(
+        self, kind: str, folder: str, photo: str | None, others: Collection[str] = ()
+    ) -> str | None:
+        """Whether a picture can be taken. Returns the photo that gets it, by the name of today.
+
+        ``others`` are the captures that it had when somebody has chosen it, see ``captures_of``.
+        """
         self.look_at_library()
         if self.wrong:
             raise RequestError(f"folder_{self.wrong}")
@@ -2167,6 +2172,10 @@ class Service:
             if not photo:
                 raise RequestError("no_photo_yet")
             if folder_of(photo) != folder:
+                raise RequestError("unknown_photo", name=photo)
+            if meant := self._photo_with_captures(folder, photo, others):
+                photo = meant.name
+            elif others:
                 raise RequestError("unknown_photo", name=photo)
             self._check_target(Request(kind, photo))
         return photo
@@ -2204,6 +2213,7 @@ class Service:
         return False
 
     def captures_of(self, name: str) -> list[str]:
+        """What tells later that this is still the photo, also if it is called differently then."""
         return list(self._captures_of(self.library.photo(name)).values())
 
     def finish_for(self, kind: str) -> dict:
@@ -2542,12 +2552,17 @@ class Service:
 
     def _find_meant(self, scan: Unsaved, target: str | None) -> Photo | None:
         """The photo that somebody meant, also if it is called differently since."""
+        return self._photo_with_captures(scan.place, target, scan.others)
+
+    def _photo_with_captures(
+        self, folder: str, target: str | None, others: Collection[str]
+    ) -> Photo | None:
         first = self.library.find(target) if target else None
-        if not scan.others or (first and not first.scans):  # or it waits for a new one
+        if not others or (first and not first.scans):  # or it waits for a new one
             return first
-        for photo in [*([first] if first else []), *self.library.photos(scan.place).values()]:
+        for photo in [*([first] if first else []), *self.library.photos(folder).values()]:
             with contextlib.suppress(RequestError):
-                if {*scan.others} & {*self._captures_of(photo).values()}:
+                if {*others} & {*self._captures_of(photo).values()}:
                     return photo
         return None  # there may be another one with its name
 

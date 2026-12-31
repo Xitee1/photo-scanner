@@ -9,7 +9,7 @@ const ONLY_THIS = ['no_picture', 'too_large'];
 const isPicture = ({ name }) => SUFFIXES.some((suffix) => name.toLowerCase().endsWith(suffix));
 
 /**
- * ``app`` has what this needs from the page: ``send`` a file, the ids that are ``waiting`` in the
+ * ``app`` has what this needs from the page: ``prepare`` a target, ``send`` a file, the ids that are ``waiting`` in the
  * app and those that ``failed``, ``whenConnected``, the ``target`` for a place on the page,
  * ``tell`` a message, ``made`` with the number of photos, ``done`` for the end, and ``render``.
  */
@@ -49,12 +49,22 @@ export function createImports(app) {
     if (others.length) app.tell('message_no_picture', { name: others.join(', ') }, true);
     if (!pictures.length) return;
     if (!anyway) known = [];
+    prepare(target);
     if (!state.total) Object.assign(state, { begun: performance.now(), arePhotos: true });
     if (target.kind !== 'photo') state.arePhotos = false;
     state.total += pictures.length;
     queue.push(...pictures.map((file) => ({ file, target, anyway })));
     app.render();
     sendAll();
+  }
+
+  /** Find out at once which photo is meant, sending all files may take minutes. */
+  function prepare(target) {
+    if (target.kind === 'photo' || target.others || target.ready) return;
+    target.ready = app.prepare(target, () => {}).then((found) => {
+      target.others = found?.others;
+      if (!target.others) target.ready = null; // it is asked for again
+    });
   }
 
   /** One after the other, so that the first ones are there soon. */
@@ -74,7 +84,11 @@ export function createImports(app) {
     const { file, target, anyway } = entry;
     for (let n = 1; ; n += 1) {
       await app.whenConnected();
-      const answer = await app.send(file, { ...target, name: file.name, anyway });
+      prepare(target);
+      await target.ready;
+      const { kind, folder, photo, others } = target;
+      const values = { kind, folder, ...(photo && { photo }), others };
+      const answer = await app.send(file, { ...values, name: file.name, anyway });
       if (answer?.id) return sent.add(answer.id);
       // The answer to the last try was lost, so this is the same file.
       if (answer?.known && n > 1) return (state.total -= 1);
@@ -143,6 +157,13 @@ export function createImports(app) {
       input.click();
     },
     follow,
+    /** Photos and folders may be called differently while files are being sent. */
+    rename({ photo, folder }) {
+      for (const target of new Set([...queue, ...known].map((entry) => entry.target))) {
+        if (folder) target.folder = folder(target.folder);
+        if (target.photo) target.photo = (folder ?? photo)(target.photo);
+      }
+    },
     isPicture,
     accept: SUFFIXES.join(),
     get isSending() {

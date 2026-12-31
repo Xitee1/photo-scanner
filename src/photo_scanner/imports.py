@@ -164,9 +164,16 @@ class Imports:
         return self._service.photo_with(digest, place, photo)
 
     def take(
-        self, arriving: Arriving, digest: str, kind: str, place: str, photo: str | None
+        self,
+        arriving: Arriving,
+        digest: str,
+        kind: str,
+        place: str,
+        photo: str | None,
+        others: list[str] | None = None,
     ) -> str:
-        """Confirm an upload. Everything else follows in the background."""
+        """Confirm an upload. Everything else follows in the background. ``others`` tell which photo
+        was meant before the file was sent, that takes a while."""
         service = self._service
         upload = Upload(
             arriving.id,
@@ -178,7 +185,7 @@ class Imports:
             service.library.usual.known,
             place,
             photo,
-            service.captures_of(photo) if photo else [],
+            others or (service.captures_of(photo) if photo else []),
             service.finish_for(kind),
         )
         details = {key: value for key, value in asdict(upload).items() if key != "is_begun"}

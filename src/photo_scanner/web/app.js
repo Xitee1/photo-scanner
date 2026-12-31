@@ -502,6 +502,7 @@ function followRenames(photos) {
 function followRename(from, to) {
   renames.delete(from);
   if (from === to) return;
+  imports.rename({ photo: (name) => (name === from ? to : name) });
   const followFile = (file) =>
     file && !file.startsWith('.') ? titleOf(to) + file.slice(titleOf(from).length) : file;
   for (const entry of unsaved) if (entry.name === from) entry.name = to;
@@ -1286,9 +1287,13 @@ function importTarget(place) {
 }
 
 const imports = createImports({
-  async send(file, values) {
+  /** Which photo is meant, whatever it is called when the files arrive. */
+  prepare: ({ folder, photo, kind }, onError) =>
+    api('GET', `imports/target?${new URLSearchParams({ folder, photo, kind })}`, undefined, onError),
+  async send(file, { others = [], ...values }) {
     const body = { method: 'POST', headers: { 'Scanner-Key': key }, body: file };
-    const response = await fetch(`api/imports?${new URLSearchParams(values)}`, body).catch(() => null);
+    const query = new URLSearchParams([...Object.entries(values), ...others.map((one) => ['others', one])]);
+    const response = await fetch(`api/imports?${query}`, body).catch(() => null);
     if (!response || UNREACHED.includes(response.status)) return null;
     if (response.ok || response.status === 409) return response.json().catch(() => null);
     return { key: 'job_failed', params: {} };
@@ -2073,6 +2078,7 @@ function folderMenu() {
 function followFolder({ old, new: name }) {
   const follow = (folder) =>
     folder === old || folder?.startsWith(`${old}/`) ? name + folder.slice(old.length) : folder;
+  imports.rename({ folder: follow });
   const folder = follow(view.folder);
   if (folder === view.folder) return;
   const photo = follow(view.photo);
