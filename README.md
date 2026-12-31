@@ -41,7 +41,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Reads the date on the back**: a stamp of the photo lab is entered by itself when you scan the
   back, anything less certain is suggested.
 - **Folders for albums**: open a folder or make a new one, and new scans go there. In every folder the
-  photos begin with number 1. Selected photos can be moved to another folder.
+  photos begin with number 1. Selected photos can be moved to another folder. Folders can be renamed,
+  and deleted if they are empty.
 - **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
   at once.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
@@ -157,8 +158,8 @@ programs add to it are kept.
    A photo whose own name ends like that is left out as well, for example `Garden-2`.
 2. If you change a date, a note or tags later, the app gives the master the present time. So Immich
    reads the XMP file again when it scans the library the next time.
-3. Immich takes photos for new ones after you have moved them to another folder. They are missing from
-   their albums there then.
+3. Immich takes photos for new ones after you have moved them to another folder or renamed their
+   folder. They are missing from their albums there then.
 4. Changes by other programs to an XMP file alone are not noticed. Click "Sync" for "Sidecar
    metadata" under Administration → Job Queues then.
 

@@ -29,7 +29,7 @@ from watchfiles import awatch
 from photo_scanner import guard, images, workers
 from photo_scanner.errors import RequestError
 from photo_scanner.export import zip_file
-from photo_scanner.library import folder_of, title_of
+from photo_scanner.library import folder_of, renamed, title_of
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import Service
@@ -69,6 +69,11 @@ class PhotoBody(BaseModel):
 
 class FolderBody(BaseModel):
     folder: str
+
+
+class TitleBody(BaseModel):
+    folder: str
+    title: str
 
 
 class NewFolderBody(FolderBody):
@@ -140,6 +145,8 @@ class Events:
 
     def _put(self, event: dict) -> None:
         for queue, folder in self.queues.items():
+            if event["type"] == "folder":  # the browser goes to its new name
+                self.queues[queue] = folder = renamed(folder, event["old"], event["new"])
             if event["type"] != "photos" or event["folder"] == folder:
                 queue.put_nowait(event)
 
@@ -358,6 +365,17 @@ def _get_folders(folder: str = "") -> dict:
 @app.post("/api/folders")
 def _post_folder(body: NewFolderBody) -> dict:
     return {"folder": service.new_folder(body.folder, body.name)}
+
+
+@app.patch("/api/folders")
+def _patch_folder(body: TitleBody) -> dict:
+    return {"folder": service.rename_folder(body.folder, body.title)}
+
+
+@app.delete("/api/folders", status_code=204)
+def _delete_folder(folder: str) -> None:
+    """Only an empty one."""
+    service.delete_folder(folder)
 
 
 @app.post("/api/scans", status_code=202)

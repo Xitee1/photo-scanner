@@ -83,6 +83,12 @@ class Trash:
         own_key = datetime.now().strftime(_TIME)
         return f"{folder}/{own_key}" if folder else own_key
 
+    def is_there(self, key: str) -> bool:
+        try:
+            return (self._place(key) / _LIST).is_file()
+        except FileNotFoundError:
+            return False
+
     def free_key(self, folder: str, key: str) -> str:
         """For a deletion that goes to another folder. The time of it stays the same."""
         time = _time_of(key)

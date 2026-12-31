@@ -16,7 +16,7 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -45,6 +45,13 @@ def title_of(name: str) -> str:
 
 def inside(folder: str, title: str) -> str:
     return f"{folder}/{title}" if folder else title
+
+
+def renamed(name: str, folder: str, new_folder: str) -> str:
+    """The name of a photo, file or folder after a folder got another name."""
+    if name == folder:
+        return new_folder
+    return new_folder + name[len(folder) :] if name.startswith(f"{folder}/") else name
 
 
 def _is_shown(name: str) -> bool:
@@ -126,16 +133,38 @@ class Library:
 
     def make_folder(self, folder: str, title: str) -> str:
         """Returns the name of the new folder. Raises ValueError, FileExistsError or OSError."""
+        name = self._free_folder(folder, title)
+        make_folder(self.folder / name)
+        return name
+
+    def _free_folder(self, parent: str, title: str, without: str = "") -> str:
+        """The name of a folder that is not there yet."""
         title = title.strip()
         if not title or FORBIDDEN & set(title) or not _is_shown(title) or title.endswith("."):
             raise ValueError("invalid name")
         if not title.isprintable():
             raise ValueError("invalid name")
-        others = {path.name.casefold() for path in (self.folder / folder).iterdir()}
-        if title.casefold() in others:  # some file systems do not tell them apart
+        others = {path.name for path in (self.folder / parent).iterdir()} - {without}
+        # Some file systems do not tell small and capital letters apart.
+        if title.casefold() in map(str.casefold, others):
             raise FileExistsError(title)
-        make_folder(self.folder / folder / title)
-        return inside(folder, title)
+        return inside(parent, title)
+
+    def new_folder_name(self, folder: str, title: str) -> str:
+        """The name that a folder would get, with the same errors as ``make_folder``."""
+        return self._free_folder(folder_of(folder), title, title_of(folder))
+
+    def is_empty(self, folder: str) -> bool:
+        """Whether there is nothing at all in a folder, also nothing that is hidden."""
+        with os.scandir(self.folder / folder) as entries:
+            return next(entries, None) is None
+
+    def pictures(self, folder: str) -> Iterator[Path]:
+        """All pictures in a folder and in those below, also deleted ones."""
+        for path, _, files in os.walk(self.folder / folder):
+            for file in files:
+                if Path(file).suffix.lower() in IMAGE_SUFFIXES:
+                    yield Path(path, file)
 
     def path(self, name: str, file: str) -> Path:
         """Of a file that belongs to a photo."""

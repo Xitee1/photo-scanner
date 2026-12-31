@@ -26,6 +26,7 @@ const view = {
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
   details: false,
   glass: false, // the glass is shown in the main area
+  menu: false, // of the open folder
   trash: null, // what was deleted in the folder, while it is shown
   edit: null,
   selection: new Set(),
@@ -155,6 +156,8 @@ function receive({ type, ...data }) {
     renderMain();
     renderDialog();
     showLive();
+  } else if (type === 'folder') {
+    followFolder(data);
   } else if (type === 'tidying') {
     server.tidying = data.done < data.total ? data : null;
     renderMain();
@@ -766,7 +769,33 @@ function openPath() {
         attributes: `title="${t('delete_raws')}" ${tidying ? 'disabled' : ''}`,
       })
     : '';
-  return pathRow(view.folder ?? '', 'folder', `${review}${add}${trash}`) + progress;
+  const tools = `${review}${add}${trash}${view.folder ? folderMenu() : ''}`;
+  return pathRow(view.folder ?? '', 'folder', tools) + progress;
+}
+
+const folderMenu = () => `<div class="menu-place">
+    ${iconButton('menu', 'more', t('more'), `aria-haspopup="menu" aria-expanded="${view.menu}"`)}
+    ${
+      view.menu
+        ? `<div class="menu" role="menu">
+            <button role="menuitem" data-action="ask-rename-folder">${t('rename')}</button>
+            <button role="menuitem" data-action="delete-folder" ${server.empty ? '' : 'disabled'}
+              ${server.empty ? '' : `title="${escape(t('message_folder_not_empty', { folder: folderName(view.folder) }))}"`}>
+              ${t('delete')}</button></div>`
+        : ''
+    }</div>`;
+
+/** The open folder, or one above it, is called differently now or was deleted here. */
+function followFolder({ old, new: name }) {
+  const follow = (folder) =>
+    folder === old || folder?.startsWith(`${old}/`) ? name + folder.slice(old.length) : folder;
+  const folder = follow(view.folder);
+  if (folder === view.folder) return;
+  const photo = follow(view.photo);
+  show(folder.replace(/^\//, ''));
+  view.photo = photo;
+  updateAddress(true);
+  render();
 }
 
 /** Browse to the folder that gets the selected photos. */
@@ -825,11 +854,16 @@ async function leaveGoneFolder(nearest) {
   if (isLost && !isReading()) await scanTo(nearest);
 }
 
-const newFolderDialog = () =>
-  `<form class="dialog small" role="dialog" aria-label="${t('new_folder')}">
-    <h2>${t('new_folder')}</h2>${input('title', t('name'), view.dialog.title)}
+/** For a new folder, or for another name of the open one. */
+function folderDialog({ title, isOld }) {
+  const heading = t(isOld ? 'rename_folder' : 'new_folder');
+  const act = isOld ? ['rename-folder', t('rename')] : ['make-folder', t('create')];
+  return `<form class="dialog small" role="dialog" aria-label="${heading}">
+    <h2>${heading}</h2>${input('title', t('name'), title)}
+    ${isOld && !server.empty ? `<p class="caption">${t('immich_moves')}</p>` : ''}
     <div class="actions">${button('close-dialog', t('cancel'), 'text', { attributes: 'type="button"' })}
-      ${button('make-folder', t('create'), 'filled')}</div></form>`;
+      ${button(...act, 'filled')}</div></form>`;
+}
 
 /** A name that is not there yet. */
 function freeTitle(folders) {
@@ -2468,7 +2502,7 @@ function renderDialog() {
     describe: describeDialog,
     network: networkDialog,
     sidecar: sidecarDialog,
-    folder: newFolderDialog,
+    folder: folderDialog,
     move: moveDialog,
   };
   update($('#dialog'), dialog ? `<div class="scrim">${kinds[dialog.kind](dialog)}</div>` : '');
@@ -2693,10 +2727,11 @@ const actions = {
   },
   settings: () => (view.dialog = { kind: 'settings' }),
   'close-dialog'() {
-    const { kind, step: current, socket, back = null } = view.dialog;
+    const { kind, step: current, socket, isOld, back = null } = view.dialog;
     Object.assign(view, { dialog: back, picker: null });
     socket?.close();
-    if (kind === 'folder' && !back) view.returnFocus = '[data-action=ask-folder]';
+    if (kind === 'folder' && !back)
+      view.returnFocus = `[data-action=${isOld ? 'menu' : 'ask-folder'}]`;
     if (kind === 'setup' && current === 2) return actions.stop();
   },
   kind(kind) {
@@ -2752,6 +2787,18 @@ const actions = {
 
   folder: (folder) => goTo(folder),
   'scan-here': () => scanTo(view.folder),
+  menu: () => (view.menu = !view.menu),
+  'ask-rename-folder'() {
+    view.dialog = { kind: 'folder', title: titleOf(view.folder), isOld: true };
+  },
+  async 'rename-folder'() {
+    const { title } = view.dialog;
+    const done = await api('PATCH', 'folders', { folder: view.folder, title });
+    if (!done) return $('#dialog [name=title]')?.select();
+    view.dialog = null;
+  },
+  'delete-folder': () =>
+    api('DELETE', `folders?${new URLSearchParams({ folder: view.folder })}`),
   'ask-folder'() {
     const back = view.dialog; // it is asked for while photos are moved
     const { folder, folders } = back ?? { folder: view.folder, folders: server.folders };
@@ -3105,6 +3152,10 @@ function setTheme(theme) {
 document.addEventListener('click', async (event) => {
   if (event.target.matches('.chips')) $('input', event.target).focus();
   const target = event.target.closest('[data-action]');
+  if (view.menu && target?.dataset.action !== 'menu') {
+    view.menu = false; // a click beside it only closes it
+    if (!event.target.closest('.menu')) return render();
+  }
   if (!target || target.disabled) return;
   await actions[target.dataset.action](target.dataset.value, event);
   render();
@@ -3230,6 +3281,7 @@ document.addEventListener('keydown', (event) => {
   }
   let keys = { Escape: 'escape' };
   if (view.dialog) keys = { Escape: 'close-dialog' };
+  else if (view.menu) keys = { Escape: 'menu' };
   else if (view.edit?.kind === 'freshen') {
     const { picking, help, names } = view.edit;
     const leave = picking ? 'freshen-pick' : help ? 'freshen-help' : 'edit-cancel';

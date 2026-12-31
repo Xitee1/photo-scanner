@@ -162,6 +162,7 @@ class Folders(BaseModel):
 
     current: str = ""  # new scans go there
     with_trash: list[str] = []  # may hold deleted files, beside the base
+    renaming: list[str] = []  # the old and the new name, as long as not everything knows it
 
 
 def own(path: Path) -> None:

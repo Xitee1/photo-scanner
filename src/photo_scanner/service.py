@@ -28,7 +28,7 @@ from photo_scanner.discovery import Search
 from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.library import Library, Photo, folder_of, inside, title_of
+from photo_scanner.library import Library, Photo, folder_of, inside, renamed, title_of
 from photo_scanner.live import LiveView
 from photo_scanner.network import Network, NetworkScanner, NoFlatbed, identify
 from photo_scanner.previews import Pictures, Previews
@@ -319,9 +319,11 @@ class Service:
         self._erasing: set[str] = set()  # deletions that are being deleted forever
         # The folder to which photos were moved, and their ids and old names, by undo keys
         self._moves: dict[str, tuple[str, dict[str, str]]] = {}
-        self._new_keys: dict[str, str] = {}  # of deletions that went along with their photos
+        # Old and new names of folders and of deletions that went along with their photos
+        self._new_keys: list[tuple[str, str]] = []
 
     def start(self) -> None:
+        self._finish_renaming()
         start_lasting("trash", self._keep_clean)
         self.previews.start()
         self._backs.start()
@@ -429,6 +431,129 @@ class Service:
         self.emit_photos()
         return name
 
+    @_alone
+    def rename_folder(self, folder: str, title: str) -> str:
+        """Returns the new name. Everything that knows the old one follows."""
+        self._check_quiet(folder)
+        try:
+            name = self.library.new_folder_name(folder, title)
+        except ValueError as error:
+            raise RequestError("invalid_name") from error
+        except FileExistsError as error:
+            raise RequestError("folder_exists", folder=title.strip()) from error
+        if name == folder:
+            return name
+        self._folders.renaming = [folder, name]
+        settings.save(settings.CONFIG_DIR / "folders.yaml", self._folders)
+        try:
+            (self.library.folder / folder).rename(self.library.folder / name)
+        except OSError as error:
+            log.warning("cannot rename a folder: %s", error)
+            self._folders.renaming = []
+            self._save_folders()
+            raise RequestError("not_changed") from error
+        self._finish_renaming()
+        self._start(self._tidying, self._follow_previews, folder, name)
+        return name
+
+    @_alone
+    def delete_folder(self, folder: str) -> None:
+        self._check_quiet(folder)
+        parent = folder_of(folder)
+        try:
+            (self.library.folder / folder).rmdir()  # this never takes anything along
+        except OSError as error:
+            raise RequestError("folder_not_empty", folder=folder) from error
+        if renamed(self.destination, folder, parent) != self.destination:
+            self._choose_destination(parent)
+        self.viewed = {renamed(other, folder, parent) for other in self.viewed}
+        self.emit({"type": "folder", "old": folder, "new": parent})
+        self._message("folder_deleted", folder=folder)
+        self.emit_photos()
+
+    def _check_quiet(self, folder: str) -> None:
+        """Nothing may be on the way to a folder that changes."""
+        if not folder or not self.library.is_folder(folder):
+            raise RequestError("folder_gone", folder=folder)
+
+        def is_inside(*names: str | None) -> bool:
+            return any(name and renamed(name, folder, "") != name for name in names)
+
+        is_scanning = self._status["phase"] not in ("idle", "returning") or self._queued
+        if is_scanning and is_inside(self.destination):
+            raise RequestError("scanner_busy")
+        scans = [*self._unsaved.values(), *self._unassigned.values()]
+        busy = [*self._waiting, *self._moving, *self._tidied, *self._erasing]
+        if is_inside(*busy, *(scan.place for scan in scans)):
+            raise RequestError("still_working")
+
+    def _finish_renaming(self) -> None:
+        """Tell the new name of a folder to all that know the old one, also after a crash."""
+        if not self._folders.renaming:
+            return
+        old, new = self._folders.renaming
+        if self.library.is_folder(new) and not self.library.is_folder(old):
+
+            def follow(name: str) -> str:
+                return renamed(name, old, new)
+
+            self._folders.with_trash = [follow(name) for name in self._folders.with_trash]
+            self._folders.current = follow(self._folders.current)
+            self.destination = self.library.nearest(self._folders.current)
+            if any(follow(name) != name for name in self._unfinished):
+                self._unfinished = {follow(name) for name in self._unfinished}
+                self.library.keep_unfinished(self._unfinished)
+            self._follow_folder(old, new, follow)
+        self._folders.renaming = []
+        self._save_folders()
+
+    def _follow_folder(self, old: str, new: str, follow: Callable[[str], str]) -> None:
+        for known in (self._changes, self._made, self._before, self._deletions, self._emptied):
+            for name in [name for name in known if follow(name) != name]:
+                known[follow(name)] = known.pop(name)
+        self._emptied = {
+            name: self.library.folder / follow(self.library.name(path))
+            for name, path in self._emptied.items()
+        }
+        self._noted = {follow(place): follow(name) for place, name in self._noted.items()}
+        self._entered = {key: (follow(name), day) for key, (name, day) in self._entered.items()}
+        self._assigned = {version: follow(name) for version, name in self._assigned.items()}
+        self._halted = {follow(name) for name in self._halted}
+        self._too_large = {follow(name) for name in self._too_large}
+        self._being_read = {
+            mark: self.library.folder / follow(self.library.name(path))
+            for mark, path in self._being_read.items()
+        }
+        for key, (folder, photos) in self._moves.items():
+            names = {photo: follow(name) for photo, name in photos.items()}
+            self._moves[key] = follow(folder), names
+        self._new_keys.append((old, new))
+        self._deletions = {
+            name: [self._key_now(key) for key in keys] for name, keys in self._deletions.items()
+        }
+        self._make_room()  # these are kept by the old names
+        self.viewed = {follow(folder) for folder in self.viewed}
+        self.emit({"type": "folder", "old": old, "new": new})
+        self.emit(self.scanner_state())
+
+    def _follow_previews(self, old: str, new: str) -> None:
+        """Otherwise all of them would have to be made again."""
+        base, was = self.library.folder / new, self.library.folder / old
+        for path in self.library.pictures(new):
+            with contextlib.suppress(OSError):
+                info, place = path.stat(), path.relative_to(base)
+                if ".trash" in place.parts:  # it is shown for the place where it was
+                    place = Path(*place.parts[: place.parts.index(".trash")], path.name)
+                self.previews.followed(was / place, base / place, info.st_size, info.st_mtime_ns)
+
+    def _key_now(self, key: str) -> str:
+        """The key of a deletion, whose photo or folder may have moved since."""
+        for old, new in self._new_keys:
+            if self.library.trash.is_there(key):
+                break
+            key = renamed(key, old, new)
+        return key
+
     def _keep_clean(self) -> None:
         while True:
             try:
@@ -504,7 +629,7 @@ class Service:
         """What is in a folder, without one in that for new scans."""
         with self._lock:
             folder = self.destination if folder is None else folder
-            photos = self.library.photos(folder)
+            photos, is_there = self.library.photos(folder), self.library.is_folder(folder)
             pending = [scan for scan in self._unassigned.values() if scan.place == folder]
             return {
                 "type": "photos",
@@ -516,6 +641,7 @@ class Service:
                 "last": self._last_photos(folder),  # those of the last scan
                 "noted": self._photo_for_note(folder),
                 "trash": len(self.library.trash.keys(folder)),
+                "empty": bool(folder) and is_there and self.library.is_empty(folder),
             }
 
     def emit_photos(self) -> None:
@@ -1968,7 +2094,7 @@ class Service:
             self._note_unfinished(new_name)
             self._halted.add(new_name)
         if deletions:
-            self._deletions[new_name] = [self._new_keys.get(key, key) for key in deletions]
+            self._deletions[new_name] = [self._key_now(key) for key in deletions]
         if self._noted.get(folder_of(name)) == name:
             del self._noted[folder_of(name)]
             self._noted[folder_of(new_name)] = new_name
@@ -2417,7 +2543,7 @@ class Service:
             if key in self._moves:
                 self._move_back(key)
                 return
-            key = self._new_keys.get(key, key)
+            key = self._key_now(key)
             details = self._deleted(key)
             try:
                 self.library.trash.check(key)  # nothing is changed if something is missing
@@ -2615,7 +2741,7 @@ class Service:
         for old, new, size, changed in pictures:
             with contextlib.suppress(OSError):
                 self.previews.followed(old, new, size, changed)
-        self._new_keys |= new_keys
+        self._new_keys += new_keys.items()
         for name, (new_name, _) in moved.items():
             self._follow(name, new_name)
         return moved
