@@ -3756,12 +3756,35 @@ function setTags(tags) {
   });
 }
 
+/** The tags in all folders, and which one was open when they were asked for. */
+const everywhere = { tags: [], folder: null };
+
+/** The first time that tags are typed in a folder. */
+async function askForTags() {
+  if (everywhere.folder === view.folder) return;
+  everywhere.folder = view.folder;
+  const found = await api('GET', 'tags', undefined, () => {}); // those of the open folder will do
+  if (!found) {
+    everywhere.folder = null;
+    return;
+  }
+  everywhere.tags = found.tags;
+  const { activeElement: field } = document;
+  if (field.name === 'tag' && field.value) suggestTags(field);
+}
+
+/** Those of the open folder come first. */
+function knownTags() {
+  const here = [...new Set(server.photos.flatMap((photo) => photo.tags))];
+  return { here, all: [...here, ...everywhere.tags.filter((tag) => !here.some(sameTag(tag)))] };
+}
+
 /** Turn what was typed into tags, up to the last comma or everything. */
 function finishTags(input, everything = false) {
   const typed = input.value.split(',');
   const rest = everything ? '' : typed.pop();
   if (!typed.length) return;
-  const all = server.photos.flatMap((photo) => photo.tags);
+  const { all } = knownTags();
   const tags = [...chosenTags()];
   for (const text of typed.map((part) => part.trim().replace(/\s+/g, ' ')).filter(Boolean))
     if (!tags.some(sameTag(text))) tags.push(all.find(sameTag(text)) ?? text);
@@ -3770,14 +3793,17 @@ function finishTags(input, everything = false) {
   if (tags.length > chosenTags().length) setTags(tags);
 }
 
-/** Offer the tags of other photos, those that begin with the typed text come first. */
+/** Offer the tags of other photos, those of the open folder and those that begin with the typed text
+ * come first. */
 function suggestTags(input) {
   const list = $('.suggestions', input.closest('.tags'));
   const typed = input.value.trim().toLowerCase();
-  const others = [...new Set(server.photos.flatMap((photo) => photo.tags))]
+  const { here, all } = knownTags();
+  const others = all
     .filter((tag) => typed && tag.toLowerCase().includes(typed) && !chosenTags().includes(tag))
     .sort((a, b) => a.localeCompare(b, language))
     .sort((a, b) => b.toLowerCase().startsWith(typed) - a.toLowerCase().startsWith(typed))
+    .sort((a, b) => here.includes(b) - here.includes(a))
     .slice(0, 6);
   list.hidden = !others.length;
   list.innerHTML = others
@@ -5311,6 +5337,8 @@ document.addEventListener('change', async ({ target }) => {
   }
   render();
 });
+
+document.addEventListener('focusin', ({ target }) => target.name === 'tag' && askForTags());
 
 document.addEventListener('focusout', () => {
   if (isReplacing) return;

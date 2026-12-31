@@ -171,6 +171,8 @@ class Library:
         self._albums: dict[str, Album] = {}
         self._changed: dict[str, set[str]] = {}  # files by their folders, since these were read
         self._looking, self._marking = threading.Lock(), threading.Lock()
+        # Of the sidecars in all folders, with their bytes and times of change
+        self._tags: dict[Path, tuple[tuple[int, int], list[str]]] = {}
 
     def is_folder(self, folder: str) -> bool:
         """Whether there is a folder that may be shown. Links could lead anywhere.
@@ -216,6 +218,23 @@ class Library:
     def folders(self, folder: str = "") -> list[str]:
         """The names of the folders that lie directly in a folder."""
         return self._list(folder)[1]
+
+    def tags(self) -> list[str]:
+        """Of the photos in all folders. Only what has changed since the last time is read again."""
+        paths, folders = [], [""]
+        while folders:
+            folder = folders.pop()
+            titles, inner, _ = self._list(folder)
+            folders += inner
+            sidecars = [title for title in titles if title.lower().endswith(".xmp")]
+            paths += map((self.folder / folder).joinpath, sidecars)
+        infos = dict(zip(paths, at_once(_info, paths), strict=True))
+        known = {path: one for path, one in self._tags.items() if infos.get(path) == one[0]}
+        unread = [path for path, info in infos.items() if info and path not in known]
+        for path, data in zip(unread, at_once(_read, unread), strict=True):
+            known[path] = infos[path], (data or {}).get("tags", [])
+        self._tags = known
+        return list(dict.fromkeys(tag for _, tags in known.values() for tag in tags))
 
     def _list(self, folder: str) -> tuple[list[str], list[str], bool]:
         """The titles of pictures and sidecars, the names of the folders, and if it is empty.

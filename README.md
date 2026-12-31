@@ -59,8 +59,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Folders for albums**: open a folder or make a new one, and new scans go there. In every folder the
   photos begin with number 1. Selected photos can be moved to another folder. Folders can be renamed,
   and deleted if they are empty.
-- **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
-  at once.
+- **Tags**: Immich and digiKam read them as well. Those of all folders are suggested while you type.
+  Date, tags and notes can be added to several photos at once.
 - **Tick off photos** that you are done with, one or several at once, also with the key `E`. Only you
   set and remove this mark.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still

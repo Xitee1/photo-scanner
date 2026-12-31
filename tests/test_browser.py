@@ -1597,6 +1597,23 @@ def test_scan_whose_album_is_gone_is_saved_here(app, page):
     expect(side.get_by_role("alert")).to_have_count(0)
 
 
+def test_tags_of_all_folders_are_suggested(app, page):
+    for name, tags in (("a", ["Obst"]), ("b", []), ("Garden/c", ["Oma", "Opa", "obst"])):
+        put(app, name)
+        app.update_photo(name, tags=tags)
+    app.emit_photos()
+    tile(page, "b").click()
+    page.keyboard.press("i")
+    page.get_by_role("textbox", name="Tags").click()
+    page.keyboard.type("O")
+    suggested = page.locator(".details").get_by_role("option")
+    expect(suggested).to_have_text(["Obst", "Oma", "Opa"])
+    suggested.filter(has_text="Oma").click()
+    until(lambda: photos(app)["b"]["tags"] == ["Oma"], "the tag is not saved")
+    app.update_photo("Garden/c", tags=["Opa"])
+    assert sorted(app.library.tags()) == ["Obst", "Oma", "Opa"]
+
+
 def test_moving_begins_where_there_are_folders(app, page):
     for name in ("Garden", "Lake"):
         app.new_folder("", name)

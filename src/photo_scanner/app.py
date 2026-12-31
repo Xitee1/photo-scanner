@@ -477,6 +477,12 @@ def _get_folders(folder: str = "") -> dict:
     return {"folders": service.library.folders(folder)}
 
 
+@app.get("/api/tags")
+def _get_tags() -> dict:
+    """Those in all folders, to suggest them."""
+    return {"tags": service.library.tags()}
+
+
 @app.put("/api/folder/usual", status_code=204)
 def _put_usual() -> None:
     """The folder with the photos is another one on purpose."""
