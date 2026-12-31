@@ -60,6 +60,7 @@
   "selected": "{n} selected",
   "clear_selection": "Clear selection",
   "scans": "{n} scans",
+  "keep_scans": "Keep raw scans",
   "has_note": "With scanned note",
   "turn_is_right": "Direction is right",
   "check_turn": "Orientation is uncertain, please check",

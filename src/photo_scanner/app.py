@@ -79,6 +79,10 @@ class NamesBody(BaseModel):
     names: list[str] = Field(min_length=1)
 
 
+class KeepBody(NamesBody):
+    keep: bool
+
+
 class DescribeBody(NamesBody):
     taken: str = ""
     note: str = ""
@@ -381,6 +385,11 @@ def _post_turn(name: str, body: TurnBody) -> None:
 @app.post("/api/photos/describe", status_code=204)
 def _post_describe(body: DescribeBody) -> None:
     service.describe(body.names, body.taken, body.note, body.tags)
+
+
+@app.put("/api/photos/keep_scans", status_code=204)
+def _put_keep_scans(body: KeepBody) -> None:
+    service.keep_scans(body.names, body.keep)
 
 
 @app.post("/api/photos/delete", status_code=204)

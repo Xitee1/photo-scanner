@@ -475,6 +475,7 @@ class Service:
             "stamped": bool(sidecar.get("taken")) and sidecar["taken"] == sidecar.get("stamped"),
             "suggested": _suggested(sidecar),
             "tags": sidecar.get("tags", []),
+            "keep_scans": sidecar.get("keep_scans", False),
             "busy": photo.name in self._waiting
             or photo.name in self._moving
             or any(path in self._unsaved for path in photo.scans.values()),
@@ -1746,6 +1747,16 @@ class Service:
             self._moving.discard(name)
 
     @_alone
+    def keep_scans(self, names: list[str], keep: bool) -> None:
+        """Mark photos whose raw scans are left out when those of many are deleted."""
+        photos = [self._photo(name, calculating=True) for name in self._from_one_folder(names)]
+        for photo in photos:
+            sidecar = self.library.read_sidecar(photo)
+            if sidecar.get("keep_scans", False) != keep:
+                self.library.write_sidecar(photo.name, sidecar | {"keep_scans": keep})
+        self.emit_photos()
+
+    @_alone
     def confirm_turn(self, name: str) -> None:
         """The direction that was detected is right, the master stays as it is."""
         sidecar = self.library.read_sidecar(self._photo(name))
@@ -2207,6 +2218,7 @@ class Service:
                 new_master |= {"turn": entry.get("turn", 0), "check_turn": False}
             scans = [{**entry, "file": new_path.name}] if entry else []
             new_sidecar = {"tags": sidecar.get("tags", []), "master": new_master, "scans": scans}
+            new_sidecar["keep_scans"] = sidecar.get("keep_scans", False)
             self.library.write_sidecar(new_name, new_sidecar)
             path.rename(new_path)
             self.previews.moved(path, new_path)
@@ -2467,6 +2479,7 @@ class Service:
             dated.append(other)
             dismissed = [*dismissed, *other.get("dismissed", [])]
             tags = [*tags, *other.get("tags", [])]
+            sidecar["keep_scans"] = bool(sidecar.get("keep_scans") or other.get("keep_scans"))
             for group, key, infix in (("scans", "scans", ""), ("notes", "note_scans", "note-")):
                 own_files = getattr(photos[target], group)
                 entries = {entry["file"]: entry for entry in other.get(key, [])}

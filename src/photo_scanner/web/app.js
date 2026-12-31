@@ -275,6 +275,12 @@ function rememberFocus(element) {
 
 // --- App bar ----------------------------------------------------------------
 
+/** Photos that still have scans which can be kept. */
+const selectedWithScans = () =>
+  server.photos.filter(({ name, scans }) => scans.length && view.selection.has(name));
+const pinButton = (action, isKept) =>
+  iconButton(action, isKept ? 'pinned' : 'pin', t('keep_scans'), `aria-pressed="${isKept}"`);
+
 function renderTop() {
   const zoom = `<div class="zoom" title="${t('zoom')}">${icon('image')}
     <input type="range" id="zoom" min="80" max="400" value="${zoomLevel()}"
@@ -287,6 +293,11 @@ function renderTop() {
     ${iconButton('ask-describe', 'editNote', t('describe'))}
     ${iconButton('freshen-selection', 'magic', t('freshen'))}
     ${iconButton('download-selection', 'download', t('download'))}
+    ${
+      selectedWithScans().length
+        ? pinButton('keep-selection', selectedWithScans().every((photo) => photo.keep_scans))
+        : ''
+    }
     ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t('merge')) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
@@ -632,7 +643,8 @@ function gridItem(photo) {
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}" aria-pressed="${selected}">
         ${icon(selected ? 'checkCircle' : 'circle')}</button>
-      <div class="badges">${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
+      <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
+        ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `${scans.length}${icon('stack')}` : ''}</div>
       ${busy ? busyBox(t('busy')) : ''}
     </div>
@@ -955,6 +967,7 @@ function viewer(photo) {
   return `<div class="viewer">
     <div class="toolbar">${iconButton('home', 'back', t('back'))}
       <b>${title}</b><span class="spacer"></span>${view.slot || !shown ? '' : tools}
+      ${view.slot || !scans.length ? '' : pinButton('keep', photo.keep_scans)}
       ${view.slot || !shown ? '' : iconButton('download', 'download', t('download'))}
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
@@ -2626,6 +2639,8 @@ const actions = {
   escape: () => (view.selection.size ? view.selection.clear() : clearSearch()),
   download: () => download([view.photo]),
   'download-selection': () => download([...view.selection]),
+  keep: () => keepScans([currentPhoto()]),
+  'keep-selection': () => keepScans(selectedWithScans()),
   'turn-selection': (degrees) =>
     Promise.all(
       [...view.selection].map((name) =>
@@ -2858,6 +2873,13 @@ const actions = {
     });
   },
 };
+
+/** Mark all of them, or if they are marked already none. */
+function keepScans(photos) {
+  const names = photos.map(({ name }) => name);
+  const keep = !photos.every((photo) => photo.keep_scans);
+  return api('PUT', 'photos/keep_scans', { names, keep });
+}
 
 function askDeletePhoto(name, isOnlyScan = false) {
   const photo = server.photos.find((entry) => entry.name === name);

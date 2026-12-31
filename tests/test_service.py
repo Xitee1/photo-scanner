@@ -1012,6 +1012,25 @@ def test_chooses_the_photo_for_a_note(app):
     assert (shown["last"], shown["noted"]) == (["foto-0003"], "foto-0003")
 
 
+def test_marks_photos_whose_scans_are_kept(app):
+    for left in (30, 110):
+        app.scanner.lay(draw_photo(seed=left), 0, left)
+        scan(app, "photo")
+    masters = [app.library.folder / f"foto-000{n}.tif" for n in (1, 2)]
+    before = [(path.stat().st_mtime_ns, path.read_bytes()) for path in masters]
+    app.keep_scans(["foto-0001", "foto-0002"], True)
+    app.keep_scans(["foto-0002"], False)
+    assert [photo["keep_scans"] for photo in photos(app).values()] == [True, False]
+    assert [(path.stat().st_mtime_ns, path.read_bytes()) for path in masters] == before
+    app.update_photo("foto-0001", None, "Oma")
+    app.merge(["foto-0002", "foto-0001"])
+    wait(app)
+    assert state(app)["keep_scans"]
+    app.split("foto-0001", "foto-0001-2.tif")
+    wait(app)
+    assert [photo["keep_scans"] for photo in photos(app).values()] == [True, True]
+
+
 def test_confirms_the_direction(app, monkeypatch):
     monkeypatch.setattr(orientation, "detect", lambda image: (0, 0.4))
     app.scanner.lay(draw_photo(), 2)

@@ -60,6 +60,7 @@
   "selected": "{n} ausgewählt",
   "clear_selection": "Auswahl aufheben",
   "scans": "{n} Scans",
+  "keep_scans": "Rohscans behalten",
   "has_note": "Mit gescannter Notiz",
   "turn_is_right": "Richtung stimmt",
   "check_turn": "Richtung nicht sicher erkannt, bitte prüfen",

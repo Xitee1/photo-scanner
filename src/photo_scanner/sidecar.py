@@ -102,6 +102,7 @@ class Sidecar(TypedDict, total=False):
     taken: str  # see dates
     stamped: str  # the date if it comes from the stamp of the photo lab
     dismissed: list[str]  # dates from the notes that are not wanted
+    keep_scans: bool  # they are left out when raw scans are deleted
     tags: list[str]
     master: MasterEntry
     scans: list[ScanEntry]
@@ -293,7 +294,16 @@ def write(path: Path, data: Sidecar, old: Path | None = None) -> None:
 
     block = _new_block(about)
     _fill_standard(block, data, entries)
-    for key in ("id", "stamped", "dismissed", "tags", "master", "scans", "note_scans"):
+    for key in (
+        "id",
+        "stamped",
+        "dismissed",
+        "keep_scans",
+        "tags",
+        "master",
+        "scans",
+        "note_scans",
+    ):
         if data.get(key):
             _fill(etree.SubElement(block, _to_property(key)), data[key])
     root.find(f"{_rdf('RDF')}" if root.tag != _rdf("RDF") else ".").insert(0, block)
