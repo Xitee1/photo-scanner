@@ -555,10 +555,10 @@ function renderSide() {
   update(
     $('#side'),
     `<div class="controls" data-scroll="controls">${scannerChoice()}
-      <button class="glass ${running ? 'running' : ''}" data-action="glass" aria-label="${t('enlarge_glass')}"
-        aria-pressed="${view.glass}" title="${t(saved?.length ? 'keep_clear' : 'enlarge_glass')}"
+      <button class="glass ${running ? 'running' : ''}" data-action="glass" aria-pressed="${view.glass}"
+        aria-label="${t('enlarge_glass')}" title="${t(view.glass ? 'shrink_glass' : 'enlarge_glass')}"
         ${view.edit ? 'disabled' : ''}>
-        <div data-live></div><div data-hatched></div>${icon('fullscreen')}</button>
+        <div data-live></div><div data-hatched></div>${icon(view.glass ? 'fullscreenExit' : 'fullscreen')}</button>
       ${(scanner.light && saved) || !scanner.current ? '' : `<button class="link" data-action="setup">${t('setup')}</button>`}
       <div class="segments" role="radiogroup" aria-label="${t('kind')}">${kinds}</div>
       ${view.kind === 'note' ? notedPhotos() : ''}
@@ -653,7 +653,7 @@ function showHatched() {
   const streaks = view.dialog?.streaks ?? server.settings.scanner_settings?.streaks ?? [];
   for (const place of $$('[data-hatched]'))
     place.innerHTML = streaks
-      .map((area) => `<div class="hatched" style="${between(area)}"></div>`)
+      .map((area) => `<div class="hatched" style="${between(area)}" title="${t('keep_clear')}"></div>`)
       .join('');
 }
 const between = ([from, to]) =>
@@ -742,7 +742,7 @@ async function loadLive() {
 
 /** The glass as large as possible, during a scan and after it. */
 const largeGlass = () => `<div class="viewer">
-    <div class="toolbar">${iconButton('glass', 'back', t('back'))}<b>${t('glass')}</b></div>
+    <div class="toolbar">${iconButton('glass', 'back', t(view.photo ? 'back_to_photo' : 'back'))}<b>${t('glass')}</b></div>
     <div class="stage">
       <div class="glass large ${isRunning() ? 'running' : ''}" data-full="glass"
         data-pixels="${Math.round((glass().width / 25.4) * LIVE_DPI)}"
