@@ -463,10 +463,10 @@ class Library:
 
     def free_name(self, name: str, taken: Collection[str] = ()) -> str:
         """The name itself, or the next one that is free."""
-        if not self.is_short(title_of(name)):
-            raise RequestError("invalid_name")
         if self.is_free(name, taken):
             return name
+        if not self.is_short(title_of(name)):
+            raise RequestError("invalid_name")
         folder, title = folder_of(name), title_of(name)
         numbered = re.fullmatch(r"(.+)-(\d{3,})", title)
         if numbered:
@@ -490,6 +490,10 @@ class Library:
         if number > LAST_NUMBER:
             raise RequestError("too_many")
         return number
+
+    @staticmethod
+    def has_no_number_left(files: Collection[int]) -> bool:
+        return max(files, default=0) >= LAST_NUMBER
 
     def read_sidecar(self, photo: Photo) -> Sidecar:
         if not photo.sidecar:

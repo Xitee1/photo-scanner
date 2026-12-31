@@ -1395,6 +1395,8 @@ class Service:
             if photo.name in self._tidied or photo.name in self._separations:
                 raise RequestError("photo_busy", name=photo.name)
             self._check_files(photo)
+            if not request.replace:
+                self.library.next_number(photo.notes if request.kind == "note" else photo.scans)
             self.library.read_sidecar(photo)  # the scan could not be entered into a broken one
             if request.kind == "scan":
                 self._check_raws(photo)
@@ -1473,6 +1475,9 @@ class Service:
                 return
             except RequestError as error:
                 self._message(error.key, **error.params)
+            except OSError as error:  # the scanner has to listen again all the same
+                log.warning("cannot begin the scan that was waiting: %s", error)
+                self._message("folder_not_read", folder=queued.folder or "")
         self.scanner.scans_ended()
         self._follow_choice()
 
@@ -1990,7 +1995,13 @@ class Service:
             self._shelf.tidy()
             self._check_open()
             self.library.changes.settle()
-            for scan in self._late():
+            late = self._late()
+            if gone := {scan.place for scan in late if self._is_gone(scan.place)}:
+                if all(scan.place in gone for scan in late):  # it will not be saved by itself
+                    self._troubles = [one for one in self._troubles if one["key"] != "not_saved"]
+                for folder in sorted(gone):
+                    self._warn("scan_waits", folder=folder)
+            for scan in late:
                 if not self.library.is_folder(scan.place):
                     continue
                 scan.is_late = False
@@ -4311,7 +4322,7 @@ class Service:
 
     def _can_get_scans(self, photo: Photo) -> bool:
         """Whether the master would still show everything after one more scan."""
-        if photo.name in self._separations:
+        if photo.name in self._separations or self.library.has_no_number_left(photo.scans):
             return False
         if not photo.scans:
             return not photo.master

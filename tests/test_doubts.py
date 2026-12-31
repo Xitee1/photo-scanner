@@ -175,10 +175,66 @@ def test_name_would_make_it_a_part_of_another_photo(app, title):
 def test_there_are_no_more_numbers(app):
     picture(app, "Garden.tif", 1)
     picture(app, "Garden-999.tif", 2)
+    picture(app, "Garden-note-999.tif", 3)
+    before = files(app)
+    for kind in ("scan", "note"):
+        with pytest.raises(RequestError, match="too_many"):  # and not after the scan
+            app.request(Request(kind, "Garden"))
+    assert files(app) == before and not app._late()
+
+
+def test_photo_with_all_numbers_gets_no_scan_of_its_own_accord(app):
+    one_photo(app)
+    folder = app.library.folder
+    (folder / "foto-0001-1.tif").rename(folder / "foto-0001-999.tif")
+    data = app.library.read_sidecar(app.library.photo("foto-0001"))
+    data["scans"][0]["file"] = "foto-0001-999.tif"
+    data["master"]["combined_from"] = ["foto-0001-999.tif"]
+    app.library.write_sidecar("foto-0001", data)
+    scan(app, "auto")
+    assert {name: len(photo["scans"]) for name, photo in photos(app).items()} == {
+        "foto-0001": 1,
+        "foto-0002": 1,
+    }
+    assert not app._late()
+
+
+def test_a_scan_waits_for_a_folder_that_is_gone(app, monkeypatch, taken):  # noqa: F811
+    """It can be saved in another one, nobody has to wait until it is tried again."""
+    app.new_folder("", "Oma")
+    app.scan_to("Oma")
     app.scanner.lay(draw_photo(), 0)
-    scan(app, "scan", "Garden")
-    assert "too_many" in told(app) and app._late()  # it is still on the computer
-    assert set(files(app)) - {"Garden.tif.xmp"} == {"Garden.tif", "Garden-999.tif"}
+    failing = fail(monkeypatch, "Oma/")
+    scan(app, "photo")
+    assert "not_saved" in told(app)
+    (app.library.folder / "Oma").rename(app.library.folder / "Opa")
+    failing.clear()
+    app.try_again()
+    warnings = [one["key"] for one in app.scanner_state()["troubles"]]
+    assert "scan_waits" in warnings and "not_saved" not in warnings
+    app.save_here("Oma", "Opa")
+    wait(app)
+    assert raws(app, "Opa") == taken
+    assert not app.scanner_state()["troubles"]
+
+
+def test_scanner_listens_again_if_a_waiting_scan_cannot_begin(app, monkeypatch):
+    app.scanner.lay(draw_photo(), 0)
+    ended, begin = [], app._run
+
+    def broken(request: Request, *, is_waiting: bool) -> None:
+        raise OSError(5, "Input/output error")
+
+    def run(request: Request) -> None:
+        app._queued = Request("photo")  # a button was pressed while the carriage moved back
+        monkeypatch.setattr(app, "request", broken)
+        begin(request)
+
+    monkeypatch.setattr(app, "_run", run)
+    monkeypatch.setattr(app.scanner, "scans_ended", lambda: ended.append(True))
+    scan(app, "photo")
+    assert ended and "folder_not_read" in told(app)
+    assert app.scanner_state()["phase"] == "idle"
 
 
 def test_drive_does_not_know_small_and_capital_letters(app, monkeypatch):
