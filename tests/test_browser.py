@@ -1265,6 +1265,76 @@ def test_photos_are_freshened_up_each_in_its_own_way(app, page):
     ]
 
 
+def test_photos_that_are_not_freshened_up(app, page):
+    for seed in (1, 2):
+        app.scanner.lay(draw_photo(seed=seed) * np.float32(0.4), 1)
+        scan(page, app)
+    put(app, "foto-0003")  # without scans it cannot be freshened up
+    app.freshen(["foto-0001"], {"brightness": 0, "contrast": 0, "cast": 0})  # changes nothing
+    app.update_photo("foto-0002", taken="1974")
+    app.emit_photos()
+    items, signs = page.locator(".item"), page.locator(".item .freshened")
+    expect(items).to_have_count(3)
+    expect(signs).to_have_count(0)
+    chip = page.get_by_role("button", name="Not freshened up")
+    chip.click()
+    expect(items).to_have_count(2)
+    page.get_by_role("button", name="No date").click()
+    expect(items).to_have_count(1)
+    page.get_by_role("button", name="No date").click()
+    page.reload()
+    expect(chip).to_have_attribute("aria-pressed", "true")
+    expect(items).to_have_count(2)
+    page.get_by_role("button", name="Select", exact=True).first.click()
+    page.get_by_role("button", name="Select all").click()
+    page.get_by_role("button", name="Freshen up", exact=True).click()
+    page.get_by_role("button", name="Adjust automatically").click()
+    page.get_by_role("button", name="Save for 2 photos").click()
+    expect(items).to_have_count(0)
+    chip.click()
+    expect(items).to_have_count(3)
+    expect(signs).to_have_count(2)
+    wait(app)
+    signs.first.click()  # does not cover the photo
+    freshen = page.get_by_role("button", name="Freshen up", exact=True)
+    expect(freshen).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("i")
+    row = page.locator(".details dt", has_text="Freshened up")
+    expect(row.locator("xpath=following-sibling::dd[1]")).to_have_text("Yes")
+
+
+@pytest.mark.parametrize("locale", ["de-DE", "en-GB"])
+def test_the_filters_fit(browser, address, locale):
+    context = browser.new_context(locale=locale)
+    page = context.new_page()
+    page.goto(address)
+    for width in (720, 800, 1239, 1240, 1400, 1401, 1480, 1481):
+        page.set_viewport_size({"width": width, "height": 700})
+        menu = page.locator(".filter-menu .chip")
+        expect(menu).to_have_count(int(width < 1240))
+        expect(page.locator(".filters .chip")).to_have_count(4 if width >= 1240 else 0)
+        if width == 800:
+            size = menu.bounding_box()
+            menu.click()
+            expect(page.get_by_role("menuitemcheckbox")).to_have_count(4)
+            for number in (0, 1):
+                page.get_by_role("menuitemcheckbox").nth(number).click()
+            expect(menu).to_have_text("Filter (2)")
+            assert menu.bounding_box() == size  # nothing moves
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("menuitemcheckbox")).to_have_count(0)
+        boxes = page.evaluate("""() => [...document.querySelectorAll('#top > *, .filters > *')]
+            .filter((one) => one.checkVisibility() && !one.matches('.spacer, .filters'))
+            .map((one) => one.getBoundingClientRect())
+            .map(({ left, right, top, bottom }) => [left, right, top, bottom])""")
+        for n, (left, right, top, bottom) in enumerate(boxes):
+            assert left >= 0 and right <= width, width
+            for other_left, other_right, other_top, other_bottom in boxes[:n]:
+                is_beside = left >= other_right or right <= other_left
+                assert is_beside or top >= other_bottom or bottom <= other_top, width
+    context.close()
+
+
 def test_shows_that_the_photo_is_placed_before_the_scan(app, page):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)

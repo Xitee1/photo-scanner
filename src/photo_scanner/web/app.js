@@ -29,7 +29,7 @@ const view = {
   slot: null, // free place for a new scan ('scan') or note ('note') that is chosen
   details: false,
   glass: false, // the glass is shown in the main area
-  menu: null, // the open one, that of the folder or 'sort'
+  menu: null, // the open one, that of the folder, 'sort' or 'filters'
   trash: null, // what was deleted in the folder, while it is shown
   edit: null,
   asked: null, // the photo and the scan in which the app looks for several photos
@@ -42,7 +42,7 @@ const view = {
   wrong: {}, // what was typed into fields and refused, with the reasons, by their names
   picker: null, // the open calendar for the date
   search: '',
-  missing: new Set(), // only photos without a date ('taken') or without tags ('tags')
+  missing: new Set(), // only photos that lack all of this, see ``LACKS``
   check: false, // only photos that have something to check
   top: 0, // how far the overview is scrolled
   isByKey: false, // the photo was opened with the keyboard
@@ -1036,23 +1036,51 @@ const searchBar = () =>
       placeholder="${view.folder === null ? ' ' : escape(t('search_in', { folder: folderName(view.folder) }))}"
       autocomplete="off" />
     ${iconButton('clear-search', 'close', t('clear_search'))}</label>
-  <div class="filters">${['taken', 'tags']
-    .map(
-      (what) => `<button class="chip filter" data-action="toggle-missing" data-value="${what}"
-        aria-pressed="${view.missing.has(what)}">${view.missing.has(what) ? icon('check') : ''}
-        ${t(`without_${what}`)}</button>`,
-    )
-    .join('')}${checkFilter()}</div>`;
+  ${roomForFilters.matches ? `<div class="filters">${filters().map(filterChip).join('')}</div>` : filterMenu()}`;
+
+/** With less room the filters are in a menu. */
+const roomForFilters = matchMedia('(min-width: 1240px)');
+roomForFilters.addEventListener('change', () => {
+  view.menu = null;
+  render();
+});
+
+function filters() {
+  const lacking = Object.keys(LACKS).map((what) => ({
+    attributes: `data-action="toggle-missing" data-value="${what}"`,
+    isOn: view.missing.has(what),
+    text: t(`without_${what}`),
+  }));
+  const n = server.photos.filter(hasToCheck).length;
+  const toCheck = {
+    attributes: `data-action="toggle-check" ${lockedBy(n || view.check ? '' : t('all_checked'))}`,
+    isOn: view.check,
+    text: n ? t('to_check', { n }) : t('nothing_to_check'),
+    isHidden: view.review && !view.check, // the choice of raw scans has its own one
+    style: 'to-check-filter',
+  };
+  return [...lacking, toCheck];
+}
 
 /** It keeps its place, or the search would move when there is something to check. */
-function checkFilter() {
-  const count = server.photos.filter(hasToCheck).length;
-  // The choice of raw scans has its own one.
-  const isHidden = view.review && !view.check ? 'style="visibility: hidden"' : '';
-  return `<button class="chip filter to-check-filter" ${isHidden} data-action="toggle-check"
-    aria-pressed="${view.check}"
-    ${lockedBy(count || view.check ? '' : t('all_checked'))}>
-    ${view.check ? icon('check') : ''}${count ? t('to_check', { n: count }) : t('nothing_to_check')}</button>`;
+const filterChip = ({ attributes, isOn, text, isHidden, style = '' }) =>
+  `<button class="chip filter ${style}" ${isHidden ? 'style="visibility: hidden"' : ''}
+    ${attributes} aria-pressed="${isOn}">${isOn ? icon('check') : ''}${text}</button>`;
+
+function filterMenu() {
+  const all = filters();
+  const chosen = all.filter(({ isOn }) => isOn).map(({ text }) => text);
+  const items = all
+    .filter(({ isHidden }) => !isHidden)
+    .map(
+      ({ attributes, isOn, text }) => `<button role="menuitemcheckbox" aria-checked="${isOn}"
+        ${attributes}>${isOn ? icon('check') : ''}${text}</button>`,
+    );
+  return `<div class="menu-place filter-menu">
+    <button class="chip filter ${chosen.length ? 'on' : ''}" data-action="menu" data-value="filters"
+      title="${chosen.join(', ')}" aria-haspopup="menu" aria-expanded="${view.menu === 'filters'}">
+      ${icon('filter')}${chosen.length ? t('filters_n', { n: chosen.length }) : t('filters')}</button>
+    ${view.menu === 'filters' ? `<div class="menu" role="menu">${items.join('')}</div>` : ''}</div>`;
 }
 
 const zoomLevel = () => localStorage.getItem('zoom') ?? 160;
@@ -1474,6 +1502,7 @@ function gridItem(photo) {
       <button class="icon-button pick" data-action="pick" ${id} title="${t('select')}"
         aria-label="${t('select')}">${icon('circle')}${icon('checkCircle')}</button>
       <div class="badges">${photo.keep_scans && scans.length ? `<span title="${t('keep_scans')}">${icon('pinned')}</span>` : ''}
+        ${photo.freshened ? `<span class="freshened" title="${t('freshened')}" data-action="open" ${id}>${icon('magic')}</span>` : ''}
         ${notes.length ? `<span title="${t('has_note')}">${icon('note')}</span>` : ''}
         ${scans.length > 1 ? `<span title="${t('scans', { n: scans.length })}">${scans.length}${icon('stack')}</span>` : ''}</div>
       ${showsBusy(photo) && !turned ? photoBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
@@ -2199,9 +2228,16 @@ function askErase(shown, title, label) {
 const hasToCheck = ({ check }) => check.length > 0;
 const isFiltered = () => view.missing.size > 0 || view.check || view.search.trim() !== '';
 
+/** The filters for what a photo does not have. Some can never be freshened up, they do not count. */
+const LACKS = {
+  taken: ({ taken }) => !taken,
+  tags: ({ tags }) => !tags.length,
+  freshened: ({ freshened }) => freshened === false,
+};
+
 /** A photo is found if it has all words of the search and lacks what is missing. */
 function isFound(photo) {
-  if ([...view.missing].some((what) => photo[what].length)) return false;
+  if (![...view.missing].every((what) => LACKS[what](photo))) return false;
   if (view.check && !hasToCheck(photo)) return false;
   if (!view.search.trim()) return true;
   const { name, note, tags, taken } = photo;
@@ -2294,7 +2330,7 @@ function viewer(photo) {
     ${isNote && server.photos.length > 1 ? iconButton('ask-move-note', 'moveNote', t('move_note'), '', locked || (file.saving ? t('saving') : '')) : ''}
     ${canSplit ? iconButton('split', 'split', t('split'), '', locked) : ''}
     ${master?.crop_mm && !file ? iconButton('edit', 'crop', t('crop'), '', lockedRaws) : ''}
-    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), '', lockedRaws) : ''}
+    ${master?.crop_mm && !file ? iconButton('freshen', 'magic', t('freshen'), `aria-pressed="${Boolean(photo.freshened)}"`, lockedRaws) : ''}
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), 'data-value="-90"', lockedTurn)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), 'data-value="90"', lockedTurn)}`;
 
@@ -2430,6 +2466,7 @@ function details(photo) {
       const n = shown.combined_from.length;
       add('combined_from', n === 1 ? t('scan_1') : t('scans', { n }));
     }
+    if (!file && shown.crop_mm) add('freshened', t(photo.freshened ? 'yes' : 'no'));
     if (shown.dpi) add('resolution', `${[...new Set([shown.dpi].flat())].join(' × ')} dpi`);
     if (shown.color) {
       const gray = shown.color === 'gray' ? [t('color_gray')] : [];
@@ -4105,7 +4142,7 @@ function followAddress() {
   const query = new URLSearchParams(location.search);
   view.search = query.get('search') ?? '';
   const missing = (query.get('without') ?? '').split(',');
-  view.missing = new Set(missing.filter((what) => ['taken', 'tags'].includes(what)));
+  view.missing = new Set(missing.filter((what) => what in LACKS));
   view.check = query.has('check');
   if ($('#search')) $('#search').value = view.search;
   const [name, file] = location.hash.slice(1).split('/').map(decodeURIComponent);
@@ -4933,7 +4970,8 @@ function setTheme(theme) {
 document.addEventListener('click', async (event) => {
   if (event.target.matches('.chips')) $('input', event.target).focus();
   const target = event.target.closest('[data-action]');
-  if (view.menu && target?.dataset.action !== 'menu') {
+  const isCheckbox = target?.matches('[role=menuitemcheckbox]'); // there may be more to choose
+  if (view.menu && target?.dataset.action !== 'menu' && !isCheckbox) {
     view.menu = null; // a click beside it only closes it
     if (!event.target.closest('.menu')) return render();
   }

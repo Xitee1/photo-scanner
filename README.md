@@ -57,7 +57,7 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Tags**: Immich and digiKam read them as well. Date, tags and notes can be added to several photos
   at once.
 - **Search** over names, notes, tags and dates in the open folder. Filters show the photos that still
-  lack a date or tags, or that have something to check.
+  lack a date or tags, that are not freshened up, or that have something to check.
 - **Sorting** by the last scan, the date taken or the name, in both directions. A photo stays in its
   place if it gets another scan.
 - **Download as JPG**: up to 3000 pixels wide or high for sending, several photos in one ZIP file.

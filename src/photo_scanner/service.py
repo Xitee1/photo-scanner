@@ -1327,6 +1327,7 @@ class Service:
             "scanned": self._first_scan(photo, album),
             "check": ["unreadable"] if is_unreadable else _to_check(sidecar),
             "tags": sidecar.get("tags", []),
+            "freshened": self._is_freshened(photo, sidecar),
             "keep_scans": sidecar.get("keep_scans", False),
             "raws": self._raws_state(photo, sidecar, album.files),
             "busy": photo.name in self._waiting
@@ -1345,6 +1346,15 @@ class Service:
             "sidecar": photo.sidecar.name if photo.sidecar else None,
             "unreadable": is_unreadable,
         }
+
+    @staticmethod
+    def _is_freshened(photo: Photo, sidecar: Sidecar) -> bool | None:
+        """Whether one can see it in the master. None if it is not, and cannot be freshened up."""
+        master = sidecar.get("master", {})
+        if visible(master.get("freshen"), master.get("color") == "gray"):
+            return True
+        is_own = "crop_mm" in master or not photo.master  # it may still be on the way
+        return False if photo.scans and is_own and not _lacks_raws(photo, sidecar) else None
 
     def _read(self, photo: Photo) -> Sidecar:
         """The sidecar with the scans that have no file yet. Only to look at it."""

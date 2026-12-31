@@ -496,6 +496,16 @@ input[type='range'] {
   background: var(--secondary);
   border-color: transparent;
 }
+.filter-menu .chip.filter {
+  min-width: 128px; /* does not grow with the number */
+  padding: 0 12px;
+  justify-content: center;
+}
+.filter-menu .chip.filter.on {
+  color: var(--on-surface);
+  background: var(--secondary);
+  border-color: transparent;
+}
 
 /* Tags and date */
 .tags > span {
@@ -1084,13 +1094,13 @@ input[type='range'] {
 .sort > .button .icon {
   display: none;
 }
-.sort .menu button {
+:is(.sort, .filter-menu) .menu button {
   display: flex;
   align-items: center;
   gap: 12px;
   padding-left: 52px;
 }
-.sort .menu .icon {
+:is(.sort, .filter-menu) .menu .icon {
   margin-left: -36px;
 }
 .path .first {
@@ -1417,6 +1427,10 @@ input[type='range'] {
   border-radius: 8px;
   background: #303036b3;
 }
+.badges .freshened {
+  cursor: pointer;
+  pointer-events: auto; /* for its title, a click opens the photo as well */
+}
 .badges .icon {
   width: 18px;
   height: 18px;
@@ -1473,6 +1487,9 @@ input[type='range'] {
   pointer-events: auto;
 }
 @container (max-width: 90px) {
+  .badges .freshened {
+    display: none;
+  }
   :is(.thumb:hover, .selecting) .badges {
     display: none; /* the button to select is there */
   }
@@ -2581,12 +2598,12 @@ body:has(.edit) #snackbar {
   margin-right: -8px;
 }
 /* What matters least in the app bar gives way first, and the filters stay complete. */
-@media (max-width: 1199px) {
+@media (max-width: 1480px) {
   .zoom .icon {
     display: none;
   }
 }
-@media (max-width: 1080px) {
+@media (max-width: 1400px) {
   #top h1 {
     display: none;
   }
