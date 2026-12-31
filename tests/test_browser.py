@@ -148,6 +148,19 @@ def test_a_refused_text_stays_with_the_reason(app, page):
     expect(page.locator("[aria-current=page]")).to_have_text("Rome")
 
 
+def test_everything_fits_on_a_laptop(app, page):
+    for kind in ("Photo", "Note"):
+        page.get_by_role("radio", name=kind).click()
+        height, visible = page.locator(".controls").evaluate(
+            "area => [area.scrollHeight, area.clientHeight]"
+        )
+        assert height <= visible
+    page.get_by_role("button", name="Settings").click()
+    dialog = page.get_by_role("dialog")
+    height, visible = dialog.evaluate("area => [area.scrollHeight, area.clientHeight]")
+    assert height <= visible
+
+
 # --- Overview ---------------------------------------------------------------------------
 
 
@@ -374,21 +387,6 @@ def test_photos_are_freshened_up_each_in_its_own_way(app, page):
     ]
 
 
-# --- Notes ------------------------------------------------------------------------------
-
-
-def choose_note(page: Page) -> None:
-    page.get_by_role("radio", name="Note").click()
-
-
-def test_after_a_note_the_next_print_is_a_new_photo(app, page):
-    app.scanner.lay(draw_photo(), 2)
-    scan(page, app)
-    choose_note(page)
-    app.scanner.lay(draw_photo(seed=2), 0)
-    scan(page, app, "Scan note")
-
-
 def test_shows_that_the_photo_is_placed_before_the_scan(app, page):
     app.scanner.lay(draw_photo(), 2)
     scan(page, app)
@@ -403,6 +401,20 @@ def test_shows_that_the_photo_is_placed_before_the_scan(app, page):
     expect(page.locator(".toolbar b")).to_have_text("foto-0001-note-1.tif")
     expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
 
+
+# --- Notes ------------------------------------------------------------------------------
+
+
+def choose_note(page: Page) -> None:
+    page.get_by_role("radio", name="Note").click()
+
+
+def test_after_a_note_the_next_print_is_a_new_photo(app, page):
+    app.scanner.lay(draw_photo(), 2)
+    scan(page, app)
+    choose_note(page)
+    app.scanner.lay(draw_photo(seed=2), 0)
+    scan(page, app, "Scan note")
     expect(page.get_by_role("radio", name="Photo")).to_have_attribute("aria-checked", "true")
     app.scanner.lay(draw_photo(seed=3), 0)
     scan(page, app)

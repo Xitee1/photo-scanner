@@ -3034,6 +3034,8 @@ class Service:
             return "unclear"
         if any(abs(a - b) > 0.3 for a, b in zip(crop, size, strict=True)):
             return "no_master"
+        if "cut_off" in _to_check(sidecar):
+            return "cut_off"
         return "check_turn" if master.get("check_turn") else None
 
     def delete_raws(self, names: list[str]) -> None:

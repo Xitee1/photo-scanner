@@ -350,7 +350,7 @@ function renderTop() {
         : ''
     }
     ${iconButton('ask-move', 'move', t('move'))}
-    ${view.selection.size > 1 ? iconButton('ask-merge', 'merge', t(lacksRaws ? 'raws_needed' : 'merge'), lacksRaws) : ''}
+    ${view.selection.size > 1 ? iconButton('ask-merge', 'layers', t(lacksRaws ? 'raws_needed' : 'merge'), lacksRaws) : ''}
     ${iconButton('ask-delete-selection', 'delete', t('delete'))}</div>`;
   update(
     $('#top'),
@@ -377,12 +377,12 @@ const searchBar = () =>
     )
     .join('')}${checkFilter()}</div>`;
 
-/** Only there if it is of use. */
+/** It keeps its place, or the search would move when there is something to check. */
 function checkFilter() {
   const count = server.photos.filter(hasToCheck).length;
-  if (!count && !view.check) return '';
-  return `<button class="chip filter" data-action="toggle-check" aria-pressed="${view.check}">
-    ${view.check ? icon('check') : ''}${t('to_check', { n: count })}</button>`;
+  return `<button class="chip filter to-check-filter" data-action="toggle-check"
+    aria-pressed="${view.check}" ${count || view.check ? '' : 'disabled'}>
+    ${view.check ? icon('check') : ''}${count ? t('to_check', { n: count }) : t('nothing_to_check')}</button>`;
 }
 
 const zoomLevel = () => localStorage.getItem('zoom') ?? 160;
@@ -444,7 +444,7 @@ function scannerChoice() {
   const choice = `${select('scanner', t('scanner'), names, target, locked, name)}
     ${network ? `<div class="caption">${escape(place(network))}${state}</div>` : ''}`; // often cut off above
   return `<div class="choice"><div>${names.length > 1 ? choice : name}</div>
-    ${iconButton('network', 'add', label, locked)}</div>`;
+    ${iconButton('network', 'network', label, locked)}</div>`;
 }
 
 function renderSide() {
@@ -1129,7 +1129,7 @@ function freeTitle(folders) {
 // --- Raw scans --------------------------------------------------------------
 
 /** Photos whose raw scans can only be deleted after a look at them. */
-const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'check_turn'];
+const NOT_READY = ['busy', 'no_master', 'unused', 'unclear', 'cut_off', 'check_turn'];
 const canLoseRaws = (photo) => photo.raws === 'ready' && isFound(photo);
 const chosenForReview = () =>
   server.photos.filter((photo) => canLoseRaws(photo) && view.selection.has(photo.name));
@@ -1449,7 +1449,7 @@ for (const type of ['error', 'load'])
       true,
     );
 
-/** Shows how to place the photo again, turned, or the note. */
+/** Shows how to place the photo again, turned, or the note, and that the scan comes after it. */
 const freePlace = (kind, photo) => `<div class="bed"><div class="lay ${kind}">${
   kind === 'note' ? icon('note') : photo ? previewImage(photo) : ''
 }</div></div>
@@ -2497,17 +2497,17 @@ function settingsDialog() {
     : scanner.current
       ? t('setup_never')
       : notReady();
-  return `<div class="dialog" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
+  return `<div class="dialog wide" role="dialog" aria-label="${t('settings')}" data-scroll="settings"><h2>${t('settings')}</h2>
     <div class="heading" style="margin-top:0">${t('scan_files')}</div>
     <div class="columns">${input('prefix', t('prefix'), settings.prefix)}
       ${select('digits', t('digits'), options([3, 4, 5], String), settings.digits)}</div>
-    ${select(
+    <div class="columns">${select(
       'file_format',
       t('file_format'),
       options(['tiff', 'tiff-zlib', 'png'], (key) => t(`file_format_${key}`)),
       settings.file_format,
     )}
-    ${select('margin', t('margin'), options([3, 5, 10], (n) => t('mm', { n })), settings.margin)}
+    ${select('margin', t('margin'), options([3, 5, 10], (n) => t('mm', { n })), settings.margin)}</div>
     <div class="heading">${t('scanning')}</div>
     ${select(
       'scan_button',
@@ -2516,8 +2516,9 @@ function settingsDialog() {
       settings.scan_button,
     )}
     ${
-      buttonSelects.join('') ||
-      scannerSelect('button', t('buttons'), noButtons, 'none', t('no_buttons'))
+      buttonSelects.length
+        ? `<div class="columns">${buttonSelects.join('')}</div>`
+        : scannerSelect('button', t('buttons'), noButtons, 'none', t('no_buttons'))
     }
     ${toggle('sound', t('sound'), settings.sound, 'toggle-sound')}
     <div class="heading">${t('light_and_streaks')}</div>
@@ -3560,13 +3561,13 @@ document.addEventListener('focusout', () => {
 document.addEventListener('keydown', (event) => {
   if (view.picker && event.key === 'Escape') return pickerKey(event);
   if (event.target.closest('.picker')) return pickerKey(event);
-  if (event.target.name === 'tag') return tagKey(event);
-  if (event.target.name === 'address' && event.key === 'Enter')
-    return actions['add-address']().then(render);
-  if (event.target.name === 'title' && event.key === 'Escape') {
+  if (event.key === 'Escape' && view.dialog && !$('#dialog .suggestions:not([hidden])')) {
     actions['close-dialog']();
     return render();
   }
+  if (event.target.name === 'tag') return tagKey(event);
+  if (event.target.name === 'address' && event.key === 'Enter')
+    return actions['add-address']().then(render);
   if (event.target.id === 'search' && event.key === 'Escape') {
     clearSearch();
     return render();
@@ -3588,7 +3589,7 @@ document.addEventListener('keydown', (event) => {
     return joinAreas();
   }
   let keys = { Escape: 'escape' };
-  if (view.dialog) keys = { Escape: 'close-dialog' };
+  if (view.dialog) keys = {};
   else if (view.menu) keys = { Escape: 'menu' };
   else if (view.edit?.kind === 'freshen') {
     const { picking, help, names } = view.edit;
