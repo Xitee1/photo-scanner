@@ -7,6 +7,7 @@ waits for the carriage of the one before.
 import json
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 
 import numpy as np
@@ -40,6 +41,8 @@ class Device:
         return SimpleNamespace(pixels_per_line=self.part.shape[1], lines=self.part.shape[0])
     def scan(self, path, on_start, on_progress, should_stop):
         note("start")
+        if (folder / "hangs").exists():
+            time.sleep(600)
         on_start(self.part.shape[1], self.part.shape[0], 3, 8)
         with open(path, "wb", buffering=0) as file:
             for lines in np.array_split(self.part, 8):
@@ -150,6 +153,63 @@ def test_nothing_asks_the_scanner(app, ends):
     assert "pressed" in later and "search" in later
     passes = sum(what == "start" for _, what in times)
     assert passes == {"well": 3, "stopped": 2, "failed": 2}[ends]
+
+
+def until(is_done: Callable[[], object], seconds: float = 30) -> None:
+    end = time.monotonic() + seconds
+    while not is_done():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+def hang(app: Service, monkeypatch) -> list[dict]:
+    """The driver does not come back, and the user stops the scan."""
+    monkeypatch.setattr(scanner, "STOP_SECONDS", 0.5)
+    (app.folder / "hangs").touch()
+    events = []
+    app.emit = events.append
+    app.request(Request("photo"))
+    until(lambda: "start" in [what for _, what in driver_calls(app)])
+    app.stop()
+    return events
+
+
+def test_a_scanner_that_does_not_stop(app, monkeypatch):
+    """Ending its process could make it hang for good, so the user is asked to switch it off."""
+    events = hang(app, monkeypatch)
+    process = app.scanner._process
+    until(lambda: app.scanner_state()["stuck"])
+    time.sleep(0.5)
+    assert process.poll() is None and app.scanner_state()["phase"] != "idle"
+    assert any(event.get("stuck") for event in events)
+    (app.folder / "hangs").unlink()
+    del app.ports["001:004"]  # it is switched off
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    assert [event["key"] for event in events if event["type"] == "message"] == ["stopped"]
+    assert not app.scanner.connected
+    app.ports["001:004"] = "1234:5678"
+    until(lambda: app.scanner.is_ready)
+    assert not app.scanner_state()["stuck"]
+    app.request(Request("photo"))
+    until(lambda: app.photos_state()["photos"])
+
+
+def test_a_late_answer_to_a_stop(app, monkeypatch):
+    hang(app, monkeypatch)
+    until(lambda: app.scanner_state()["stuck"])
+    app.scanner._events.put({"event": "stopped"})
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    assert not app.scanner_state()["stuck"]
+
+
+def test_a_network_scanner_that_does_not_stop(app, monkeypatch):
+    """Nothing can happen to it, so its process is ended."""
+    monkeypatch.setattr(usb, "address", lambda name: None)
+    events = hang(app, monkeypatch)
+    (app.folder / "hangs").unlink()
+    until(lambda: app.scanner_state()["phase"] == "idle")
+    assert [event["key"] for event in events if event["type"] == "message"] == ["stopped"]
+    until(lambda: app.scanner.is_ready)
 
 
 def test_a_scan_with_missing_lines_is_not_used(app):

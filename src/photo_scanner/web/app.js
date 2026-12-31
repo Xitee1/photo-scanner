@@ -508,7 +508,7 @@ function destination() {
 }
 
 function showProgress() {
-  const { phase, done = 0, kind, photos, queued, stopped, failed, stopping } = server.scanner;
+  const { phase, done = 0, kind, photos, queued, stopped, failed, stopping, stuck } = server.scanner;
   const percent = isRunning() ? Math.min(99, Math.floor(done * 100)) : 0;
   const key =
     kind === 'note' ? 'scanning_note' : photos > 1 ? 'scanning_photos' : 'scanning_photo';
@@ -519,7 +519,7 @@ function showProgress() {
     scanning: withPercent(t(key, { n: photos })),
     returning: t(queued ? 'queued' : stopped ? 'stopped' : 'returning'),
   };
-  const text = stopping ? t('stopping') : phases[phase];
+  const text = stopping ? t(stuck ? 'stuck' : 'stopping') : phases[phase];
   for (const element of $$('[data-status]')) element.textContent = text;
   const isDone = phase === 'returning' && !stopped && !failed;
   for (const bar of $$('[data-progress] i')) bar.style.width = `${isDone ? 100 : percent}%`;

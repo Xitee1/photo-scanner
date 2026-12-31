@@ -259,6 +259,24 @@ def test_network_scanner_next_to_a_local_one(ports, monkeypatch):
     assert time.monotonic() - begin < 5
 
 
+def test_counts_the_missed_looks_of_every_scanner(monkeypatch):
+    """Another scanner in the network that answers says nothing about the one that scans."""
+    monkeypatch.setattr(network, "is_gone", lambda far: True)
+    monkeypatch.setattr(network, "answers", lambda far: True)
+    app, killed = Scanner(lambda name: None, lambda *args: None, lambda: None), []
+    app._process = SimpleNamespace(kill=lambda: killed.append(1))
+    app.set_network(
+        [NetworkScanner(label=n, protocol="escl", url=f"http://{n}/eSCL") for n in ("a", "b")]
+    )
+    app.connected, (app.current, other) = True, app.found
+    with app._lock:
+        for _ in range(scanner.MISSED_LOOKS):
+            assert not killed
+            app._look_at(app.current)
+            app._look_at(other)
+    assert killed
+
+
 def test_looks_less_often_at_the_buttons_without_a_window(monkeypatch):
     """The process follows the interval, the app chooses it."""
     looks = []

@@ -10,7 +10,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,8 @@ CLOSING_SECONDS = 5
 NETWORK_SECONDS = 10  # between two looks at the added network scanners while a window is open
 # Looks in a row that a network scanner may miss during a scan before the scan is given up
 MISSED_LOOKS = 3
+# After that the user is told that the scanner does not stop. A driver may be busy for that long.
+STOP_SECONDS = 30
 # When the app ends. Docker kills everything after 10 seconds.
 ENDING_SECONDS = 6
 # Types that SANE names, but that have no flatbed
@@ -121,7 +124,8 @@ class Scanner:
         self._local: list[Found] = []  # that SANE finds, all but the network scanners
         self._network: list[Found] = []
         self._awake: set[str] = set()  # ids of the network scanners that answer
-        self._missed = 0  # looks at a network scanner during a scan
+        self._missed: Counter[str] = Counter()  # looks at a network scanner during a scan
+        self._stopped_at: float | None = None  # when the running scan was told to stop
         self._must_search = True
         self._opening: Found | None = None
         self._gave_way = False  # opening was cut off for something more important
@@ -387,12 +391,13 @@ class Scanner:
 
     def _look_at(self, found: Found) -> None:
         if self.connected and self.current == found and self._lock.locked():
-            self._missed = self._missed + 1 if network.is_gone(found.network) else 0
-            if self._missed >= MISSED_LOOKS:
+            is_gone = network.is_gone(found.network)
+            self._missed[found.id] = self._missed[found.id] + 1 if is_gone else 0
+            if self._missed[found.id] >= MISSED_LOOKS:
                 log.warning("%s does not answer any more", found.label)
                 self._process.kill()
             return
-        self._missed = 0
+        self._missed[found.id] = 0
         answers = network.answers(found.network)
         if answers == (found.id in self._awake) or found not in self._network:
             return
@@ -521,9 +526,39 @@ class Scanner:
 
     def stop(self) -> None:
         """Stop the running scan as soon as the driver allows it."""
+        self._stopped_at = time.monotonic()
         if self.connected:
             with contextlib.suppress(ScannerError):
                 self._send("stop")
+
+    @contextlib.contextmanager
+    def _not_stuck_later(self) -> Iterator[None]:
+        """The scanner has answered after all, or it is gone and will be looked at again."""
+        try:
+            yield
+        finally:
+            if self.is_stuck:
+                self.is_stuck = False
+                self._on_change()
+
+    def _next_event(self) -> dict:
+        """Of the running scan. A driver that does not come back cannot follow a stop."""
+        while True:
+            try:
+                return self._events.get(timeout=0.5)
+            except queue.Empty:
+                stopped = self._stopped_at
+                if not stopped or time.monotonic() - stopped < STOP_SECONDS or self.is_stuck:
+                    continue
+                log.warning("%s does not stop", self.current.label)
+                if usb.address(self.current.name):
+                    # It may hang for good if a query is cut off, so the user has to switch it off.
+                    # Then its driver comes back, or the process is ended.
+                    self.is_stuck = True
+                    self._on_change()
+                else:
+                    self._stopped_at = time.monotonic()
+                    self._process.kill()
 
     def scan(
         self,
@@ -539,7 +574,8 @@ class Scanner:
         ``on_progress`` gets the lines that have arrived and the number of all lines.
         """
         self._is_home.clear()
-        with self._lock:
+        self._stopped_at = None
+        with self._lock, self._not_stuck_later():
             if not self.connected:
                 raise ScannerError("scanner not connected")
             while not self._events.empty():
@@ -555,7 +591,7 @@ class Scanner:
                     depth=depth,
                 )
                 while True:
-                    event = self._events.get()
+                    event = self._next_event()
                     match event["event"]:
                         case "prepared":
                             log.info(
@@ -577,7 +613,8 @@ class Scanner:
                         case "stopped":
                             raise ScanStopped("stopped")
                         case "failed":
-                            raise ScannerError(event["message"])
+                            error = ScanStopped if self._stopped_at else ScannerError
+                            raise error(event["message"])
                         case "finished":
                             if path.stat().st_size != event["lines"] * size:
                                 raise ScannerError("lines are missing in the file")
