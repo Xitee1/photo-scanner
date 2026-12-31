@@ -28,14 +28,14 @@ from photo_scanner.capabilities import Capabilities
 from photo_scanner.discovery import Search
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
-from photo_scanner.library import Library, Photo
+from photo_scanner.library import Library, Photo, folder_of, inside, title_of
 from photo_scanner.live import LiveView
 from photo_scanner.network import Network, NetworkScanner, NoFlatbed, identify
 from photo_scanner.previews import Pictures, Previews
 from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
 from photo_scanner.scanner import Area, Found, Scanner, ScannerError, ScanStopped
-from photo_scanner.settings import ScannerSettings, ScanSettings, Settings, own
+from photo_scanner.settings import Folders, ScannerSettings, ScanSettings, Settings, own
 from photo_scanner.sidecar import MasterEntry, ScanEntry, Sidecar, clean_tags
 from photo_scanner.unsaved import Shelf, Unsaved
 from photo_scanner.workers import Heavy, queue
@@ -70,6 +70,7 @@ class Request:
     kind: str  # auto, photo, scan, note or setup
     photo: str | None = None  # that gets the scan or note
     replace: bool = False
+    folder: str | None = None  # where the browser believes that new scans go to
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,7 @@ def _set_taken(sidecar: Sidecar, taken: str) -> None:
 
 def _after(details: dict, name: str) -> MasterEntry | None:
     """How the master of a photo was after something was deleted."""
-    return details.get("masters_after", {}).get(name)
+    return details.get("masters_after", {}).get(title_of(name))
 
 
 def _same(one: Sidecar, other: Sidecar) -> bool:
@@ -196,10 +197,13 @@ class Service:
         self.emit = emit
         self.settings = settings.load(settings.CONFIG_DIR / "settings.yaml", Settings)
         self.library = Library(self.settings.path, self.settings.suffix)
+        self._folders = settings.load(settings.CONFIG_DIR / "folders.yaml", Folders)
+        self.destination = self.library.nearest(self._folders.current)  # new scans go there
+        self.viewed: set[str] = set()  # folders that are open in a browser
         self.live = LiveView()
         self.previews = Previews(
             settings.CONFIG_DIR / "previews",
-            lambda file: self.emit({"type": "preview", "file": file}),
+            lambda path: self.emit({"type": "preview", "file": self.library.name(path)}),
         )
         self.setup: Setup | None = None
         self.scanner = Scanner(self._on_button, self._on_scanner, self._on_change)
@@ -243,7 +247,7 @@ class Service:
         self._plain_lock = threading.Lock()
 
     def start(self) -> None:
-        self.library.trash.clean()
+        self._clean_trash()
         self.previews.start()
         self._backs.start()
         self._masters.start()
@@ -267,6 +271,51 @@ class Service:
     def is_working(self) -> bool:
         return bool(self._unsaved or self._unassigned or self._waiting or self._moving)
 
+    # --- Folders -----------------------------------------------------------------------
+
+    @_alone
+    def scan_to(self, folder: str) -> None:
+        """New scans go to this folder from now on. What is still being worked on stays."""
+        if not self.library.is_folder(folder):
+            raise RequestError("folder_gone", folder=folder)
+        if folder == self.destination:
+            return
+        if self._status["phase"] not in ("idle", "returning") or self._queued:
+            raise RequestError("scanner_busy")
+        self._choose_destination(folder)
+
+    def _choose_destination(self, folder: str) -> None:
+        self.destination = self._folders.current = folder
+        self._save_folders()
+        self.emit(self.scanner_state())
+
+    def _save_folders(self) -> None:
+        settings.save(settings.CONFIG_DIR / "folders.yaml", self._folders)
+
+    @_alone
+    def new_folder(self, folder: str, title: str) -> str:
+        if not self.library.is_folder(folder):
+            raise RequestError("folder_gone", folder=folder)
+        try:
+            name = self.library.make_folder(folder, title)
+        except ValueError as error:
+            raise RequestError("invalid_name") from error
+        except FileExistsError as error:
+            raise RequestError("folder_exists", folder=title.strip()) from error
+        except OSError as error:
+            log.warning("cannot make a folder: %s", error)
+            raise RequestError("folder_not_made", folder=title.strip()) from error
+        self.emit_photos()
+        return name
+
+    def _clean_trash(self) -> None:
+        self.library.trash.clean()
+        folders = filter(self.library.is_folder, self._folders.with_trash)
+        left = [folder for folder in folders if self.library.trash.clean(folder)]
+        if left != self._folders.with_trash:
+            self._folders.with_trash = left
+            self._save_folders()
+
     # --- State for the browser ---------------------------------------------------------
 
     def scanner_state(self) -> dict:
@@ -274,6 +323,7 @@ class Service:
         light = profile and profile.light
         return {
             "type": "scanner",
+            "destination": self.destination,
             "expected": sorted(self._expected()),
             "connected": self.scanner.is_ready,
             "driver": self.scanner.has_driver,
@@ -308,20 +358,29 @@ class Service:
         is_shown = self.profile and (not target or target.id == self.profile.id)
         return self.profile if is_shown else None
 
-    def photos_state(self) -> dict:
+    def photos_state(self, folder: str | None = None) -> dict:
+        """What is in a folder, without one in that for new scans."""
         with self._lock:
-            photos = self.library.photos()
+            folder = self.destination if folder is None else folder
+            photos = self.library.photos(folder)
+            pending = [scan for scan in self._unassigned.values() if scan.place == folder]
             return {
                 "type": "photos",
+                "folder": folder,
+                "nearest": self.library.nearest(folder),  # another one if this one is gone
+                "folders": self.library.folders(folder),
                 "photos": [self._photo_state(photo) for photo in photos.values()],
-                "pending": [str(scan) for scan in self._unassigned],  # belong to no photo yet
-                "last": self._last_photos(),  # those of the last scan
-                "noted": self._photo_for_note(),
+                "pending": [str(scan.version) for scan in pending],  # belong to no photo yet
+                "last": self._last_photos(folder),  # those of the last scan
+                "noted": self._photo_for_note(folder),
             }
 
     def emit_photos(self) -> None:
         with self._lock:  # an older state must not come after a newer one
-            self.emit(self.photos_state())
+            for folder in {self.destination, *self.viewed}:
+                # What was deleted just now is told by the next change.
+                with contextlib.suppress(FileNotFoundError):
+                    self.emit(self.photos_state(folder))
 
     def settings_state(self) -> dict:
         state = {"type": "settings", **self.settings.model_dump()}
@@ -419,7 +478,8 @@ class Service:
         action = self.profile.settings.buttons.get(name, "none")
         if action == "none":
             return
-        last = self._photo_for_note() if action == "note" else self._last_photo()
+        folder = self.destination
+        last = self._photo_for_note(folder) if action == "note" else self._last_photo(folder)
         try:
             if action in ("auto", "photo"):
                 self.request(Request(action))
@@ -432,18 +492,18 @@ class Service:
         except RequestError as error:
             self._message(error.key, **error.params)
 
-    def _next_name(self) -> str:
-        return self.library.next_name(self.settings.prefix, self.settings.digits)
+    def _next_name(self, folder: str = "") -> str:
+        return self.library.next_name(self.settings.prefix, self.settings.digits, folder)
 
-    def _last_photo(self) -> str | None:
-        """The photo that was scanned last."""
-        return next(reversed(self._last_photos()), None)
+    def _last_photo(self, folder: str) -> str | None:
+        """The photo of a folder that was scanned last."""
+        return next(reversed(self._last_photos(folder)), None)
 
-    def _last_photos(self) -> list[str]:
+    def _last_photos(self, folder: str) -> list[str]:
         """All photos of the last scan, there may have been several on the glass."""
         scanned = {
             (entry.get("scanned", ""), photo.name)
-            for photo in self.library.photos().values()
+            for photo in self.library.photos(folder).values()
             for entry in self.library.read_sidecar(photo).get("scans", [])
         }
         latest = max(scanned)[0] if scanned else None
@@ -452,21 +512,22 @@ class Service:
     def choose_for_note(self, name: str | None) -> None:
         """The photo that the next note belongs to, None for the one that was scanned last."""
         with self._lock:
-            if name and name not in self.library.photos():
+            if name and name not in self.library.photos(folder_of(name)):
                 raise RequestError("unknown_photo", name=name)
             self._noted = name
         self.emit_photos()
 
-    def _photo_for_note(self) -> str | None:
-        return self._noted if self._noted in self.library.photos() else self._last_photo()
+    def _photo_for_note(self, folder: str) -> str | None:
+        is_there = self._noted in self.library.photos(folder)
+        return self._noted if is_there else self._last_photo(folder)
 
     def request(self, request: Request) -> None:
         """Start a scan, or remember it while the carriage moves back."""
         if not self.scanner.is_ready:
             raise RequestError("not_connected")
-        if request.photo and request.photo not in self.library.photos():
-            raise RequestError("unknown_photo", name=request.photo)
         with self._lock:
+            if request.kind != "setup":
+                self._check_folder(request)
             if self._status["phase"] == "returning":
                 self._queued = request
                 self._find_candidates(request)
@@ -482,11 +543,24 @@ class Service:
         self._find_candidates(request)
         threading.Thread(target=self._run, args=(request,), daemon=True, name="scan").start()
 
+    def _check_folder(self, request: Request) -> None:
+        """A photo must not land in another folder than the one that is shown."""
+        folders = {request.folder, folder_of(request.photo) if request.photo else None} - {None}
+        if not folders <= {self.destination}:
+            raise RequestError("other_folder", folder=self.destination)
+        if not self.library.is_folder(self.destination):
+            gone = self.destination
+            self._choose_destination(self.library.nearest(gone))
+            raise RequestError("folder_gone", folder=gone)
+        if request.photo and request.photo not in self.library.photos(self.destination):
+            raise RequestError("unknown_photo", name=request.photo)
+
     def _find_candidates(self, request: Request) -> None:
         """In the background, because it reads many files."""
+        folder = self.destination
 
         def find() -> None:
-            self._candidates = self._recent_photos() if request.kind == "auto" else []
+            self._candidates = self._recent_photos(folder) if request.kind == "auto" else []
             self.emit(self.scanner_state())
 
         threading.Thread(target=find, daemon=True, name="candidates").start()
@@ -634,7 +708,8 @@ class Service:
         self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
-            self._recognising.submit(lambda: recent.extend(self._recent_photos()))
+            folder = self.destination
+            self._recognising.submit(lambda: recent.extend(self._recent_photos(folder)))
         for index, (group, area) in enumerate(zip(groups, areas, strict=True)):
             progress = self._progress(areas, index)
             samples = self._scan(area, dpi, options.color, options.depth, progress)
@@ -771,14 +846,14 @@ class Service:
             file_format = "png" if path.suffix.lower() == ".png" else "tiff-zlib"
         return file_format
 
-    def _recent_photos(self) -> list[str]:
-        """Photos that may be on the glass again, those of the last two scans.
+    def _recent_photos(self, folder: str) -> list[str]:
+        """Photos of a folder that may be on the glass again, those of the last two scans.
 
         Photos that were scanned together count as one scan, so two photos can be placed again
         side by side.
         """
         last: dict[str, list[str]] = {}
-        for photo in self.library.photos().values():
+        for photo in self.library.photos(folder).values():
             scans = self.library.read_sidecar(photo).get("scans", [])
             if photo.scans and scans:
                 latest = max(entry.get("scanned", "") for entry in scans)
@@ -852,6 +927,7 @@ class Service:
             options.model_dump(),
             str(self.library.folder),
             time.time_ns(),
+            self.destination,
         )
         pictures = self.previews.make(image, tuple(entry["dpi"]))
         self._keep(scan)
@@ -861,7 +937,7 @@ class Service:
             self._start(self._recognising, self._recognise, scan, pictures, recent)
             return
         with self._lock:
-            target = request.photo if request.photo in self.library.photos() else None
+            target = request.photo if request.photo in self.library.photos(scan.place) else None
             if request.photo and not target:
                 scan.kind = "photo"  # it was deleted during the scan
             self._accept(scan, target, pictures, request.replace)
@@ -874,12 +950,13 @@ class Service:
         """Find out which photo an automatic scan shows."""
         target = None
         try:
-            names = [*recent, *(name for name in self._emptied if name not in recent)]
+            emptied = [name for name in self._emptied if folder_of(name) == scan.place]
+            names = [*recent, *(name for name in emptied if name not in recent)]
             options = ScanSettings(**scan.options)
             target = self._find_same(scan.image, scan.entry, options, names)
         finally:
             with self._lock:  # deleted photos may come back with a free name
-                if target not in self.library.photos():
+                if target not in self.library.photos(scan.place):
                     target = None
                 del self._unassigned[scan.version]
                 self.previews.hide(self.pending_path(scan.version))
@@ -911,7 +988,8 @@ class Service:
         raise RequestError("not_saved")
 
     def _place(self, scan: Unsaved, target: str | None, pictures: Pictures, replace: bool) -> None:
-        scan.is_new, scan.photo = not target, target or self._next_name()
+        settings.make_folder(self.library.folder / scan.place)  # if somebody has deleted it
+        scan.is_new, scan.photo = not target, target or self._next_name(scan.place)
         if scan.kind != "note":
             self._noted = None  # the next note belongs to this photo
         photo = self.library.photo(scan.photo)
@@ -959,7 +1037,7 @@ class Service:
                 "even_light": options["even_light"],
             }
         self.library.write_sidecar(photo.name, sidecar)
-        return path.name
+        return self.library.name(path)
 
     def _save(self, scan: Unsaved, write: Callable[[Unsaved], Callable[[], None]]) -> None:
         """Give a scan its file. ``write`` returns what is left to do when it is no longer shown."""
@@ -1008,8 +1086,8 @@ class Service:
         info = path.stat()
 
         def finish() -> None:
-            self._message("saved", file=path.name)
-            self._backs.add((path.name, info.st_size, info.st_mtime_ns), result, dpi)
+            self._message("saved", file=scan.file)
+            self._backs.add((scan.file, info.st_size, info.st_mtime_ns), result, dpi)
 
         return finish
 
@@ -1021,9 +1099,10 @@ class Service:
                 if not self._resume_scan(scan, pictures):
                     scan.kind = "photo"
                     self._accept(scan, None, pictures)
-        unfinished = self._unfinished()
-        for name, photo in self.library.photos().items():
-            if self.library.saved_scans(name) and (not photo.master or name in unfinished):
+        photos, unfinished = self.library.photos(self.destination), self._unfinished()
+        without = [name for name, photo in photos.items() if not photo.master]
+        for name in dict.fromkeys([*unfinished, *without]):
+            if self.library.saved_scans(name):
                 self._ask_rebuild(name)
 
     def _resume_scan(self, scan: Unsaved, pictures: Pictures) -> bool:
@@ -1032,7 +1111,7 @@ class Service:
             return False
         path = self.library.folder / scan.file
         self.library.unsaved.add(path)
-        photo = self.library.photos().get(scan.photo)
+        photo = self.library.photos(scan.place).get(scan.photo)
         if not photo or not photo.sidecar:
             self.library.unsaved.discard(path)
             return False
@@ -1073,12 +1152,15 @@ class Service:
         self.emit_photos()
 
     def _find_note(self, file: str, size: int, changed: int) -> tuple[Photo, str] | None:
-        """A note by its name, or by its size and time if it was renamed."""
+        """A note by its name, or by its size and time if it was renamed.
+
+        Returns the photo and the name of the file in its folder.
+        """
         renamed = None
-        for photo in self.library.photos().values():
+        for photo in self.library.photos(folder_of(file)).values():
             for path in photo.notes.values():
-                if path.name == file:
-                    return photo, file
+                if path.name == title_of(file):
+                    return photo, path.name
                 if path in self._unsaved:
                     continue
                 info = path.stat()
@@ -1133,7 +1215,7 @@ class Service:
 
     def _align(self, first: tuple[Path, Scan], other: tuple[Path, Scan]) -> Alignment | None:
         """Alignment of two scans, None if they show different photos."""
-        key = tuple((path.name, path.stat().st_mtime_ns) for path, _ in (first, other))
+        key = tuple((path, path.stat().st_mtime_ns) for path, _ in (first, other))
         if key not in self._alignments:
             if len(self._alignments) > 200:
                 self._alignments.clear()
@@ -1176,7 +1258,7 @@ class Service:
                 if master.get("edited"):
                     geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
             elif not (alignment := self._align(first, (path, small))):
-                self._message("scan_does_not_match", file=path.name)
+                self._message("scan_does_not_match", file=self.library.name(path))
                 del scan
                 return self._combine(name, sidecar, files, check, (*without, path.name))
             check()
@@ -1353,9 +1435,10 @@ class Service:
             for key in self._deletions.pop(name, []):
                 with contextlib.suppress(FileNotFoundError):  # it was undone
                     after = self.library.trash.details(key).get("masters_after", {})
-                    self.library.trash.add(key, {"masters_after": after | {name: master}})
+                    after |= {title_of(name): master}
+                    self.library.trash.add(key, {"masters_after": after})
             self._emptied.pop(name, None)
-            self._message("saved", file=master_path.name)
+            self._message("saved", file=self.library.name(master_path))
 
         return save
 
@@ -1364,7 +1447,7 @@ class Service:
         reference = master.pop("first", None)
         if not reference:
             return
-        path = self.library.folder / reference["file"]
+        path = first[0].parent / reference["file"]
         alignment = None
         if path.exists():
             gone = processing.shrunk(self._load_scan(path, reference["entry"], master))
@@ -1417,7 +1500,7 @@ class Service:
     def _photo(self, name: str, *, calculating: bool = False) -> Photo:
         """A photo to change. ``calculating`` allows it also while the master is made, or while a
         new scan is on the way."""
-        photo = self.library.photos().get(name)
+        photo = self.library.photos(folder_of(name)).get(name)
         if not photo:
             raise RequestError("unknown_photo", name=name)
         requests = [request for request in (self._current, self._queued) if request]
@@ -1442,17 +1525,15 @@ class Service:
         is_other = new.scanner != self.settings.scanner
         if is_other:
             self._check_idle()
-        if new.path != self.settings.path and self.is_working:
-            raise RequestError("still_working")
+        # The base stays the same, it is only read at the start.
+        new = new.model_copy(update={"folder": self.settings.folder})
         self.settings = new
         settings.save(settings.CONFIG_DIR / "settings.yaml", new)
         if is_other:
             self.scanner.wanted = new.scanner
             self.emit(self.scanner_state())
             threading.Thread(target=self.scanner.follow_choice, daemon=True).start()
-        unsaved = self.library.unsaved
-        self.library = Library(new.path, new.suffix)
-        self.library.unsaved = unsaved
+        self.library.suffix = new.suffix
         self.emit(self.settings_state())
         self.emit_photos()
 
@@ -1506,12 +1587,14 @@ class Service:
     def update_photo(
         self,
         name: str,
-        new_name: str | None = None,
+        new_title: str | None = None,
         note: str | None = None,
         taken: str | None = None,
         tags: list[str] | None = None,
     ) -> str:
-        photo = self._photo(name, calculating=new_name in (None, name))
+        """Returns the name, which is another one with a new title. The folder stays the same."""
+        new_name = inside(folder_of(name), new_title) if new_title else name
+        photo = self._photo(name, calculating=new_name == name)
         sidecar = self.library.read_sidecar(photo)
         before = _texts(sidecar)
         if note is not None:
@@ -1520,8 +1603,8 @@ class Service:
             _set_taken(sidecar, self.parse_date(taken))
         if tags is not None:
             sidecar["tags"] = clean_tags(tags)
-        if new_name and new_name != name:
-            if settings.FORBIDDEN & set(new_name) or new_name.startswith("."):
+        if new_name != name:
+            if settings.FORBIDDEN & set(new_title) or new_title.startswith("."):
                 raise RequestError("invalid_name")
             try:
                 for old, new in self.library.rename(photo, new_name):
@@ -1533,7 +1616,7 @@ class Service:
                     if photo_name == name:
                         self._entered[key] = new_name, day
             except FileExistsError as error:
-                raise RequestError("name_exists", name=new_name) from error
+                raise RequestError("name_exists", name=new_title) from error
             self._rename_entries(sidecar, name, new_name)
             name = new_name
         self._save_texts(name, sidecar, before)
@@ -1560,11 +1643,13 @@ class Service:
 
     @staticmethod
     def _rename_entries(sidecar: Sidecar, name: str, new_name: str) -> None:
+        """The sidecar has the names of the files without their folder."""
+        old, new = title_of(name), title_of(new_name)
         for entry in [*sidecar.get("scans", []), *sidecar.get("note_scans", [])]:
-            entry["file"] = new_name + entry["file"].removeprefix(name)
+            entry["file"] = new + entry["file"].removeprefix(old)
         if master := sidecar.get("master"):
             master["combined_from"] = [
-                new_name + file.removeprefix(name) for file in master.get("combined_from", [])
+                new + file.removeprefix(old) for file in master.get("combined_from", [])
             ]
 
     @staticmethod
@@ -1705,20 +1790,22 @@ class Service:
                 entries = [scan for scan in sidecar.get("scans", []) if path.name == scan["file"]]
                 matrix = entries[0].get("matrix") if entries else None
             if path:
-                yield f"{name}.jpg", export.jpg(path, sidecar, matrix)
+                yield f"{title_of(name)}.jpg", export.jpg(path, sidecar, matrix)
 
     # --- Deleting and undoing it -------------------------------------------------------
 
     def delete_photos(self, names: list[str]) -> None:
         """A scan that is running for one of them becomes a photo of its own."""
         with self._lock:
-            names = list(dict.fromkeys(names))
+            names = self._from_one_folder(names)
             running = self._current and self._current.photo
             photos = [self._photo(name, calculating=name == running) for name in names]
             if running in names and self._is_busy(running):
                 raise RequestError("photo_busy", name=running)
             files = [path for photo in photos for path in photo.files]
-            details = {photo.name: [path.name for path in photo.files] for photo in photos}
+            details = {
+                title_of(photo.name): [path.name for path in photo.files] for photo in photos
+            }
             key = self._to_trash(files, {"photos": details}, names[0])
             for name in names:
                 self._forget(name)
@@ -1728,32 +1815,45 @@ class Service:
             self._message("deleted_photos", key, n=len(photos))
         self.emit_photos()
 
+    @staticmethod
+    def _from_one_folder(names: list[str]) -> list[str]:
+        """Without those that are there twice."""
+        if len({folder_of(name) for name in names}) > 1:
+            raise RequestError("unknown_photo", name=names[-1])
+        return list(dict.fromkeys(names))
+
     def _to_trash(self, files: list[Path], details: dict, name: str) -> str:
+        """The photos in ``details`` are called by their titles, their folder may be renamed."""
         try:
-            return self.library.trash.put(files, details)
+            key = self.library.trash.put(files, details)
         except OSError as error:
             log.warning("cannot delete %s: %s", name, error)
             raise RequestError("cannot_delete", name=name) from error
+        if (folder := folder_of(key)) and folder not in self._folders.with_trash:
+            self._folders.with_trash.append(folder)
+            self._save_folders()
+        return key
 
     def delete_file(self, name: str, file: str) -> None:
         """Delete one scan or one note. The master follows in the background."""
         with self._lock:
             photo = self._photo(name, calculating=True)
             sidecar = self.library.read_sidecar(photo)
-            path = self.library.folder / file
+            path = self.library.path(name, file)
             if path in self._unsaved:
                 raise RequestError("photo_busy", name=name)
             if path in photo.notes.values():
                 entries = {entry["file"]: entry for entry in sidecar.get("note_scans", [])}
                 entry = entries.pop(file, {})
-                key = self._to_trash([path], {"photo": name, "note": file, "entry": entry}, file)
+                details = {"photo": title_of(name), "note": file, "entry": entry}
+                key = self._to_trash([path], details, file)
                 sidecar["note_scans"] = list(entries.values())
                 self.library.write_sidecar(name, sidecar)
             elif path in photo.scans.values():
                 key = self._delete_scan(photo, sidecar, path)
             else:
                 raise RequestError("unknown_photo", name=file)
-        self._message("deleted", key, file=file)
+        self._message("deleted", key, file=inside(folder_of(name), file))
         self.emit_photos()
 
     def _delete_scan(self, photo: Photo, sidecar: Sidecar, path: Path) -> str:
@@ -1764,7 +1864,7 @@ class Service:
         before = copy.deepcopy(sidecar)
         entry = self._take_out(photo, sidecar, path)
         details = {
-            "photo": name,
+            "photo": title_of(name),
             "scan": path.name,
             "entry": entry,
             "master": before.get("master", {}),
@@ -1777,7 +1877,7 @@ class Service:
                 details["file_of_master"] = photo.master.name
         key = self._to_trash(files, details, path.name)
         if "first" in sidecar["master"] and "first" not in before.get("master", {}):
-            place = self.library.trash.file(key, path.name).relative_to(self.library.folder)
+            place = self.library.trash.file(key, path.name).relative_to(path.parent)
             sidecar["master"]["first"]["file"] = str(place)
         self.library.trash.add(key, {"master_now": sidecar["master"]})
         self.library.write_sidecar(name, sidecar)
@@ -1791,6 +1891,8 @@ class Service:
         return key
 
     def _deleted(self, key: str) -> dict:
+        if not self.library.is_folder(folder_of(key)):
+            raise RequestError("cannot_undo")
         try:
             return self.library.trash.details(key)
         except FileNotFoundError as error:
@@ -1813,26 +1915,28 @@ class Service:
 
     def _free_name(self, name: str) -> str:
         """The name of a deleted photo, or the next one if there is a new photo with this name."""
-        taken = self.library.photos()
-        if name not in taken:
+        folder, title = folder_of(name), title_of(name)
+        taken = {title_of(other) for other in self.library.photos(folder)}
+        if title not in taken:
             return name
-        numbered = re.fullmatch(r"(.+)-(\d{3,})", name)
+        numbered = re.fullmatch(r"(.+)-(\d{3,})", title)
         if numbered:
             prefix, digits = numbered[1], len(numbered[2])
-            number = int(self.library.next_name(prefix, digits).rpartition("-")[2])
+            number = int(self.library.next_name(prefix, digits, folder).rpartition("-")[2])
             names = (f"{prefix}-{n:0{digits}d}" for n in count(number))
         else:  # "name-2" would be the second scan of "name"
-            names = (f"{name} ({n})" for n in count(2))
-        return next(new for new in names if new not in taken)
+            names = (f"{title} ({n})" for n in count(2))
+        return inside(folder, next(new for new in names if new not in taken))
 
     def _restore_photos(self, key: str, photos: dict[str, list[str]]) -> None:
         trash, restored = self.library.trash, []
         with self._lock:
-            for name, files in photos.items():
+            for title, files in photos.items():
+                name = inside(folder_of(key), title)
                 new_name = self._free_name(name)
                 # The sidecar was the last one and comes first, it holds the others together.
                 for file in reversed(files):
-                    path = self.library.folder / (new_name + file.removeprefix(name))
+                    path = self.library.folder / (new_name + file.removeprefix(title))
                     trash.file(key, file).rename(path)
                 if new_name != name:
                     sidecar = self.library.read_sidecar(self.library.photo(new_name))
@@ -1848,12 +1952,13 @@ class Service:
         self.emit_photos()
 
     def _restore_note(self, key: str, details: dict) -> None:
-        name, file = details["photo"], details["note"]
+        name, file = inside(folder_of(key), details["photo"]), details["note"]
         with self._lock:
             photo = self._photo(name, calculating=True)
-            path = self.library.folder / file
+            path = self.library.path(name, file)
             if path.exists():
-                path = path.with_name(f"{name}-note-{max(photo.notes) + 1}{path.suffix}")
+                number = max(photo.notes) + 1
+                path = path.with_name(f"{title_of(name)}-note-{number}{path.suffix}")
             self.library.trash.file(key, file).rename(path)
             if details["entry"]:
                 sidecar = self.library.read_sidecar(photo)
@@ -1861,15 +1966,16 @@ class Service:
                 sidecar.setdefault("note_scans", []).append(entry)
                 self.library.write_sidecar(name, sidecar)
             self.library.trash.remove(key)
-        self._message("restored", file=path.name)
+        self._message("restored", file=self.library.name(path))
         self.emit_photos()
 
     def _restore_scan(self, key: str, details: dict) -> None:
-        trash, name, file = self.library.trash, details["photo"], details["scan"]
+        trash, file = self.library.trash, details["scan"]
+        name = inside(folder_of(key), details["photo"])
         with self._lock:
             photo = self._photo(name, calculating=True)
             sidecar = self.library.read_sidecar(photo)
-            path = self.library.folder / file
+            path = self.library.path(name, file)
             master = sidecar.get("master")
             is_same = master in (details.get("master_now"), _after(details, name))
             # A new scan is listed there before it has a file.
@@ -1882,7 +1988,7 @@ class Service:
                 if is_same:
                     sidecar["master"] = details["master"]
             else:
-                path = path.with_name(f"{name}-{max(numbers) + 1}{path.suffix}")
+                path = path.with_name(f"{title_of(name)}-{max(numbers) + 1}{path.suffix}")
             if details["entry"]:
                 sidecar.setdefault("scans", []).append({**details["entry"], "file": path.name})
             trash.file(key, file).rename(path)
@@ -1890,12 +1996,12 @@ class Service:
                 if photo.master or files:  # there is a new one, or will be
                     trash.file(key, own_master).unlink()
                 else:
-                    trash.file(key, own_master).rename(self.library.folder / own_master)
+                    trash.file(key, own_master).rename(path.with_name(own_master))
                 self._emptied.pop(name, None)
             self.library.write_sidecar(name, sidecar)
             trash.remove(key)
             self._ask_rebuild(name)
-        self._message("restored", file=path.name)
+        self._message("restored", file=self.library.name(path))
         self.emit_photos()
 
     @staticmethod
@@ -1921,8 +2027,8 @@ class Service:
             master = sidecar.get("master", {})
             new_master = {key: master[key] for key in options if key in master}
             entry = self._take_out(photo, sidecar, path)
-            new_name = self._next_name()
-            new_path = path.with_name(f"{new_name}-1{path.suffix}")
+            new_name = self._next_name(folder_of(name))
+            new_path = path.with_name(f"{title_of(new_name)}-1{path.suffix}")
             if sidecar["master"].get("first", {}).get("file") == path.name:
                 sidecar["master"]["first"]["file"] = new_path.name
             if entry.get("used"):  # its direction is already known
@@ -1935,7 +2041,7 @@ class Service:
             self.library.write_sidecar(name, sidecar)
             for changed in (name, new_name):
                 self._ask_rebuild(changed)
-        self._message("split", file=path.name, name=new_name)
+        self._message("split", file=self.library.name(path), name=new_name)
         self.emit_photos()
 
     # --- Several photos in one scan ----------------------------------------------------
@@ -1956,7 +2062,7 @@ class Service:
         parts: list[Part] = []
         try:
             before = self.library.read_sidecar(self.library.photo(name))
-            path = self.library.folder / file
+            path = self.library.path(name, file)
             entry = self._entries(copy.deepcopy(before), [path])[0]
             known = self._other_scan(name, path)
             scan = self._load_scan(path, entry, {})
@@ -1977,7 +2083,7 @@ class Service:
             self._assign(name, parts, known)
             with self._lock:
                 key = self._replace_by_parts(name, path, parts, options)
-            names = ", ".join(dict.fromkeys(part.photo for part in parts))
+            names = list(dict.fromkeys(part.photo for part in parts))
             self._message("separated", key, names=names)
         finally:
             for part in parts:
@@ -2028,7 +2134,7 @@ class Service:
             own_part = parts[best] if likeness[best] >= processing.SAME_PHOTO else None
         recent = {
             other: reference
-            for other in self._recent_photos()
+            for other in self._recent_photos(folder_of(name))
             if other != name and (reference := self._reference(other))
         }
         for part in parts:
@@ -2058,7 +2164,7 @@ class Service:
         entry = self._take_out(photo, sidecar, path)
         files = [path, *([photo.master] if photo.master else [])]
         details = {
-            "photo": name,
+            "photo": title_of(name),
             "scan": path.name,
             "entry": entry,
             "master": before,
@@ -2067,18 +2173,18 @@ class Service:
         }
         key = self._to_trash(files, details, path.name)
         if "first" in sidecar["master"] and "first" not in before:
-            place = self.library.trash.file(key, path.name).relative_to(self.library.folder)
+            place = self.library.trash.file(key, path.name).relative_to(path.parent)
             sidecar["master"]["first"]["file"] = str(place)
         self.library.write_sidecar(name, sidecar)
         done = []
         for part in parts:
             is_new = not part.photo
-            part.photo = part.photo or self._next_name()
+            part.photo = part.photo or self._next_name(folder_of(name))
             target = self.library.photo(part.photo)
             own_path = path  # the part of the same photo takes the place of the scan
             if part.photo != name:
                 number = max(target.scans, default=0) + 1
-                own_path = path.with_name(f"{part.photo}-{number}{path.suffix}")
+                own_path = path.with_name(f"{title_of(part.photo)}-{number}{path.suffix}")
             # Without its only scan the photo is not found, so its sidecar is not read again.
             now = sidecar if part.photo == name else self.library.read_sidecar(target)
             if is_new:
@@ -2088,7 +2194,7 @@ class Service:
                 self.previews.add(own_path, part.file.stat(), part.pictures)
             part.file.replace(own_path)
             self.library.write_sidecar(part.photo, now)
-            done.append({"photo": part.photo, "file": own_path.name, "is_new": is_new})
+            done.append({"photo": title_of(part.photo), "file": own_path.name, "is_new": is_new})
             if is_new:
                 self._references[part.photo] = part.small
         details = {"parts": done, "master_now": sidecar["master"], "options": options}
@@ -2101,20 +2207,22 @@ class Service:
 
     def _join(self, key: str, details: dict) -> None:
         """Bring back a scan with several photos. New photos go away unless they were changed."""
-        trash, name = self.library.trash, details["photo"]
+        trash, folder = self.library.trash, folder_of(key)
+        name = inside(folder, details["photo"])
         with self._lock:
             # Without any scan the photo is not found, so this is read before.
             sidecar = self.library.read_sidecar(self._photo(name, calculating=True))
             for part in details["parts"]:
-                if part["photo"] in self.library.photos():
-                    photo = self._photo(part["photo"], calculating=True)
+                own_name = inside(folder, part["photo"])
+                if own_name in self.library.photos(folder):
+                    photo = self._photo(own_name, calculating=True)
                     self._take_back(photo, part, sidecar if photo.name == name else None, details)
             photo = self.library.photo(name)
-            path = self.library.folder / details["scan"]
+            path = self.library.path(name, details["scan"])
             is_same = sidecar.get("master") in (details["master_now"], _after(details, name))
             if path in photo.scans.values() or not is_same:
                 number = max(photo.scans, default=0) + 1
-                path = path.with_name(f"{name}-{number}{path.suffix}")
+                path = path.with_name(f"{title_of(name)}-{number}{path.suffix}")
             trash.file(key, details["scan"]).rename(path)
             if details["entry"]:
                 sidecar.setdefault("scans", []).append({**details["entry"], "file": path.name})
@@ -2133,14 +2241,14 @@ class Service:
                     trash.file(key, own_master).unlink()
             trash.remove(key)
             self._ask_rebuild(name)
-        self._message("restored", file=path.name)
+        self._message("restored", file=self.library.name(path))
         self.emit_photos()
 
     def _take_back(
         self, photo: Photo, part: dict, own_sidecar: Sidecar | None, details: dict
     ) -> None:
         """Remove what the separation has added to a photo, also from ``own_sidecar``."""
-        path = self.library.folder / part["file"]
+        path = self.library.path(photo.name, part["file"])
         if path not in photo.scans.values():
             return
         sidecar = own_sidecar or self.library.read_sidecar(photo)
@@ -2163,7 +2271,7 @@ class Service:
 
     def merge(self, names: list[str]) -> None:
         """Move the scans and notes of all photos to the first one."""
-        names = sorted(set(names))
+        names = sorted(self._from_one_folder(names))
         with self._lock:
             for name in names:
                 if not self._photo(name).scans:
@@ -2171,7 +2279,7 @@ class Service:
             self._merge(*names)
 
     def _merge(self, target: str, *others: str) -> None:
-        photos = self.library.photos()
+        photos = self.library.photos(folder_of(target))
         sidecar = self.library.read_sidecar(photos[target])
         texts, dated = [sidecar.get("note", "")], [sidecar]
         dismissed = sidecar.get("dismissed", [])
@@ -2188,7 +2296,7 @@ class Service:
                 entries = {entry["file"]: entry for entry in other.get(key, [])}
                 for path in getattr(photo, group).values():
                     number = max(own_files, default=0) + 1
-                    new_path = path.with_name(f"{target}-{infix}{number}{path.suffix}")
+                    new_path = path.with_name(f"{title_of(target)}-{infix}{number}{path.suffix}")
                     own_files[number] = new_path
                     moves.append((path, new_path))
                     if path.name in entries:

@@ -23,10 +23,11 @@ class Unsaved:
     image: np.ndarray
     entry: dict
     options: dict
-    folder: str  # of the photos
+    folder: str  # the base of the folders with photos
     version: int  # different for every scan
+    place: str = ""  # the folder for the photo, from the base
     photo: str | None = None  # None until it is clear which one it is
-    file: str | None = None
+    file: str | None = None  # from the base
     is_new: bool = False  # starts a new photo
     is_kept: bool = False  # lies on the shelf
 
@@ -52,7 +53,7 @@ class Shelf:
             (self._folder / f"{scan.version}{suffix}").unlink(missing_ok=True)
 
     def scans(self, folder: str) -> Iterator[Unsaved]:
-        """Those that belong to this folder of photos, in their order. They stay here."""
+        """Those that belong to this base, in their order. They stay here."""
         for path in sorted(self._folder.glob("*.json")):
             try:
                 details = json.loads(path.read_text(encoding="utf-8"))

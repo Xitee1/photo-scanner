@@ -1,4 +1,8 @@
-"""The folder with the photos. What lies in the folder is what the app shows.
+"""The folders with the photos. What lies in a folder is what the app shows.
+
+All folders lie in one that is called the base here. The name of a folder is the way to it from
+there, like "Oma/Album 1", and is empty for the base itself. The name of a photo begins with that of
+its folder: "Oma/Album 1/foto-0004".
 
 One photo consists of these files:
 
@@ -9,17 +13,40 @@ One photo consists of these files:
 """
 
 import contextlib
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from photo_scanner import sidecar
-from photo_scanner.settings import own
+from photo_scanner.settings import FORBIDDEN, make_folder, own
 from photo_scanner.sidecar import Sidecar
 from photo_scanner.trash import Trash
 
 IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
+_NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
 _PART = re.compile(r"^(?P<name>.+?)-(?P<note>note-)?(?P<number>[1-9]\d{0,2})$")
+
+
+def folder_of(name: str) -> str:
+    return name.rpartition("/")[0]
+
+
+def title_of(name: str) -> str:
+    """The last part of a name."""
+    return name.rpartition("/")[2]
+
+
+def inside(folder: str, title: str) -> str:
+    return f"{folder}/{title}" if folder else title
+
+
+def _is_shown(name: str) -> bool:
+    try:
+        name.encode()  # names from old computers may be no text
+    except UnicodeEncodeError:
+        return False
+    return not name.startswith(".") and name not in _NOT_SHOWN
 
 
 @dataclass
@@ -38,7 +65,7 @@ class Photo:
 
 class Library:
     def __init__(self, folder: Path, suffix: str) -> None:
-        self.folder = folder
+        self.folder = folder  # the base
         self.suffix = suffix  # of new files
         self.unsaved: set[Path] = set()  # belong to a photo already, but are not written yet
         folder.mkdir(parents=True, exist_ok=True)
@@ -47,19 +74,69 @@ class Library:
                 own(folder)
         self.trash = Trash(folder)
 
-    def photos(self) -> dict[str, Photo]:
-        """All photos in the folder, sorted by name."""
+    def is_folder(self, folder: str) -> bool:
+        """Whether there is a folder that may be shown. Links could lead anywhere."""
+        path = self.folder
+        for part in folder.split("/") if folder else ():
+            path /= part
+            if not part or not _is_shown(part) or path.is_symlink() or not path.is_dir():
+                return False
+        return True
+
+    def nearest(self, folder: str) -> str:
+        """The folder itself, or if it is gone the first one above it that is there."""
+        while not self.is_folder(folder):
+            folder = folder_of(folder)
+        return folder
+
+    def folders(self, folder: str = "") -> list[str]:
+        """The names of the folders that lie directly in a folder."""
+        if not self.is_folder(folder):
+            return []
+        with os.scandir(self.folder / folder) as entries:
+            found = [
+                entry.name
+                for entry in entries
+                if _is_shown(entry.name) and entry.is_dir(follow_symlinks=False)
+            ]
+        return [inside(folder, title) for title in sorted(found)]
+
+    def make_folder(self, folder: str, title: str) -> str:
+        """Returns the name of the new folder. Raises ValueError, FileExistsError or OSError."""
+        title = title.strip()
+        if not title or FORBIDDEN & set(title) or not _is_shown(title) or title.endswith("."):
+            raise ValueError("invalid name")
+        if not title.isprintable():
+            raise ValueError("invalid name")
+        others = {path.name.casefold() for path in (self.folder / folder).iterdir()}
+        if title.casefold() in others:  # some file systems do not tell them apart
+            raise FileExistsError(title)
+        make_folder(self.folder / folder / title)
+        return inside(folder, title)
+
+    def path(self, name: str, file: str) -> Path:
+        """Of a file that belongs to a photo."""
+        return self.folder / folder_of(name) / file
+
+    def name(self, path: Path) -> str:
+        """Of a file or folder, from the base."""
+        return path.relative_to(self.folder).as_posix()
+
+    def photos(self, folder: str = "") -> dict[str, Photo]:
+        """All photos in a folder, sorted by name."""
         images: dict[str, Path] = {}
         sidecars: dict[str, Path] = {}
-        for path in sorted(self.folder.iterdir()):
-            if path.name.startswith(".") or not path.is_file():
+        paths = sorted((self.folder / folder).iterdir()) if self.is_folder(folder) else []
+        for path in paths:
+            if not _is_shown(path.name) or not path.is_file():
                 continue
             if path.suffix.lower() in IMAGE_SUFFIXES:
                 images[path.stem] = path
             elif path.suffix.lower() == ".xmp" and Path(path.stem).suffix.lower() in IMAGE_SUFFIXES:
                 sidecars[Path(path.stem).stem] = path
 
-        images |= {path.stem: path for path in sorted(self.unsaved)}
+        unsaved = [path for path in sorted(self.unsaved) if path.parent == self.folder / folder]
+        images |= {path.stem: path for path in unsaved}
         photos: dict[str, Photo] = {}
         for stem, path in images.items():
             part = _PART.match(stem)
@@ -78,23 +155,25 @@ class Library:
         for photo in photos.values():
             photo.scans = dict(sorted(photo.scans.items()))
             photo.notes = dict(sorted(photo.notes.items()))
-        return dict(sorted(photos.items()))
+        for photo in photos.values():
+            photo.name = inside(folder, photo.name)
+        return {photo.name: photo for _, photo in sorted(photos.items())}
 
     def saved_scans(self, name: str) -> dict[int, Path]:
         scans = self.photo(name).scans
         return {number: path for number, path in scans.items() if path not in self.unsaved}
 
     def photo(self, name: str) -> Photo:
-        return self.photos().get(name, Photo(name))
+        return self.photos(folder_of(name)).get(name, Photo(name))
 
-    def next_name(self, prefix: str, digits: int) -> str:
+    def next_name(self, prefix: str, digits: int, folder: str = "") -> str:
         pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)(?:[-.].*)?$")
         numbers = [
             int(match[1])
-            for path in self.folder.iterdir()
+            for path in (self.folder / folder).iterdir()
             if (match := pattern.match(path.name)) and len(match[1]) >= digits
         ]
-        return f"{prefix}-{max(numbers, default=0) + 1:0{digits}d}"
+        return inside(folder, f"{prefix}-{max(numbers, default=0) + 1:0{digits}d}")
 
     def read_sidecar(self, photo: Photo) -> Sidecar:
         return sidecar.read(photo.sidecar) if photo.sidecar else {}
@@ -102,8 +181,8 @@ class Library:
     def write_sidecar(self, name: str, data: Sidecar) -> None:
         """The sidecar is named after the master, even if the master does not exist yet."""
         photo = self.photo(name)
-        image = photo.master.name if photo.master else f"{name}{self.suffix}"
-        path = self.folder / f"{image}.xmp"
+        image = photo.master or self.folder / f"{name}{self.suffix}"
+        path = image.with_name(f"{image.name}.xmp")
         sidecar.write(path, data, photo.sidecar)
         if photo.sidecar and photo.sidecar != path:
             photo.sidecar.unlink()
@@ -111,14 +190,12 @@ class Library:
     def rename(self, photo: Photo, new_name: str) -> list[tuple[Path, Path]]:
         """Rename all files of a photo, the sidecar has to be written afterwards.
 
-        Returns the old and the new path of every file.
+        The photo stays in its folder. Returns the old and the new path of every file.
         """
-        if new_name in self.photos():
+        if new_name in self.photos(folder_of(new_name)):
             raise FileExistsError(new_name)
-        moves = [
-            (path, path.with_name(new_name + path.name.removeprefix(photo.name)))
-            for path in photo.files
-        ]
+        old, new = title_of(photo.name), title_of(new_name)
+        moves = [(path, path.with_name(new + path.name.removeprefix(old))) for path in photo.files]
         for path, new_path in moves:
             path.rename(new_path)
         return moves

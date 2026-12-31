@@ -154,6 +154,13 @@ class Settings(BaseModel):
         return ".png" if self.file_format == "png" else ".tif"
 
 
+class Folders(BaseModel):
+    """What the app remembers about the folders with photos, see library.py for their names."""
+
+    current: str = ""  # new scans go there
+    with_trash: list[str] = []  # may hold deleted files, beside the base
+
+
 def own(path: Path) -> None:
     """Hand a file to the user who runs the container, the app itself runs as root."""
     uid, gid = os.environ.get("PUID"), os.environ.get("PGID")

@@ -80,9 +80,8 @@ def test_saves_directly_in_the_mounted_folder(tmp_path, monkeypatch):
     assert list(app.library.photos()) == ["a"]
     app.delete_photos(["a"])
     assert not app.library.photos() and list((tmp_path / ".trash").glob("*/a.tif"))
-    app.update_settings(app.settings.model_copy(update={"folder": "below"}))
-    assert list(app.library.photos()) == ["b"]
-    app.update_settings(Settings(folder=" "))
-    assert Service(lambda event: None).library.folder == tmp_path
+    assert list(app.library.photos("below")) == ["below/b"]
+    app.update_settings(Settings(folder="below"))  # this place only changes in the file
+    assert app.library.folder == Service(lambda event: None).library.folder == tmp_path
     (tmp_path / ".config" / "settings.yaml").write_text("folder: below\n")
     assert Service(lambda event: None).library.folder == tmp_path / "below"

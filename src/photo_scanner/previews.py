@@ -26,9 +26,9 @@ _EMPTY = images.jpeg(np.full((3, 4, 3), 128, np.uint8))
 
 
 class Previews:
-    def __init__(self, folder: Path, on_ready: Callable[[str], None]) -> None:
+    def __init__(self, folder: Path, on_ready: Callable[[Path], None]) -> None:
         self._folder = folder
-        self._on_ready = on_ready  # gets the name of the file
+        self._on_ready = on_ready  # gets the path of the file
         self._shown: dict[Path, Pictures] = {}  # of scans that have no file yet
         self._wanted: dict[Path, tuple[bool, int]] = {}  # selected ones first, then the latest
         self._count = 0
@@ -164,4 +164,4 @@ class Previews:
             finally:
                 with self._changed:
                     self._running.discard(path)
-            self._on_ready(path.name)
+            self._on_ready(path)

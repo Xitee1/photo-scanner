@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -27,6 +27,7 @@ from watchfiles import awatch
 
 from photo_scanner import images
 from photo_scanner.export import zip_file
+from photo_scanner.library import folder_of, title_of
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Request as ScanRequest
 from photo_scanner.service import RequestError, Service
@@ -48,6 +49,7 @@ class ScanBody(BaseModel):
     kind: str = Field(pattern="^(auto|photo|scan|note|setup)$")
     photo: str | None = None
     replace: bool = False
+    folder: str | None = None
 
 
 class SetupBody(BaseModel):
@@ -59,6 +61,14 @@ class PhotoBody(BaseModel):
     note: str | None = None
     taken: str | None = None
     tags: list[str] | None = None
+
+
+class FolderBody(BaseModel):
+    folder: str
+
+
+class NewFolderBody(FolderBody):
+    name: str = Field(max_length=255)
 
 
 class AddressBody(BaseModel):
@@ -110,35 +120,46 @@ class Events:
 
     def __init__(self) -> None:
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.queues: set[asyncio.Queue[dict]] = set()
+        self.queues: dict[asyncio.Queue[dict], str] = {}  # and the folders that they show
 
     def emit(self, event: dict) -> None:
         if self.loop:
             self.loop.call_soon_threadsafe(self._put, event)
 
     def _put(self, event: dict) -> None:
-        for queue in self.queues:
-            queue.put_nowait(event)
+        for queue, folder in self.queues.items():
+            if event["type"] != "photos" or event["folder"] == folder:
+                queue.put_nowait(event)
 
 
 events = Events()
 service = Service(events.emit)
 
 
-async def _watch_folder() -> None:
-    """Show changes that other programs make in the folder."""
-    while True:
-        folder = service.library.folder
-        folder.mkdir(parents=True, exist_ok=True)
-        stop = asyncio.Event()
+def _watched() -> set[Path]:
+    """The open folders and those above them, because they tell when one of them is gone."""
+    paths = {service.library.folder}
+    for folder in service.viewed:
+        while folder:
+            if service.library.is_folder(folder):
+                paths.add(service.library.folder / folder)
+            folder = folder_of(folder)
+    return paths
 
-        async def folder_changed(folder: Path = folder, stop: asyncio.Event = stop) -> None:
-            while service.library.folder == folder:
+
+async def _watch_folders() -> None:
+    """Show changes that other programs make in the folders."""
+    while True:
+        service.library.folder.mkdir(parents=True, exist_ok=True)
+        paths, stop = await asyncio.to_thread(_watched), asyncio.Event()
+
+        async def others(paths: set[Path] = paths, stop: asyncio.Event = stop) -> None:
+            while await asyncio.to_thread(_watched) == paths:
                 await asyncio.sleep(1)
             stop.set()
 
-        check = asyncio.create_task(folder_changed())
-        async for changes in awatch(folder, stop_event=stop, recursive=False):
+        check = asyncio.create_task(others())
+        async for changes in awatch(*paths, stop_event=stop, recursive=False):
             if any(not Path(path).name.startswith(".") for _, path in changes):
                 await asyncio.to_thread(service.emit_photos)
         check.cancel()
@@ -148,7 +169,7 @@ async def _watch_folder() -> None:
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     events.loop = asyncio.get_running_loop()
     service.start()
-    watcher = asyncio.create_task(_watch_folder())
+    watcher = asyncio.create_task(_watch_folders())
     yield
     watcher.cancel()
     # When this process is gone, the container kills all others at once.
@@ -164,28 +185,44 @@ async def _request_error(_: Request, error: RequestError) -> JSONResponse:
 
 
 @app.websocket("/api/events")
-async def _events(socket: WebSocket) -> None:
+async def _events(socket: WebSocket, folder: str | None = None) -> None:
+    """Everything that happens, and the photos of the folder that the browser shows.
+
+    It tells when it goes to another one. At first it may leave the choice to the app.
+    """
     await socket.accept()
     queue: asyncio.Queue[dict] = asyncio.Queue()
-    events.queues.add(queue)
-    service.scanner.set_app_is_open(True)
+
+    async def show(folder: str) -> None:
+        events.queues[queue] = folder
+        service.viewed = set(events.queues.values())
+        await asyncio.to_thread(service.emit_photos)
 
     async def messages() -> AsyncIterator[dict]:
         yield {**service.settings_state(), "label": FOLDER_LABEL}
         yield service.scanner_state()
-        yield await asyncio.to_thread(service.photos_state)
         while True:
             yield await queue.get()
 
+    service.scanner.set_app_is_open(True)
     try:
-        await _send_all(socket, messages())
+        await show(service.destination if folder is None else folder)
+        await _send_all(socket, messages(), show)
     finally:
-        events.queues.discard(queue)
+        events.queues.pop(queue, None)
+        service.viewed = set(events.queues.values())
         service.scanner.set_app_is_open(bool(events.queues))
 
 
-async def _send_all(socket: WebSocket, messages: AsyncIterator[dict | list]) -> None:
-    """Send everything that comes until the browser closes the connection."""
+async def _send_all(
+    socket: WebSocket,
+    messages: AsyncIterator[dict | list],
+    on_text: Callable[[str], Awaitable[None]] | None = None,
+) -> None:
+    """Send everything that comes until the browser closes the connection.
+
+    ``on_text`` gets what the browser sends.
+    """
 
     async def send() -> None:
         async for message in messages:
@@ -194,7 +231,9 @@ async def _send_all(socket: WebSocket, messages: AsyncIterator[dict | list]) -> 
     sender = asyncio.create_task(send())
     try:
         while True:
-            await socket.receive_text()
+            text = await socket.receive_text()
+            if on_text:
+                await on_text(text)
     except WebSocketDisconnect:
         pass
     finally:
@@ -247,9 +286,20 @@ def _put_scanner_settings(body: ScannerSettings) -> dict:
     return service.settings_state()
 
 
+@app.put("/api/folder", status_code=204)
+def _put_folder(body: FolderBody) -> None:
+    """Where new scans go to."""
+    service.scan_to(body.folder)
+
+
+@app.post("/api/folders")
+def _post_folder(body: NewFolderBody) -> dict:
+    return {"folder": service.new_folder(body.folder, body.name)}
+
+
 @app.post("/api/scans", status_code=202)
 def _post_scan(body: ScanBody) -> None:
-    service.request(ScanRequest(body.kind, body.photo, body.replace))
+    service.request(ScanRequest(body.kind, body.photo, body.replace, body.folder))
 
 
 @app.put("/api/scans/note", status_code=204)
@@ -289,7 +339,10 @@ def _put_setup(body: SetupBody) -> None:
     service.finish_setup(body.streaks)
 
 
-@app.patch("/api/photos/{name}")
+# The names of photos and files begin with their folder, like "Oma/Album 1/foto-0001".
+
+
+@app.patch("/api/photos/{name:path}")
 def _patch_photo(name: str, body: PhotoBody) -> dict:
     new_name = service.update_photo(name, body.name, body.note, body.taken, body.tags)
     return {"name": new_name}
@@ -310,7 +363,8 @@ def _get_download(name: Annotated[list[str], Query()]) -> Response:
         if not file:
             raise HTTPException(404)
         return Response(file[1], media_type="image/jpeg", headers=_attachment(file[0]))
-    title = Path(service.settings.folder).name or Path(FOLDER_LABEL).name or "photos"
+    base = Path(service.settings.folder).name or Path(FOLDER_LABEL).name or "photos"
+    title = title_of(folder_of(name[0])) or base
     content = zip_file(files)
     return StreamingResponse(content, 200, _attachment(f"{title}.zip"), "application/zip")
 
@@ -319,7 +373,7 @@ def _attachment(name: str) -> dict[str, str]:
     return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
 
 
-@app.post("/api/photos/{name}/turn", status_code=202)
+@app.post("/api/photos/{name:path}/turn", status_code=202)
 def _post_turn(name: str, body: TurnBody) -> None:
     service.turn(name, body.degrees, body.file)
 
@@ -334,7 +388,7 @@ def _post_delete(body: NamesBody) -> None:
     service.delete_photos(body.names)
 
 
-@app.post("/api/undo/{key}", status_code=202)
+@app.post("/api/undo/{key:path}", status_code=202)
 def _post_undo(key: str) -> None:
     service.undo(key)
 
@@ -344,33 +398,33 @@ def _post_merge(body: MergeBody) -> None:
     service.merge(body.names)
 
 
-@app.post("/api/photos/{name}/split", status_code=202)
+@app.post("/api/photos/{name:path}/split", status_code=202)
 def _post_split(name: str, body: SplitBody) -> None:
     service.split(name, body.file)
 
 
-@app.put("/api/photos/{name}/turn/confirmed", status_code=204)
+@app.put("/api/photos/{name:path}/turn/confirmed", status_code=204)
 def _put_confirmed(name: str) -> None:
     service.confirm_turn(name)
 
 
-@app.post("/api/photos/{name}/separate", status_code=202)
+@app.post("/api/photos/{name:path}/separate", status_code=202)
 def _post_separate(name: str, body: SplitBody) -> None:
     service.separate(name, body.file)
 
 
-@app.put("/api/photos/{name}/edit", status_code=202)
+@app.put("/api/photos/{name:path}/edit", status_code=202)
 def _put_edit(name: str, body: EditBody) -> None:
     service.edit(name, body.turn, body.angle, body.crop_mm)
 
 
-@app.get("/api/photos/{name}/freshen")
+@app.get("/api/photos/{name:path}/freshen")
 def _get_freshen(name: str) -> dict:
     """The settings that suit the photo."""
     return service.plain(name).suggested()
 
 
-@app.get("/api/photos/{name}/freshen.jpg")
+@app.get("/api/photos/{name:path}/freshen.jpg")
 def _get_freshened(name: str, look: Annotated[LookBody, Query()]) -> Response:
     """What the master would look like."""
     picture = service.plain(name).picture(look.model_dump(exclude_none=True))
@@ -382,30 +436,31 @@ def _put_freshen(body: FreshenBody) -> None:
     service.freshen(body.names, body.look.model_dump(exclude_none=True))
 
 
-@app.get("/api/photos/{name}/spot")
+@app.get("/api/photos/{name:path}/spot")
 def _get_spot(name: str, x: Share, y: Share, size: Share) -> dict:
     """The colour at a place of the master, without freshening up."""
     return {"spot": service.spot(name, x, y, size)}
 
 
-@app.delete("/api/photos/{name}/suggested/{day}", status_code=204)
+@app.delete("/api/photos/{name:path}/suggested/{day}", status_code=204)
 def _delete_suggested(name: str, day: str) -> None:
     service.dismiss_date(name, day)
 
 
-@app.delete("/api/photos/{name}/files/{file}", status_code=204)
+@app.delete("/api/photos/{name:path}/files/{file}", status_code=204)
 def _delete_file(name: str, file: str) -> None:
     service.delete_file(name, file)
 
 
 def _path(file: str) -> Path:
     path = service.library.folder / file
-    if path.parent != service.library.folder or file.startswith(".") or not path.is_file():
+    is_hidden = title_of(file).startswith(".")
+    if is_hidden or not service.library.is_folder(folder_of(file)) or not path.is_file():
         raise HTTPException(404)
     return path
 
 
-@app.get("/api/files/{file}/preview.jpg")
+@app.get("/api/files/{file:path}/preview.jpg")
 def _get_preview(file: str, size: int = SMALL) -> Response:
     """Answers at once. If there is no preview yet, an event tells when to ask again."""
     if size not in (SMALL, LARGE):
@@ -426,13 +481,13 @@ def _get_pending(scan: int) -> Response:
     return Response(service.previews.get(path, SMALL), media_type="image/jpeg", headers=FOREVER)
 
 
-@app.get("/api/files/{file}/full.jpg")
+@app.get("/api/files/{file:path}/full.jpg")
 def _get_full(file: str) -> Response:
     data = images.full_size(images.read(_path(file)))
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
-@app.get("/api/files/{file}")
+@app.get("/api/files/{file:path}")
 def _get_file(file: str) -> Response:
     path = _path(file)
     if path.suffix == ".xmp":

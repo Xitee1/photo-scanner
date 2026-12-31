@@ -519,7 +519,7 @@ def test_undo_deleting_photos(app):
     assert app._next_name() == "foto-0001"
     app.undo(last_undo(app))
     assert files(app) == before
-    assert not list(app.library.trash.folder.iterdir())
+    assert not list((app.library.folder / ".trash").iterdir())
     with pytest.raises(RequestError, match="cannot_undo"):
         app.undo(last_undo(app))
     with pytest.raises(RequestError, match="cannot_undo"):
@@ -968,7 +968,7 @@ def test_old_trash_is_erased(app):
     add_photos(app, "a", "b")
     app.delete_photos(["a"])
     app.delete_photos(["b"])
-    folder = app.library.trash.folder
+    folder = app.library.folder / ".trash"
     old, new = sorted(folder.iterdir())
     long_ago = datetime.now() - timedelta(days=7, hours=1)
     old.rename(folder / long_ago.strftime("%Y%m%d-%H%M%S-%f"))
