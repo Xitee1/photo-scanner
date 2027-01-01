@@ -3405,7 +3405,13 @@ class Service:
             crop: Automatic = {"angle": master["angle"], "crop_mm": master["crop_mm"]}
             automatic, geometry = master.get("automatic", crop), _geometry(crop)
         else:
-            self._hand_on(master, (path, small))
+            # A part lies as the whole scan did, so it stays turned the same way. Only the crop of
+            # somebody has to be found in it.
+            is_part = _capture(entry) in master.get("first", {}).get("parts", [])
+            if is_part and not master.get("edited"):
+                del master["first"]
+            else:
+                self._hand_on(master, (path, small))
             found = self._edges_of(name, scan, cut_border)
             automatic = _rounded(found)
             geometry = _geometry(master if master.get("edited") else automatic)
@@ -6137,7 +6143,8 @@ class Service:
         }
         if "first" in sidecar["master"] and "first" not in before:
             place = trash.file(key, path.name).relative_to(path.parent)
-            sidecar["master"]["first"]["file"] = str(place)
+            captures = [_capture(part.entry) for part in parts if "scanned" in part.entry]
+            sidecar["master"]["first"] |= {"file": str(place), "parts": captures}
         details["master_now"] = sidecar["master"]
         sidecars, new, places = {name: sidecar}, [], []
         for part in parts:

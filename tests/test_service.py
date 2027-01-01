@@ -2222,6 +2222,53 @@ def test_separates_the_only_scan(app):
     assert other["taken"] == "1965" and len(other["scans"]) == 1
 
 
+@pytest.mark.parametrize("is_edited", [False, True])
+def test_a_part_is_not_compared_with_the_whole_scan_again(app, monkeypatch, is_edited):
+    """It lies the same way. Only a crop of somebody has to be found in it."""
+    upper, lower = draw_photo(70, 50), draw_photo(seed=7)
+    save_together(app, "foto-0001", (upper, 80, 60, 0), (lower, 80, 60 + 48 + 2, 1), turn=0)
+    app._ask_rebuild("foto-0001")
+    wait(app)
+    app.turn("foto-0001", 90)  # the app would not find out that it has to be turned
+    wait(app)
+    if is_edited:
+        left, top, width, height = state(app)["master"]["crop_mm"]
+        app.edit("foto-0001", 90, 0.0, [left + 1, top + 1, width - 2, 40])
+        wait(app)
+    compared, hand_on = [], app._hand_on
+    monkeypatch.setattr(app, "_hand_on", lambda *args: (compared.append(args), hand_on(*args)))
+
+    def separate() -> dict[str, bytes]:
+        [entry] = photos(app)["foto-0001"]["scans"]
+        app.separate("foto-0001", entry["file"])
+        wait(app)
+        assert photos(app)["foto-0001"]["master"]["turn"] == 90
+        return {name: data for name, data in files(app).items() if name.endswith(".tif")}
+
+    found = separate()
+    assert len([master for master, _ in compared if "crop_mm" in master]) == is_edited
+    app.undo(last_undo(app))
+    wait(app)
+    # The same as if it was compared.
+    replace_by_parts = app._replace_by_parts
+
+    def forget(name: str, path: Path, read: tuple, parts: list, options: dict) -> str:
+        with monkeypatch.context() as patch:
+            put = app._put_sidecar
+
+            def put_without(change: object, photo: object, sidecar: dict, **more: object) -> None:
+                sidecar.get("master", {}).get("first", {}).pop("parts", None)
+                put(change, photo, sidecar, **more)
+
+            patch.setattr(app, "_put_sidecar", put_without)
+            return replace_by_parts(name, path, read, parts, options)
+
+    monkeypatch.setattr(app, "_replace_by_parts", forget)
+    compared.clear()
+    assert separate() == found
+    assert len([master for master, _ in compared if "crop_mm" in master]) == 1
+
+
 def test_the_upper_photo_keeps_the_name(app):
     upper, larger = draw_photo(seed=7), draw_photo(70, 50)
     save_together(app, "foto-0001", (upper, 80, 58, 0), (larger, 80, 58 + 48 + 2, 0), turn=0)

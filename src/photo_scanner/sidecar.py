@@ -8,7 +8,7 @@ import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from lxml import etree
 from pydantic import TypeAdapter, ValidationError
@@ -63,6 +63,7 @@ class Reference(TypedDict):
 
     file: str  # from the folder of the photos
     entry: "ScanEntry"
+    parts: NotRequired[list[str]]  # captures of scans that were cut out of it and lie the same way
 
 
 class Cropped(TypedDict, total=False):
