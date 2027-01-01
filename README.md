@@ -248,6 +248,10 @@ programs add to it are kept.
   Document feeders and film units are not supported.
 - **Network scanners** that are off stay in the list and can be used as soon as they answer.
 - **Previews** are kept in `config/previews`, up to 2 GB. You can delete them at any time.
+- **Copies of the last raw scans** are kept in `config/raws`, up to 20 GB, because nearly everything is
+  calculated from them and a network drive is slow. The files in your folder stay the originals, a
+  copy is only used if it belongs to exactly this file. Those of photos that are ticked off go first,
+  and 10 GB of the disk stay free.
 - **Small pictures for freshening up** are kept in `config/freshen`, about 10 MB for every photo that
   is not ticked off. The app makes them by itself while nothing else is to be done. 3 GB of the disk
   stay free.

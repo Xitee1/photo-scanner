@@ -53,6 +53,7 @@ from photo_scanner.changes import (
     staging,
     time_for,
 )
+from photo_scanner.copies import Copies
 from photo_scanner.discovery import Search
 from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
@@ -854,6 +855,8 @@ class Service:
         self._cropped: dict[str, dict[str, tuple[tuple, dict]]] = {}
         self._detected: dict[str, Automatic] = {}  # shown in the editor, by photos
         self._left: dict[str, tuple[str, str]] = {}  # photos and those that came from their scans
+        self._copies = Copies(settings.CONFIG_DIR / "raws")
+        self.library.trash.on_erased = self._copies.erased
         self._plains = Plains(settings.CONFIG_DIR / "freshen")
         self._plain_lock = threading.Lock()
         self._plain_due = 0.0  # when it is looked again for photos without a small version
@@ -2488,16 +2491,19 @@ class Service:
         pictures: Pictures | None = None,
         *,
         is_checked: bool = False,
+        is_raw: bool = False,
     ) -> Path:
         """Write a file next to its place, which only has to be moved there in the end.
 
         ``pictures`` are the previews if there are some already. With ``is_checked`` it is read
-        again, because another file goes away for it.
+        again, because another file goes away for it. Of a raw scan there is a copy then, which
+        has to be settled.
         """
         self._check_place(path)
         temporary = staging(path.parent, path.suffix)
         with self._staged([temporary]):
-            images.write(temporary, image, dpi, self._format(path))
+            write = self._copies.write if is_raw else images.write
+            write(temporary, image, dpi, self._format(path))
             own(temporary)
             if is_checked:
                 changes.read_from_drive(temporary)
@@ -2554,6 +2560,8 @@ class Service:
                     digest.update(part)
             if digest.hexdigest() != scan.entry["original"]:
                 raise OSError(f"{path.name} was not written correctly")
+            if scan.kind != "note":
+                self._copies.stage(temporary, self._shelf.source(scan))
         self._add_preview(path, temporary, pictures)
         return temporary
 
@@ -2936,6 +2944,8 @@ class Service:
 
     def _keep(self, scan: Unsaved) -> bool:
         """Put it on the disk of the computer. Without that it stays in the memory."""
+        if not scan.is_kept:
+            self._copies.make_way(scan.image.nbytes)
         try:
             self._shelf.put(scan)
         except OSError as error:
@@ -2986,7 +2996,8 @@ class Service:
             temporary = self._prepare_original(path, scan, pictures)
         else:
             image = images.to_bits(scan.image, entry["depth"])
-            temporary = self._prepare_file(path, image, tuple(entry["dpi"]), pictures)
+            dpi = tuple(entry["dpi"])
+            temporary = self._prepare_file(path, image, dpi, pictures, is_raw=True)
         with self._lock, self._staged([temporary]):
             photo = self.library.photo(name)
             sidecar = self.library.read_sidecar(photo)
@@ -3023,6 +3034,7 @@ class Service:
                 with contextlib.suppress(OSError):
                     self.previews.moved(path, place)
             self._changes[name] += 1  # a master that is being made is not right any more
+            self._copies.settle(temporary, place, _capture(entry))
         return lambda: self._ask_rebuild(name)
 
     @contextlib.contextmanager
@@ -3031,10 +3043,12 @@ class Service:
         try:
             yield
         except Unsettled:  # nobody knows yet where they are
+            self._copies.forget(*files)
             raise
         except Exception:
             for file in files:
                 forget_staging(file)
+            self._copies.forget(*files)
             raise
 
     def _free_place(self, path: Path) -> Path:
@@ -3230,27 +3244,30 @@ class Service:
         log.info("edges of %s: %s, angle %.2f, %s", name, found.edges, found.angle, doubt)
         return found
 
-    @staticmethod
-    def _read_scan(path: Path, entry: ScanEntry | None) -> np.ndarray:
-        """A scan or note as it is shown."""
-        image = images.read(path)
+    def _read_scan(self, path: Path, entry: ScanEntry | None) -> np.ndarray:
+        """A scan as it is shown."""
+        image = self._copies.read(path, _capture({"file": path.name, **(entry or {})}))
         return camera.shown(image, entry) if entry and "view" in entry else image
 
     def picture(self, path: Path, *, is_turned: bool = True) -> np.ndarray:
         """Any file as it is shown. Without ``is_turned`` that of a camera is as it lay there."""
-        entry = self._entry_of(path)
+        entry, is_raw = self._entry_of(path)
         if entry and not is_turned:
             entry = {**entry, "turn": 0}
-        return self._read_scan(path, entry)
+        if is_raw:
+            return self._read_scan(path, entry)
+        image = images.read(path)
+        return camera.shown(image, entry) if entry and "view" in entry else image
 
-    def _entry_of(self, path: Path) -> ScanEntry | None:
-        """What the sidecar says about a scan or note."""
+    def _entry_of(self, path: Path) -> tuple[ScanEntry | None, bool]:
+        """What the sidecar says about a scan or note, and whether it is a scan."""
         folder = self.library.trash.folder_of(path)
         for data in filter(None, self.library.look(folder).sidecars.values()):
-            for entry in [*data.get("scans", []), *data.get("note_scans", [])]:
-                if entry["file"] == path.name:
-                    return entry
-        return None
+            for key in ("scans", "note_scans"):
+                for entry in data.get(key, []):
+                    if entry["file"] == path.name:
+                        return entry, key == "scans"
+        return None, False
 
     def _prepare(self, image: np.ndarray, entry: dict, streaks: bool, light: bool) -> Scan:
         if "view" in entry:
@@ -3305,6 +3322,7 @@ class Service:
         while True:
             attempt = copy.deepcopy(sidecar)  # nothing of an attempt that fails may stay
             if new:
+                self._copies.forget(*new.files.values())
                 new.forget()
             combined = self._combine_others(name, attempt, new, check, without)
             if isinstance(combined, Combined):
@@ -3565,6 +3583,7 @@ class Service:
                         judge()
                 return
             except Exception as error:
+                self._copies.forget(*new.files.values())
                 if not isinstance(error, Unsettled):  # nobody knows yet where they are
                     new.forget()
                 self._plains.forget(new.plain)
@@ -3671,6 +3690,10 @@ class Service:
                 self._changes[name] += 1
                 raise _Changed from error
             self._deletions.pop(name, None)
+            for entry in sidecar["scans"]:
+                place = self.library.path(name, entry["file"])
+                if temporary := new.files.get(place):  # it was turned
+                    self._copies.settle(temporary, place, _capture(entry))
             made = replace(before, master=master_path)
             sizes = {path: infos.get(path, file)[0] for path, file in new.reads.items()}
             info = size_and_time(master_path)
@@ -3765,7 +3788,9 @@ class Service:
         dpi = scan.dpi[::-1] if turn % 180 else scan.dpi
         pictures = self.previews.make(scan.image, scan.dpi, -turn // 90)
         upright = np.rot90(scan.image, -turn // 90)
-        new.files[path] = self._prepare_file(path, upright, dpi, pictures, is_checked=True)
+        new.files[path] = self._prepare_file(
+            path, upright, dpi, pictures, is_checked=True, is_raw=True
+        )
         before, entry["turn"] = entry.get("turn", 0), turn
         is_across = (turn - before) % 180 != 0
         # Files of others may tell more than their picture.
@@ -4552,6 +4577,8 @@ class Service:
                 self._plains.drop(self._key_of(*one))
 
         list(at_once(drop, done))
+        for _, sidecar in changed:
+            self._copies.set_done(_captures(sidecar), sidecar.get("done", False))
         if len(done) < len(changed):
             self._plain_due = 0
 
@@ -5934,7 +5961,7 @@ class Service:
             if is_camera:  # each gets the whole file, and only what is shown of it differs
                 shutil.copyfile(path, temporary)
             else:
-                images.write(temporary, image, dpi, self._format(path))
+                self._copies.write(temporary, image, dpi, self._format(path))
             own(temporary)
             set_time(temporary)
         del scan, cuts, image  # the memory gets free
@@ -5955,15 +5982,14 @@ class Service:
                 return self._small(name, self._read_scan(other, entry), entry)
         return None
 
-    @staticmethod
     def _parts_of(
-        path: Path, scan: camera.Photographed, entry: ScanEntry, line: list[float] | None
+        self, path: Path, scan: camera.Photographed, entry: ScanEntry, line: list[float] | None
     ) -> list[tuple[np.ndarray, ScanEntry]]:
         """The same for a picture from a camera."""
         ends = _turned_line(line, entry.get("turn", 0)) if line else None
         kept = {key: entry[key] for key in (*RAW_DETAILS, *OF_CAMERA) if key in entry}
         entries = [kept | own for own in camera.apart(scan, entry, ends)]
-        file = images.read(path) if entries else None
+        file = self._copies.read(path, _capture(entry)) if entries else None
         return [(camera.shown(file, own), own) for own in entries]
 
     def _cut_apart(self, scan: Scan, entry: ScanEntry) -> list[tuple[np.ndarray, ScanEntry]]:
@@ -6144,6 +6170,10 @@ class Service:
                 change.add(part.file, own_path)
             for other, changed in sidecars.items():
                 self._put_sidecar(change, photos[other], changed)
+        for part, own_path in places:
+            self._copies.settle(
+                part.file, own_path, _capture({"file": own_path.name, **part.entry})
+            )
         if run and (whole := _capture(details["entry"])) in run:
             # They were on the glass instead of it, which stays there in case this is undone. The
             # next note still goes to the photo with the old name if it was the last one.

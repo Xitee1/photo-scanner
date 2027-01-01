@@ -168,6 +168,11 @@ def patiently(go_on: Callable[[], None]) -> Iterator[None]:
         del _patience.go_on
 
 
+def is_patient() -> bool:
+    """Whether this thread does something that nobody waits for."""
+    return hasattr(_patience, "go_on")
+
+
 def _source(path: Path) -> Path | BytesIO:
     if not (go_on := getattr(_patience, "go_on", None)):
         return path

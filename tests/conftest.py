@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from playwright.sync_api import sync_playwright
 
-from photo_scanner import images, service, workers
+from photo_scanner import copies, images, service, workers
 from photo_scanner.images import MM_PER_INCH
 from photo_scanner.processing import Scan
 
@@ -54,6 +54,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 def only_if(is_possible: object, reason: str) -> pytest.MarkDecorator:
     """Skips a test that is not possible here. With ALL_TESTS=1 it fails instead."""
     return pytest.mark.skipif(not is_possible and not os.environ.get("ALL_TESTS"), reason=reason)
+
+
+@pytest.fixture(autouse=True)
+def has_room_for_copies(monkeypatch) -> None:
+    """However full the disk of this computer is."""
+    monkeypatch.setattr(copies, "FREE", 0)
 
 
 def draw_photo(

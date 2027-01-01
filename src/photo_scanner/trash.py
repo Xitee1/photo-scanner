@@ -12,7 +12,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -83,6 +83,8 @@ class Trash:
     def __init__(self, base: Path) -> None:
         self._base = base  # of the folders with photos
         self._last = datetime.min  # when something was deleted
+        # Gets bytes and time of every file that is deleted forever
+        self.on_erased: Callable[[int, int], None] = lambda size, changed: None
 
     def _place(self, key: str) -> Path:
         """The folder of a deletion. Links could lead anywhere."""
@@ -297,6 +299,7 @@ class Trash:
         for name, file in deletion.files.items():
             if is_unchanged(self.file(key, name), *file):
                 erase(self.file(key, name))
+                self.on_erased(*file)
         for path in list(folder.iterdir()):
             forget_staging(path)
         erase(folder / _LIST)

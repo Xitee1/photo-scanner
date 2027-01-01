@@ -155,10 +155,9 @@ def test_a_scan_that_is_turned_is_only_kept_if_there_is_a_doubt(
         return then
 
     def read_again(one: Path) -> np.ndarray:
-        """The second time, after the new file was read."""
+        """The file itself is only read before it is replaced, otherwise there is a copy of it."""
         picture = read(one)
-        reads.append(one)
-        if before and one == path and reads.count(path) % 2 == 0:
+        if before and one == path:
             if doubt == "cannot be read again":
                 raise OSError("Input/output error")
             if doubt == "is read differently":
@@ -166,7 +165,6 @@ def test_a_scan_that_is_turned_is_only_kept_if_there_is_a_doubt(
                 picture[-1, -1, 0] ^= 1
         return picture
 
-    reads: list[Path] = []
     app._save_scan = save
     monkeypatch.setattr(images, "read", read_again)
     scan(app, "photo")
