@@ -317,6 +317,7 @@ def test_a_note_that_was_saved_first_keeps_the_name_for_its_photo(app, failing):
     again = crash(app)
     (photo,) = photos(again).values()
     assert (photo["name"], len(photo["scans"]), len(photo["notes"])) == ("foto-0001", 1, 1)
+    assert again.trash_state("") == []  # nobody has entered or deleted anything
     again._masters.close()
 
 

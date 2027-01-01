@@ -77,6 +77,14 @@ def test_only_what_somebody_has_entered_is_kept(app):
     assert "Rating" in path.read_text()
 
 
+@pytest.mark.parametrize("texts", [{}, {"note": "Oma"}, {"taken": ""}])
+def test_texts_that_wait_for_a_scan_are_kept(tmp_path, texts):
+    path = tmp_path / "a.tif.xmp"
+    waiting = [{"capture": "b"}, {"capture": "c", **texts}]
+    sidecar.write(path, {"untouched": True, "waiting": waiting})
+    assert sidecar.is_untouched(path, path.read_bytes()) == (not texts)
+
+
 def test_the_first_change_by_hand_ends_it(app):
     app.scanner.lay(draw_photo(), 2)
     scan(app, "photo")

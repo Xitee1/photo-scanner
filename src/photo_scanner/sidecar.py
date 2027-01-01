@@ -48,7 +48,8 @@ _PREFIXES = {
 }
 _EMPTY = f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF}"/></x:xmpmeta>'
 # What an untouched sidecar may have. Note, date and tags are in other entries.
-_FROM_APP = {"untouched", "master", "master_file", "master_digest", "scans", "note_scans"}
+_FROM_APP = {"untouched", "master", "master_file", "master_digest"}
+_FROM_APP |= {"scans", "note_scans", "waiting"}
 _LANGUAGE = "{http://www.w3.org/XML/1998/namespace}lang"
 
 
@@ -303,6 +304,9 @@ def is_untouched(path: Path, content: bytes) -> bool:
     values = {_to_key(entry.tag): entry.text for entry in block if _is_own(entry.tag)}
     if values.get("untouched") != "True" or not set(values) <= _FROM_APP:
         return False
+    waiting = block.iterfind(f"{_to_property('waiting')}/{_rdf('Seq')}/{_rdf('li')}/*")
+    if any(_to_key(entry.tag) != "capture" for entry in waiting if _is_own(entry.tag)):
+        return False  # texts that were entered for a scan without a file
     around, structure = (root, root[0], block), {_rdf("Seq"), _rdf("li")}
     return (
         all(_is_own(one.tag) or one.tag in structure for one in block.iterdescendants())
