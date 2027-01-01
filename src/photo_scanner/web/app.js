@@ -438,15 +438,15 @@ const photoPath = (name) => `photos/${encodeURIComponent(name)}`;
 /** One change after the other, so that an older one never wins. */
 let saving = Promise.resolve();
 const unsaved = []; // changes that the app does not have yet
-const savePhoto = (name, change, onError) => {
-  const entry = { name, change };
+const savePhoto = (name, change, onError, seen = isWaiting(name) ? '' : partsIn(name)) => {
+  const entry = { name, change, seen };
   if (isWaiting(name)) {
     entry.was = firstTexts.get(name) ?? textsOf(server.waiting.find((photo) => photo.name === name));
     firstTexts.set(name, { ...entry.was, ...change });
   }
   unsaved.push(entry);
   const known = entered.get(nameNow(name)) ?? { open: 0 };
-  known.open += 1;
+  Object.assign(known, { open: known.open + 1, seen });
   for (const key of ['note', 'tags']) if (key in change) known[key] = change[key];
   if (namedPhotos.has(name) && 'note' in change) {
     const photo = server.photos.find((other) => other.name === nameNow(name));
@@ -483,11 +483,16 @@ const savePhoto = (name, change, onError) => {
  */
 const entered = new Map();
 function showEntered() {
-  for (const [name, { open, ...change }] of entered) {
+  for (const [name, { open, seen = '', ...change }] of entered) {
     const photo = allPhotos().find((other) => other.name === name);
-    if (photo) Object.assign(photo, change);
+    if (seen !== partsIn(name)) entered.delete(name); // only the app knows what becomes of both
+    else if (photo) Object.assign(photo, change);
   }
 }
+
+/** The parts of separated scans whose texts a photo has got. Others may come while somebody types. */
+const partsIn = (name) =>
+  Object.keys(server.returned ?? {}).filter((part) => server.returned[part] === name).join(' ');
 
 /**
  * Photos that get another name, by the one until now. Whatever is not sent yet belongs to the same
@@ -687,7 +692,7 @@ async function sendChange(entry, onError) {
     };
     const saved = isWaiting(name)
       ? await sendWaiting(entry, refused)
-      : await api('PATCH', photoPath(name), change, refused);
+      : await api('PATCH', photoPath(name), { ...change, seen: entry.seen }, refused);
     if (saved && change.name) followRename(name, saved.name);
     else if (saved) renames.delete(name); // it still has this name
     if (saved !== undefined || isRefused) {
@@ -2790,7 +2795,8 @@ function details(photo) {
   const files = `<div class="heading">${t('files')}</div>
     ${master ? row(master, 'image') : ''}${scans.map((scan) => row(scan, 'image')).join('')}
     ${notes.map((note) => row(note, 'note')).join('')}`;
-  return `<div class="details" data-scroll="details" data-of="${escape(photo.name)}">
+  return `<div class="details" data-scroll="details" data-of="${escape(photo.name)}"
+      data-seen="${partsIn(photo.name)}">
     <header>${t('details')}<span class="spacer"></span><span class="saved" role="status" data-saved></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${unsent ? troubleBox(escape(unsent)) : ''}
@@ -5459,14 +5465,14 @@ document.addEventListener('change', async ({ target }) => {
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
     // What was typed before the photo had its name is not all that this photo has.
-    const shown = target.closest('.details')?.dataset.of;
+    const { of: shown, seen } = target.closest('.details')?.dataset ?? {};
     const photo = isWaiting(shown) ? shown : view.photo;
     delete view.wrong[name];
     if (name === 'name' && !hasName(name, value)) return render();
     await savePhoto(photo, { [name]: value.trim() }, (reason, photo) => {
       if (view.photo === nameNow(photo) && CHECKED.includes(name)) refuse(name, value)(reason);
       else showMessage(reason, { isError: true });
-    });
+    }, seen);
     $('#main').source = null;
   }
   render();

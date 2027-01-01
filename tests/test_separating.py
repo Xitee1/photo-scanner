@@ -3,11 +3,12 @@
 import contextlib
 import re
 import threading
+from collections.abc import Callable
 from itertools import count
 
 import numpy as np
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Route, expect
 
 from photo_scanner import images
 from photo_scanner.changes import staging
@@ -24,10 +25,12 @@ from tests.test_service import (
     draw_photo,
     files,
     last_undo,
+    lay_together,
     looks_like,
     photos,
     pictures,
     save_together,
+    scan,
     troubles,
     wait,
 )
@@ -103,7 +106,7 @@ def test_both_photos_are_seen_before_they_have_files(app, gate, monkeypatch, by_
     wait(app)
     now = app.photos_state()
     first, other = now["photos"]
-    assert not now["pending"] and not now["returned"] and not any(app._shelf.versions())
+    assert not now["pending"] and not any(app._shelf.versions())
     assert (first["note"], first["taken"], first["tags"]) == ("Oma", "1961", ["Ulm"])
     assert (other["note"], other["taken"], other["tags"]) == ("Opa", "1965", ["Bonn"])
     assert [len(one["notes"]) for one in (first, other)] == [1, 1]
@@ -270,6 +273,140 @@ def test_nothing_is_lost_wherever_the_app_ends(app, monkeypatch):
     app._masters.close()
 
 
+def copy_into_folder(app: Service) -> None:
+    """A scan with two photos and its master, of which no sidecar tells anything."""
+    save_together(app, "foto-0001", (UPPER, 80, 60, 0), (LOWER, 80, 111, 0), turn=0)
+    folder = app.library.folder
+    images.write(folder / "foto-0001.tif", np.zeros((9, 9, 3), np.uint8), None, "tiff")
+    for path in folder.glob("*.xmp"):
+        path.unlink()
+
+
+@pytest.mark.parametrize("is_copied", [False, True])
+@pytest.mark.parametrize("how", ["restart", "failure"])
+def test_what_came_for_a_part_goes_to_the_old_photo(app, gate, monkeypatch, how, is_copied):
+    """Also a note that the scanner was still reading when the scan could not be cut."""
+    copy_into_folder(app) if is_copied else lay(app)
+    gate.hold(monkeypatch, app, "_write_parts")
+    monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    app.describe_scan(capture, "", "Opa", "1965", ["Bonn"])
+    reading, go_on = threading.Event(), threading.Event()
+    if how == "failure":
+        app.scanner.on_line = lambda: (reading.set(), go_on.wait(60))
+    app.request(Request("note", capture=capture))
+    if how == "failure":
+        assert reading.wait(60)
+        gate.open()
+        until(lambda: not photos(app)["foto-0001"]["separating"], "it goes on")
+        go_on.set()
+        wait(app)
+    else:
+        until(lambda: app.scanner_state()["phase"] == "idle", app.scanner_state)
+        app._recognising.submit(lambda: None).result(60)
+        assert len(app._shelf.versions()) == 2  # the part and its note
+        app = crash(app)
+    (photo,) = photos(app).values()
+    assert (photo["note"], photo["taken"], photo["tags"]) == ("Opa", "1965", ["Bonn"])
+    assert (len(photo["scans"]), len(photo["notes"])) == (1, 1)
+    assert not app.photos_state()["pending"] and not app._shelf.versions()
+    app._masters.close()
+
+
+@pytest.mark.parametrize("how", ["restart", "failure"])
+def test_texts_come_back_to_a_scan_without_an_entry(app, gate, monkeypatch, how):
+    """It was copied into the folder, so only the name of its file tells which one it is."""
+    copy_into_folder(app)
+    gate.hold(monkeypatch, app, "_write_parts")
+    monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    app.describe_scan(capture, "", "Opa", "1965", ["Bonn"])
+    if how == "failure":
+        gate.open()
+        wait(app)
+        app.describe_scan(capture, "", "Opa Ernst", was={"note": "Opa"})  # was typed all the time
+    else:
+        app = crash(app)
+    (photo,) = photos(app).values()
+    note = "Opa Ernst" if how == "failure" else "Opa"
+    assert (photo["note"], photo["taken"], photo["tags"]) == (note, "1965", ["Bonn"])
+    assert not app._shelf.versions()
+    app._masters.close()
+
+
+def test_a_date_that_comes_late_replaces_no_other(app, monkeypatch):
+    """The field was only left when the scan could not be cut."""
+    lay(app)
+    app.update_photo("foto-0001", None, "Oma", "1961")
+    monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    wait(app)
+    app.describe_scan(capture, "", taken="1965", was={})
+    assert texts(app) == ("Oma\n1965", "1961")
+    app.describe_scan(capture, "", taken="1966", was={"taken": "1965"})
+    assert texts(app) == ("Oma\n1966", "1961")
+    app.describe_scan(capture, "", "Oma", "1961")  # the same as in the old photo
+    assert texts(app) == ("Oma", "1961")
+    app.describe_scan(capture, "", "Ida", "1962")
+    assert texts(app) == ("Oma\n1962\nIda", "1961")
+
+
+@pytest.mark.parametrize("is_saved", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_late_changes_can_be_sent_twice(app, monkeypatch, fails, is_saved):
+    """Either the answer was lost, or the first one could not be saved."""
+    lay(app)
+    app.update_photo("foto-0001", None, "Ulm\n1961", "1961")
+    if fails:
+        monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    app.describe_scan(capture, "", "Opa", "1965", ["Bonn"])
+    wait(app)
+    save = app._save_texts
+
+    def twice(change: Callable[[], None]) -> tuple[str, str]:
+        monkeypatch.setattr(app, "_save_texts", save if is_saved else broken)
+        with contextlib.suppress(OSError):
+            change()
+        monkeypatch.setattr(app, "_save_texts", save)
+        change()
+        return texts(app, "foto-0001" if fails else "foto-0002")
+
+    before, day = ("Ulm\n1961\n1965\n", "1961") if fails else ("", "1965")
+    assert twice(lambda: app.describe_scan(capture, "", "Opa\nIda")) == (f"{before}Opa\nIda", day)
+    assert twice(lambda: app.describe_scan(capture, "", "Ida")) == (f"{before}Ida", day)
+    assert twice(lambda: app.describe_scan(capture, "", tags=[])) == (f"{before}Ida", day)
+    if fails:  # somebody was still typing for the old photo
+        late = {"seen": ""}
+        found = twice(lambda: app.update_photo("foto-0001", None, "Ulm", **late))
+        assert found == ("Ulm\n1965\nIda", "1961")
+        found = twice(lambda: app.update_photo("foto-0001", None, None, "1965", **late))
+        assert found == ("Ulm\nIda", "1965")
+        found = twice(lambda: app.update_photo("foto-0001", None, None, "1962", ["Ulla"], **late))
+        assert found == ("Ulm\n1965\nIda", "1962")
+        assert photos(app)["foto-0001"]["tags"] == ["Ulla"]
+
+
+def texts(app: Service, name: str = "foto-0001") -> tuple[str, str]:
+    photo = photos(app)[name]
+    return photo["note"], photo["taken"]
+
+
+def test_a_known_photo_in_a_scan_keeps_its_date(app, gate, monkeypatch):
+    lay_together(app, (LOWER, 80, 60, 0))
+    scan(app, "photo")
+    app.update_photo("foto-0001", None, "Oma", "1961")
+    save_together(app, "foto-0002", (UPPER, 80, 60, 0), (LOWER, 80, 111, 0), turn=0)
+    gate.hold(monkeypatch, app, "_write_parts")
+    app.separate("foto-0002", "foto-0002-1.tif")
+    until(lambda: app.photos_state()["pending"], lambda: app.events)
+    app.describe_scan(app.photos_state()["pending"][0]["capture"], "", "Opa", "1965")
+    gate.open()
+    wait(app)
+    assert [len(photo["scans"]) for photo in photos(app).values()] == [2, 1]
+    assert texts(app) == ("Oma\n1965\nOpa", "1961")
+
+
 def test_undo_brings_the_scan_back(app, gate, monkeypatch):
     lay(app)
     before = files(app)
@@ -279,6 +416,91 @@ def test_undo_brings_the_scan_back(app, gate, monkeypatch):
     wait(app)
     assert set(files(app)) == set(before)
     assert files(app)["foto-0001-1.tif"] == before["foto-0001-1.tif"]
+
+
+@only_if(CHROMIUM, "Chromium is not installed")
+def test_typing_replaces_nothing_that_came_meanwhile(app, page, gate, monkeypatch):
+    """Somebody still types for the first photo when it gets the texts of the second one."""
+    lay(app)
+    gate.hold(monkeypatch, app, "_write_parts")
+    monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    app.describe_scan(capture, "", "Opa", "1965", ["Bonn"])
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Details").click()
+    note, taken = page.locator("textarea[name=note]"), page.locator("input[name=taken]")
+    note.press_sequentially("Oma")
+    gate.open()
+    until(lambda: texts(app) == ("Opa", "1965"), lambda: texts(app))
+    expect(page.locator("#snackbar")).to_contain_text("foto-0001")  # the page knows it as well
+    expect(note).to_be_focused()
+    expect(note).to_have_value("Oma")
+    page.keyboard.press("Tab")
+    until(lambda: texts(app) == ("Oma\nOpa", "1965"), lambda: texts(app))
+    expect(note).to_have_value("Oma\nOpa")
+    note.fill("Opa Ernst")  # everything can be seen now
+    page.keyboard.press("Tab")
+    until(lambda: texts(app) == ("Opa Ernst", "1965"), lambda: texts(app))
+
+    taken.fill("")
+    page.keyboard.press("Tab")
+    until(lambda: texts(app) == ("Opa Ernst", ""), lambda: texts(app))
+
+
+@only_if(CHROMIUM, "Chromium is not installed")
+def test_a_change_that_is_sent_twice_counts_once(app, page):
+    """The first answer is lost. This photo never had anything to do with a separation."""
+    app.scanner.lay(UPPER, 0)
+    scan(app, "photo")
+    app.update_photo("foto-0001", None, "Ulm\n1961", "1961")
+    sent = []
+
+    def lose_the_first_answer(route: Route) -> None:
+        sent.append(route.request.post_data)
+        if len(sent) > 1:
+            return route.continue_()
+        assert route.fetch().ok  # the app has done it
+        route.abort()
+
+    page.route("**/api/photos/foto-0001", lose_the_first_answer)
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Details").click()
+    page.locator("input[name=taken]").fill("1965")
+    page.keyboard.press("Tab")
+    until(lambda: page.wait_for_timeout(50) or len(sent) == 2, lambda: sent)
+    page.wait_for_timeout(500)
+    assert sent[0] == sent[1] and texts(app) == ("Ulm\n1961", "1965")
+    note = page.locator("textarea[name=note]")
+    expect(note).to_have_value("Ulm\n1961")
+    note.fill("Bonn")
+    page.keyboard.press("Tab")
+    until(lambda: texts(app) == ("Bonn", "1965"), lambda: texts(app))
+
+
+@only_if(CHROMIUM, "Chromium is not installed")
+@pytest.mark.parametrize("fails", [False, True])
+def test_typing_goes_on_after_the_page_was_loaded_again(app, page, gate, monkeypatch, fails):
+    """The new page does not know what was entered in the one before."""
+    lay(app)
+    gate.hold(monkeypatch, app, "_write_parts")
+    if fails:
+        monkeypatch.setattr(app, "_replace_by_parts", broken)
+    capture = separate(app)
+    app.describe_scan(capture, "", "Opa", "1965", ["Bonn"])
+    page.reload()
+    page.locator(".item .open").first.click()
+    page.get_by_role("button", name="Details").click()
+    note = page.locator("textarea[name=note]")
+    expect(note).to_have_value("Opa")
+    note.press("End")
+    note.press_sequentially(" Ernst")
+    gate.open()
+    name = "foto-0001" if fails else "foto-0002"
+    until(lambda: name in photos(app) and not app.photos_state()["pending"], "it goes on")
+    wait(app)
+    page.keyboard.press("Tab")
+    until(lambda: texts(app, name) == ("Opa Ernst", "1965"), lambda: texts(app, name))
+    expect(note).to_have_value("Opa Ernst")
 
 
 @only_if(CHROMIUM, "Chromium is not installed")

@@ -530,6 +530,45 @@ def _enter(sidecar: Sidecar, texts: dict, before: dict) -> None:
         sidecar["tags"] = clean_tags([*kept, *texts["tags"]])
 
 
+@dataclass
+class Ended:
+    """A part of a scan that is not shown by itself any more, and what its photo has got from it."""
+
+    scan: str  # the capture that tells which photo this is
+    texts: dict = field(default_factory=dict)  # as they were entered last
+    note: str = ""
+    taken: str = ""
+    tags: list[str] = field(default_factory=list)
+
+    def take_out(self, sidecar: Sidecar) -> None:
+        before, found, after = f"\n{sidecar.get('note', '')}\n".rpartition(f"\n{self.note}\n")
+        if self.note and found:
+            sidecar["note"] = _joined(before.removeprefix("\n"), after.removesuffix("\n"))
+        if self.taken == sidecar.get("taken"):
+            _set_taken(sidecar, "")
+        sidecar["tags"] = [tag for tag in sidecar.get("tags", []) if tag not in self.tags]
+
+    def put_in(self, sidecar: Sidecar) -> None:
+        """Nothing is replaced. A photo has only one date, so another one goes to the note."""
+        day, known = self.texts.get("taken", ""), sidecar.get("note", "")
+        self.taken = "" if sidecar.get("taken") else day
+        if self.taken:
+            _set_taken(sidecar, day)
+        self.note = _joined(
+            day if day != sidecar.get("taken", "") else "", self.texts.get("note", "")
+        )
+        if f"\n{self.note}\n" in f"\n{known}\n":  # somebody has entered the same
+            self.note = ""
+        sidecar["note"] = _joined(known, self.note)
+        tags = sidecar.get("tags", [])
+        self.tags = [tag for tag in self.texts.get("tags", []) if tag not in tags]
+        sidecar["tags"] = clean_tags([*tags, *self.tags])
+
+
+def _joined(*lines: str) -> str:
+    return "\n".join(filter(None, lines))
+
+
 def _enter_texts(sidecar: Sidecar, scan: Unsaved) -> None:
     """Those that wait together with a scan. The sidecar tells which of them it has already, because
     they may have been changed there since."""
@@ -851,8 +890,7 @@ class Service:
         self._references: dict[str, Scan] = Kept(REFERENCES_KEPT, lambda scan: scan.image.nbytes)
         self._moving: set[str] = set()  # photos whose files are being changed by a job
         self._separations: dict[str, Separation] = {}  # by the photos of the scans
-        # Scans that could not be cut apart, by the captures of the parts that were shown
-        self._returned: dict[str, str] = {}
+        self._ended: dict[str, Ended] = {}  # by their captures
         # Deleting does not wait for the masters. Every change of the scans counts, and a master is
         # only saved if nothing has changed since it was begun.
         self._changes: Counter[str] = Counter()
@@ -1422,16 +1460,18 @@ class Service:
             }
 
     def _returned_in(self, view: View) -> dict[str, str]:
-        """The photos that got back what was entered for parts of their scans, by the captures of
-        these parts."""
-        if not self._returned:
-            return {}
-        names = {
-            capture: photo.name
-            for photo in view.photos.values()
-            for capture in _captures(self._data_of(photo, view.album) or {})
-        }
-        return {part: names[scan] for part, scan in self._returned.items() if scan in names}
+        """The photos that got what was entered for parts of scans, by the captures of these."""
+        names = self._by_captures(view) if self._ended else {}
+        return {part: names[one.scan] for part, one in self._ended.items() if one.scan in names}
+
+    def _by_captures(self, view: View) -> dict[str, str]:
+        """The names of the photos, also by scans that were copied into the folder."""
+        names = {}
+        for photo in view.photos.values():
+            captures = _captures(self._data_of(photo, view.album) or {})
+            files = [path.name for path in photo.scans.values()]
+            names |= dict.fromkeys([*captures, *files], photo.name)
+        return names
 
     def _view(self, folder: str, album: Album | None = None) -> View:
         album = album or self.library.look(folder)
@@ -1851,10 +1891,9 @@ class Service:
 
     def _photo_with(self, capture: str, folder: str) -> str:
         """The photo that a scan belongs to, whatever it is called."""
-        view, capture = self._view(folder), self._returned.get(capture, capture)
-        for photo in view.photos.values():
-            if capture in _captures(self._data_of(photo, view.album) or {}):
-                return photo.name
+        scan = self._ended[capture].scan if capture in self._ended else capture
+        if name := self._by_captures(self._view(folder)).get(scan):
+            return name
         raise RequestError("scan_gone")
 
     def _photos_with(self, captures: Iterable[str], folder: str) -> list[str]:
@@ -1878,7 +1917,9 @@ class Service:
                 if front.part_of and request.kind == "scan":  # it may not become a photo
                     name = self._photo_with(front.part_of, front.place)
                     raise RequestError("photo_busy", name=name)
-                return replace(request, after=front.version, others=(capture,))
+                # If it is given back, this belongs to the photo of the whole scan.
+                others = (capture, front.part_of) if front.part_of else (capture,)
+                return replace(request, after=front.version, others=others)
             request = replace(request, photo=self._photo_with(capture, self.destination))
         if not request.photo:
             view = self._view(self.destination)
@@ -4161,19 +4202,35 @@ class Service:
         note: str | None = None,
         taken: str | None = None,
         tags: list[str] | None = None,
+        seen: str | None = None,
     ) -> str:
-        """Returns the name, which is another one with a new title. The folder stays the same."""
+        """Returns the name, which is another one with a new title. The folder stays the same.
+
+        ``seen`` has the captures of the parts whose texts were shown in the photo when somebody
+        has begun to type. Those of others have come since, and are not replaced.
+        """
         new_name = inside(folder_of(name), new_title) if new_title else name
         photo = self._photo(name, describing=new_name == name)
         sidecar = self.library.read_sidecar(photo)
         before = _texts(sidecar)
         self._enter_waiting(photo, sidecar)
+        captures = self._captures_of(photo).values() if self._ended and seen is not None else ()
+        ended = self._ended.items()
+        late = {
+            capture: replace(part)  # it only counts once it is saved
+            for capture, part in ended
+            if part.scan in captures and capture not in seen
+        }
+        for part in late.values():
+            part.take_out(sidecar)
         if note is not None:
             sidecar["note"] = note
         if taken is not None:
             _set_taken(sidecar, self.parse_date(taken))
         if tags is not None:
             sidecar["tags"] = clean_tags(tags)
+        for part in late.values():
+            part.put_in(sidecar)
         if new_name != name:
             is_allowed = not settings.FORBIDDEN & set(new_title) and not new_title.startswith(".")
             if not is_allowed or not self.library.is_short(new_title):
@@ -4194,6 +4251,7 @@ class Service:
                 self._follow_plain(photo, sidecar, self._touch(photo, now))
         else:
             self._save_texts([(photo, sidecar, before)])
+        self._ended |= late
         self.emit_photos()
         return name
 
@@ -4224,16 +4282,25 @@ class Service:
                 scan.texts = before
                 raise RequestError("not_changed")
         else:
-            photo = self._photo(self._photo_with(capture, folder), describing=True)
-            sidecar = self.library.read_sidecar(photo)
-            known = _texts(sidecar)
-            self._enter_waiting(photo, sidecar)
-            before = dict(was or {})
+            self._describe_later(capture, folder, texts, dict(was or {}))
+        self.emit_photos()
+
+    def _describe_later(self, capture: str, folder: str, texts: dict, before: dict) -> None:
+        photo = self._photo(self._photo_with(capture, folder), describing=True)
+        sidecar = self.library.read_sidecar(photo)
+        known = _texts(sidecar)
+        self._enter_waiting(photo, sidecar)
+        if part := self._ended.get(capture):
+            part.take_out(sidecar)
+            part = replace(part, texts=part.texts | texts)
+            part.put_in(sidecar)
+        else:
             with contextlib.suppress(RequestError):  # it is as somebody has typed it
                 before["taken"] = self.parse_date(before.get("taken", ""))
             _enter(sidecar, texts, before)
-            self._save_texts([(photo, sidecar, known)])
-        self.emit_photos()
+        self._save_texts([(photo, sidecar, known)])
+        if part:
+            self._ended[capture] = part
 
     def _save_texts(
         self,
@@ -6263,42 +6330,26 @@ class Service:
     def _give_back(self, part: Unsaved) -> None:
         """The scan is still there as a whole, so its photo gets what was entered for a part."""
         capture = _capture(part.entry)
-        self._returned[capture] = part.part_of
+        ended = self._ended[capture] = Ended(part.part_of)
         try:
             self._check_open()
             self.library.changes.settle()
             self._check_album(f"{part.place}/")
-            photo = self._find_saved(part) if part.is_unsure or part.is_old else None
-            if photo:
-                del self._returned[capture]
-            else:
-                with contextlib.suppress(RequestError):  # somebody has deleted it since
-                    photo = self._photo_with(part.part_of, part.place)
-                if photo and part.texts:
-                    self._put_back_texts(self.library.photo(photo), part.texts)
+            if (part.is_unsure or part.is_old) and self._find_saved(part):
+                ended.scan = capture  # only the answer was lost
+            photo = self._photo_with(capture, part.place)
+            if part.texts:
+                self._describe_later(capture, part.place, part.texts, {})
         except (OSError, RequestError) as error:
             self._wait_with(part, error)
             return
         self._has_photo(part, photo)
 
-    def _put_back_texts(self, photo: Photo, texts: dict) -> None:
-        sidecar = self.library.read_sidecar(photo)
-        before, texts = _texts(sidecar), dict(texts)
-        self._enter_waiting(photo, sidecar)
-        if texts.get("taken") and sidecar.get("taken"):  # a photo has only one date
-            day = texts.pop("taken")
-            if day != sidecar["taken"]:
-                texts["note"] = "\n".join(filter(None, [day, texts.get("note")]))
-        _enter(sidecar, texts, {})
-        self._save_texts([(photo, sidecar, before)])
-
-    def _has_photo(self, part: Unsaved, photo: str | None) -> None:
+    def _has_photo(self, part: Unsaved, photo: str) -> None:
         """A part is not shown by itself any more. What was scanned for it can be saved now."""
-        self._shelf.remove(part)
         followers = [one for one in self._unassigned.values() if one.after == part.version]
-        for scan in followers:
-            scan.others = [part.part_of, _capture(part.entry)]
         self._belongs_to(part, photo)
+        self._shelf.remove(part)
         for scan in followers:
             self._start(self._recognising, self._recognise, scan)
 
@@ -6542,8 +6593,10 @@ class Service:
             part.entry["cut_from"] = _capture({"file": path.name, **details["entry"]})
             entry = {"file": own_path.name, **part.entry}
             sidecars[part.photo].setdefault("scans", []).append(entry)
-            if part.waiting and part.waiting.texts:
-                _enter_texts(sidecars[part.photo], part.waiting)
+            if part.waiting:
+                capture = _capture(part.entry)
+                self._ended[capture] = Ended(capture, part.waiting.texts)
+                self._ended[capture].put_in(sidecars[part.photo])
             places.append((part, own_path))
             info = part.file.stat()
             place = {key: part.entry.get(key) for key in PLACE}

@@ -88,6 +88,7 @@ class PhotoBody(BaseModel):
     note: str | None = None
     taken: str | None = None
     tags: list[str] | None = None
+    seen: str | None = None  # see Service.update_photo
 
 
 class EnteredBody(BaseModel):
@@ -691,7 +692,8 @@ def _put_setup(body: SetupBody) -> None:
 
 @app.patch("/api/photos/{name:path}")
 def _patch_photo(name: str, body: PhotoBody) -> dict:
-    new_name = service.update_photo(name, body.name, body.note, body.taken, body.tags)
+    texts = body.note, body.taken, body.tags
+    new_name = service.update_photo(name, body.name, *texts, body.seen)
     return {"name": new_name}
 
 
