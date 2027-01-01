@@ -1858,9 +1858,9 @@ const busyText = (photo, key = 'busy') => {
 };
 /** Over a photo, without any movement as long as it waits. */
 const photoBox = (photo, text) => busyBox(text, isQueued(photo) ? 'quiet' : '');
-/** The same on a tile. What the master will look like can be seen without anything over it. */
+/** The same on a tile. What the master will look like is not darkened there. */
 const tileBox = (photo, text) =>
-  isDraftShown(photo) ? busyBox('', `clear ${isQueued(photo) ? 'quiet' : ''}`) : photoBox(photo, text);
+  isDraftShown(photo) ? busyBox(text, `clear ${isQueued(photo) ? 'quiet' : ''}`) : photoBox(photo, text);
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;

@@ -1703,6 +1703,12 @@ body:has(#drop:not([hidden])) #snackbar {
   background: #0009;
   box-shadow: 0 0 0 1px #fff6;
 }
+.busy.clear span {
+  justify-self: center;
+  background: #000000a6;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
 .busy .progress:not(:last-child) {
   margin-bottom: 10px;
 }
