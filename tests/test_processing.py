@@ -1,3 +1,4 @@
+import threading
 from dataclasses import replace
 
 import cv2
@@ -426,3 +427,38 @@ def test_finds_all_clear_streaks(lines, areas):
     for one, other in zip(found, areas, strict=True):
         assert one == pytest.approx(other, abs=1)
         assert all((a == b) for a, b in zip(one, other, strict=True) if b in (0, 216))
+
+
+def test_several_processors_calculate_the_same(monkeypatch):
+    monkeypatch.setattr(processing, "TILE", 128)
+    monkeypatch.setattr(processing, "WIDE_TILE", 200)
+    scans = [place(draw_photo(), angle, seed=angle) for angle in (2, 181)]
+    geometry = processing.find_geometry(scans[0], True)
+    alignments = [None, processing.align(*scans)]
+    alone, _ = processing.build_master(scans, alignments, geometry)
+    threads, asked, real = set(), [], processing.images.resize
+
+    def resize(*args: object) -> np.ndarray:
+        threads.add(threading.get_ident())
+        return real(*args)
+
+    def count() -> int:
+        asked.append(1)
+        return 1 + len(asked) % 4  # it changes while it is calculated
+
+    monkeypatch.setattr(processing.images, "resize", resize)
+    with processing.on_cores(count):
+        together, _ = processing.build_master(scans, alignments, geometry)
+    assert np.array_equal(alone, together)
+    assert len(threads) > 1 and len(asked) > 10
+    threads.clear()
+    processing.build_master(scans, alignments, geometry)
+    assert threads == {threading.get_ident()}
+
+
+def test_a_part_that_fails_is_not_hidden():
+    def fail(y: int, x: int) -> None:
+        raise MemoryError
+
+    with processing.on_cores(lambda: 2), pytest.raises(MemoryError):
+        processing._for_all(fail, [(0, 0), (0, 1)])

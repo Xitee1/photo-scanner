@@ -2129,6 +2129,41 @@ def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
     assert seen[0]["version"] == state(app)["scans"][0]["version"]  # its file is the same
 
 
+def test_a_scan_leaves_only_one_processor_for_masters(app, monkeypatch):
+    monkeypatch.setattr(service, "CORES", 4)
+    monkeypatch.setattr(service, "free_memory", lambda: 10**10)
+    used, make = [], app._make_master
+
+    def look(*args: object) -> Callable:
+        used.append(processing._cores.count())
+        for phase in ("scanning", "idle"):
+            with monkeypatch.context() as patch:
+                patch.setattr(app, "_status", {"phase": phase})
+                used.append(processing._cores.count())
+        return make(*args)
+
+    monkeypatch.setattr(app, "_make_master", look)
+    app.scanner.lay(draw_photo(), 1)
+    scan(app, "photo")
+    assert used == [4, 1, 4] and app._free_cores() == 4
+    with app._masters.room(0):
+        assert app._free_cores() == 4
+        with app._masters.room(0):
+            assert app._free_cores() == 2
+    monkeypatch.setattr(service, "free_memory", lambda: 700_000_000)
+    assert app._free_cores() == 2
+    found, plain = [], app._make_plain
+
+    def nobody_waits(*args: object) -> object:
+        found.append(hasattr(processing._cores, "count"))
+        return plain(*args)
+
+    monkeypatch.setattr(app, "_make_plain", nobody_waits)
+    shutil.rmtree(app._plains._folder)
+    app._add_plain("foto-0001")
+    assert found == [False]
+
+
 def test_tells_if_photos_are_too_close(app):
     close = (draw_photo(), 80, 80, 0), (draw_photo(seed=7), 80, 80, 90)
     lay_together(app, *close)

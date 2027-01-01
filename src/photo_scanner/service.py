@@ -150,6 +150,8 @@ REFERENCE_DPI = processing.ALIGN_DPI
 SCAN_FACTOR, MEMORY_MORE = 2.2, 250_000_000
 # The same while two scans are compared, with the bytes for every pixel at ALIGN_DPI
 COMPARED_FACTOR, COMPARED_MORE, COMPARED_BYTES = 1.7, 320_000_000, 36
+# Processors for the masters, all others stay free. Each needs so much memory for its part.
+CORES, CORE_MEMORY = max(1, min(4, (os.cpu_count() or 1) // 2)), 300_000_000
 TRIES = 3  # to look at a folder while nothing changes in it
 COMPARING_SECONDS = 8  # to find out what was scanned already, the carriage needs 10 to move back
 PATIENCE = 60  # seconds that recognising a scan waits for memory at most
@@ -3523,12 +3525,13 @@ class Service:
         """A job for the threads that make the masters."""
         self.emit_photos()  # it does not wait any more
         try:
-            if name in self._separations:
-                self._separate(name, *self._separations[name])
-            elif name in self._detections:
-                self._detect_again(name, self._detections[name])
-            else:
-                self._rebuild(name)
+            with processing.on_cores(self._free_cores):
+                if name in self._separations:
+                    self._separate(name, *self._separations[name])
+                elif name in self._detections:
+                    self._detect_again(name, self._detections[name])
+                else:
+                    self._rebuild(name)
         except RequestError as error:
             self._tell_once(name, error)
         except Exception as error:
@@ -3536,6 +3539,13 @@ class Service:
             is_full = isinstance(error, OSError) and self.library.is_full()
             self._tell_once(name, RequestError("drive_full" if is_full else "job_failed"))
         self._emit_all()
+
+    def _free_cores(self) -> int:
+        """Processors for somebody who waits. A scan has to go on evenly."""
+        if self._status["phase"] != "idle":
+            return 1
+        more = (free_memory() - CORE_MEMORY) // CORE_MEMORY
+        return max(1, min(CORES // max(1, self._masters.running), 1 + more))
 
     def _tell_once(self, name: str, error: RequestError) -> None:
         """What has failed is tried again and again, but nobody wants to read it every time."""
@@ -4560,7 +4570,8 @@ class Service:
         with self._plain_lock:
             if known := self._plains.get(key):
                 return known
-            plain = self._make_plain(photo, copy.deepcopy(sidecar))
+            with processing.on_cores(self._free_cores):
+                plain = self._make_plain(photo, copy.deepcopy(sidecar))
             self._plains.remember(key, plain)
         if not sidecar.get("done"):
             self._plains.keep(key, plain)

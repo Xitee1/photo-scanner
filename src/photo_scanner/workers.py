@@ -175,6 +175,11 @@ class Heavy:
         """Whether a job has not begun yet. One that runs already may have to be done again."""
         return name in self._queued and name not in self._running
 
+    @property
+    def running(self) -> int:
+        """How many jobs there are at the moment."""
+        return len(self._running)
+
     def close(self) -> None:
         """Begin nothing any more."""
         with self._changed:

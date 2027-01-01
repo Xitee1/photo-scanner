@@ -1,8 +1,12 @@
 """Turns one or more scans of a photo into a master image."""
 
 import base64
+import contextlib
 import math
+import threading
 import zlib
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 import cv2
@@ -1288,6 +1292,34 @@ def shrunk(scan: Scan) -> Scan:
     return small
 
 
+_cores = threading.local()
+
+
+@contextlib.contextmanager
+def on_cores(count: Callable[[], int]) -> Iterator[None]:
+    """What this thread calculates is done on so many processors at once, which is asked again and
+    again. Without this it is a single one. The result is always the same."""
+    _cores.count = count
+    try:
+        yield
+    finally:
+        del _cores.count
+
+
+def _for_all(work: Callable[[int, int], None], places: Iterable[tuple[int, int]]) -> None:
+    """Each of the ``places`` is a part of a picture that depends on no other one."""
+    count, left = getattr(_cores, "count", None), list(places)
+    if not count:
+        for place in left:
+            work(*place)
+        return
+    with ThreadPoolExecutor(thread_name_prefix="part") as pool:  # with the priority of this thread
+        while left:
+            number = max(1, count())
+            now, left = left[:number], left[number:]
+            list(pool.map(lambda place: work(*place), now))
+
+
 def resample(
     scan: Scan,
     frame: tuple[float, float],
@@ -1307,34 +1339,36 @@ def resample(
     step = MM_PER_INCH / (dpi * fine)
     a = math.radians(-geometry.angle)
     cos, sin = math.cos(a), math.sin(a)
-    for y0 in range(0, out_h, TILE):
-        for x0 in range(0, out_w, TILE):
-            y1, x1 = min(out_h, y0 + TILE), min(out_w, x0 + TILE)
-            u, v = np.meshgrid(
-                left + (np.arange(x0 * fine, x1 * fine) + 0.5) * step - frame[0] / 2,
-                top + (np.arange(y0 * fine, y1 * fine) + 0.5) * step - frame[1] / 2,
-            )
-            x = cos * u - sin * v + frame[0] / 2
-            y = sin * u + cos * v + frame[1] / 2
-            if alignment:
-                x, y = alignment(x, y)
-            x = x / MM_PER_INCH * scan.dpi[0] - 0.5
-            y = y / MM_PER_INCH * scan.dpi[1] - 0.5
-            limits_x = np.clip([x.min() - 5, x.max() + 6], 0, scan.image.shape[1]).astype(int)
-            limits_y = np.clip([y.min() - 5, y.max() + 6], 0, scan.image.shape[0]).astype(int)
-            if limits_x[1] - limits_x[0] < 2 or limits_y[1] - limits_y[0] < 2:
-                result[y0:y1, x0:x1] = 65535
-                continue
-            part = scan.linear(*limits_x, *limits_y)
-            tile = cv2.remap(
-                part,
-                (x - limits_x[0]).astype(np.float32),
-                (y - limits_y[0]).astype(np.float32),
-                cv2.INTER_LANCZOS4,
-                borderMode=cv2.BORDER_REPLICATE,
-            )
-            tile = images.apply_matrix(images.resize(tile, x1 - x0, y1 - y0), matrix)
-            result[y0:y1, x0:x1] = np.sqrt(np.clip(tile, 0, 1)) * 65535 + 0.5
+
+    def fill(y0: int, x0: int) -> None:
+        y1, x1 = min(out_h, y0 + TILE), min(out_w, x0 + TILE)
+        u, v = np.meshgrid(
+            left + (np.arange(x0 * fine, x1 * fine) + 0.5) * step - frame[0] / 2,
+            top + (np.arange(y0 * fine, y1 * fine) + 0.5) * step - frame[1] / 2,
+        )
+        x = cos * u - sin * v + frame[0] / 2
+        y = sin * u + cos * v + frame[1] / 2
+        if alignment:
+            x, y = alignment(x, y)
+        x = x / MM_PER_INCH * scan.dpi[0] - 0.5
+        y = y / MM_PER_INCH * scan.dpi[1] - 0.5
+        limits_x = np.clip([x.min() - 5, x.max() + 6], 0, scan.image.shape[1]).astype(int)
+        limits_y = np.clip([y.min() - 5, y.max() + 6], 0, scan.image.shape[0]).astype(int)
+        if limits_x[1] - limits_x[0] < 2 or limits_y[1] - limits_y[0] < 2:
+            result[y0:y1, x0:x1] = 65535
+            return
+        part = scan.linear(*limits_x, *limits_y)
+        tile = cv2.remap(
+            part,
+            (x - limits_x[0]).astype(np.float32),
+            (y - limits_y[0]).astype(np.float32),
+            cv2.INTER_LANCZOS4,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        tile = images.apply_matrix(images.resize(tile, x1 - x0, y1 - y0), matrix)
+        result[y0:y1, x0:x1] = np.sqrt(np.clip(tile, 0, 1)) * 65535 + 0.5
+
+    _for_all(fill, [(y0, x0) for y0 in range(0, out_h, TILE) for x0 in range(0, out_w, TILE)])
     return result
 
 
@@ -1347,15 +1381,17 @@ def combine(layers: list[np.ndarray], dpi: int, matrix: np.ndarray | None) -> np
     nearby = 0.4 * dpi / MM_PER_INCH  # larger than dust, smaller than most of the picture
     overlap = round(8 * nearby) if len(layers) > 1 else 0
     result = np.empty_like(layers[0])
-    for y0 in range(0, height, TILE):
-        for x0 in range(0, width, WIDE_TILE):
-            y1, x1 = min(height, y0 + TILE), min(width, x0 + WIDE_TILE)
-            top, left = max(0, y0 - overlap), max(0, x0 - overlap)
-            area = slice(top, min(height, y1 + overlap)), slice(left, min(width, x1 + overlap))
-            parts = [layer[area].astype(np.float32) / 65535 for layer in layers]
-            mixed = _without_dust(parts, dpi, nearby) if len(parts) > 1 else parts[0]
-            linear = np.clip(mixed[y0 - top : y1 - top, x0 - left : x1 - left], 0, 1) ** 2
-            result[y0:y1, x0:x1] = images.encode(images.apply_matrix(linear, matrix))
+
+    def fill(y0: int, x0: int) -> None:
+        y1, x1 = min(height, y0 + TILE), min(width, x0 + WIDE_TILE)
+        top, left = max(0, y0 - overlap), max(0, x0 - overlap)
+        area = slice(top, min(height, y1 + overlap)), slice(left, min(width, x1 + overlap))
+        parts = [layer[area].astype(np.float32) / 65535 for layer in layers]
+        mixed = _without_dust(parts, dpi, nearby) if len(parts) > 1 else parts[0]
+        linear = np.clip(mixed[y0 - top : y1 - top, x0 - left : x1 - left], 0, 1) ** 2
+        result[y0:y1, x0:x1] = images.encode(images.apply_matrix(linear, matrix))
+
+    _for_all(fill, [(y0, x0) for y0 in range(0, height, TILE) for x0 in range(0, width, WIDE_TILE)])
     return result
 
 
