@@ -81,7 +81,8 @@ def test_downloads_several_photos(client, service):
     before = sorted(path.name for path in folder.iterdir())
     service._waiting.add("foto-0002")  # has a master, so it is not left out
     write(folder / "foto-0004-1.tif", 60, 40)
-    service.library.write_sidecar("foto-0004", {"scans": [{"file": "foto-0004-1.tif"}]})
+    with service._lock:  # like every change, the app still looks for unfinished ones
+        service.library.write_sidecar("foto-0004", {"scans": [{"file": "foto-0004-1.tif"}]})
     names = ["Käfer", "foto-0002", "foto-0004"]
     archive = client.get("/api/download", params={"name": names})
     assert "filename*=UTF-8''photos.zip" in archive.headers["content-disposition"]

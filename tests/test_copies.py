@@ -280,3 +280,35 @@ def test_a_scan_is_saved_upright_at_once(app, monkeypatch, read, turn, decision)
     app._ask_rebuild("foto-0001")
     wait(app)
     assert np.array_equal(images.read(app.library.folder / "foto-0001.tif"), once)
+
+
+@pytest.mark.parametrize("error", [OSError("no"), AttributeError("no"), MemoryError()])
+def test_a_scan_is_saved_whatever_is_wrong_with_the_copies(app, monkeypatch, error):
+    def fail(*args: object, **more: object) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        for name in ("glob", "stat", "replace", "unlink"):
+            real = getattr(Path, name)
+
+            def maybe(path: Path, *args: object, real=real, **more: object) -> object:
+                if app._copies._folder in (path, path.parent):
+                    raise error
+                return real(path, *args, **more)
+
+            patch.setattr(Path, name, maybe)
+        patch.setattr(os, "statvfs", fail)
+        copies.Copies(app._copies._folder)
+        app.scanner.lay(draw_photo(), 2)
+        scan(app, "photo")
+    monkeypatch.setattr(app._copies, "make_way", lambda need: True)
+    monkeypatch.setattr(app._copies, "_place", fail)
+    app.scanner.lay(draw_photo(seed=2), 2)
+    scan(app, "photo")
+    monkeypatch.setattr(copies, "_checksum", fail)
+    app.detect("foto-0001")
+    app.set_done(["foto-0001"], True)
+    app.delete_photos(["foto-0001"])
+    app.erase(in_trash(app))
+    assert list(photos(app)) == ["foto-0002"] and photos(app)["foto-0002"]["master"]
+    assert not app._unsaved and not app._troubles

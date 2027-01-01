@@ -6,13 +6,13 @@ only used for exactly this file, and never if the drive is away.
 """
 
 import contextlib
+import functools
 import hashlib
 import logging
 import os
-import shutil
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -54,6 +54,24 @@ def _checksum(path: Path) -> str:
     return found.hexdigest()
 
 
+def _harmless[**P, R](answer: R) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """A copy only saves time. Whatever goes wrong with it, no scan may fail because of that. The
+    ``answer`` is what the method returns then."""
+
+    def wrap(work: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(work)
+        def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            try:
+                return work(*args, **kwargs)
+            except Exception as error:
+                log.warning("cannot %s copies: %r", work.__name__.strip("_"), error)
+                return answer
+
+        return run
+
+    return wrap
+
+
 class _Unreadable(Exception):
     """It was not the new file that has failed."""
 
@@ -85,7 +103,11 @@ class Copies:
         self._folder = folder
         self._staged: dict[Path, _Staged] = {}  # by the new files that are not at their places yet
         self._lock = threading.RLock()
-        for part in folder.glob("*.part") if folder.exists() else ():
+        self._clean()
+
+    @_harmless(None)
+    def _clean(self) -> None:
+        for part in list(self._folder.glob("*.part")):
             self._remove(part)  # the app has ended before it was complete
 
     def read(self, path: Path, capture: str) -> np.ndarray:
@@ -96,12 +118,10 @@ class Copies:
             return image
         if images.is_patient() or not (part := self._fetch(path, key)):
             return images.read(path)
-        place = self._place(part.part, part.checksum, key, path.suffix, capture)
         try:
-            return images.read(place)
+            return images.read(self._place(part.part, part.checksum, key, path.suffix, capture))
         except Exception as error:  # the original tells whether anything is wrong with it
             log.warning("cannot read the copy of %s: %s", path.name, error)
-            self._remove(place)
             return images.read(path)
 
     def write(
@@ -128,11 +148,12 @@ class Copies:
         try:
             images.write(part, image, dpi, file_format)
             return True
-        except OSError as error:
+        except Exception as error:
             log.warning("cannot keep a copy of a scan: %s", error)
             self._remove(part)
             return False
 
+    @_harmless(None)
     def stage(self, place: Path, source: Path) -> None:
         """The same for a new file that was copied from ``source`` already."""
         self.forget(place)
@@ -140,10 +161,11 @@ class Copies:
         try:
             if self.make_way(source.stat().st_size):
                 self._staged[place] = _Staged(part, _copy(source, part))
-        except (OSError, _Unreadable) as error:
+        except Exception as error:
             log.warning("cannot keep a copy of a scan: %s", error)
             self._remove(part)
 
+    @_harmless(None)
     def settle(self, place: Path, path: Path, capture: str) -> None:
         """The new file has its place now. Earlier copies of this scan are not right any more."""
         staged = self._staged.pop(place, None)
@@ -152,7 +174,7 @@ class Copies:
                 key = self._key(path, images.digest(staged.part))
                 self._place(staged.part, staged.checksum, key, path.suffix, capture)
                 return
-        except OSError as error:
+        except Exception as error:
             log.warning("cannot keep a copy of %s: %s", path.name, error)
             self._remove(staged.part)
         for old in self._of(_mark(capture)):
@@ -164,11 +186,13 @@ class Copies:
             if staged := self._staged.pop(place, None):
                 self._remove(staged.part)
 
+    @_harmless(None)
     def erased(self, size: int, changed: int) -> None:
         """A file was deleted forever."""
         for copy in self._folder.glob(f"*-{size}-{changed}-*"):
             self._remove(copy)
 
+    @_harmless(None)
     def set_done(self, captures: Iterable[str], is_done: bool) -> None:
         """Copies of photos that are done go first."""
         for copy in [copy for capture in captures for copy in self._of(_mark(capture))]:
@@ -178,27 +202,23 @@ class Copies:
                     used += -_DONE_BEFORE if is_done else _DONE_BEFORE
                     os.utime(copy, ns=(used, used))
 
+    @_harmless(False)
     def make_way(self, need: int) -> bool:
         """Remove copies until there is room for so many bytes more. Returns whether there is. If
         this is not possible, only as many go as it needs to leave the disk its free space."""
         with self._lock:
-            try:
-                make_folder(self._folder)
-                copies = [(path.stat(), path) for path in self._all()]
-                copies.sort(key=lambda copy: copy[0].st_mtime_ns)
-                total = sum(info.st_size for info, _ in copies)
-                free = shutil.disk_usage(self._folder).free
-                if need > LIMIT or free + total - need < FREE:
-                    need, is_possible = 0, False
-                else:
-                    is_possible = True
-                while copies and (total + need > LIMIT or free - need < FREE):
-                    info, path = copies.pop(0)
-                    self._remove(path)
-                    total, free = total - info.st_size, free + info.st_size
-            except OSError as error:
-                log.warning("cannot look for room for copies: %s", error)
-                return False
+            make_folder(self._folder)
+            copies = [(path.stat(), path) for path in self._all()]
+            copies.sort(key=lambda copy: copy[0].st_mtime_ns)
+            total = sum(info.st_size for info, _ in copies)
+            disk = os.statvfs(self._folder)
+            free = disk.f_bavail * disk.f_frsize
+            is_possible = need <= LIMIT and free + total - need >= FREE
+            need = need if is_possible else 0
+            while copies and (total + need > LIMIT or free - need < FREE):
+                info, path = copies.pop(0)
+                self._remove(path)
+                total, free = total - info.st_size, free + info.st_size
             return is_possible
 
     @staticmethod
@@ -206,6 +226,7 @@ class Copies:
         size, changed = size_and_time(path)
         return f"{size}-{changed}-{digest[:16]}"
 
+    @_harmless(None)
     def _find(self, key: str, path: Path) -> np.ndarray | None:
         for copy in list(self._folder.glob(f"*-{key}-*{path.suffix}")):
             try:
@@ -217,11 +238,12 @@ class Copies:
                 return image
             except FileNotFoundError:  # it had to make way
                 continue
-            except (OSError, ValueError, RuntimeError) as error:
+            except Exception as error:
                 log.warning("cannot read the copy of %s: %s", path.name, error)
                 self._remove(copy)
         return None
 
+    @_harmless(None)
     def _fetch(self, path: Path, key: str) -> _Staged | None:
         part = self._folder / f"{uuid4().hex}.part"
         try:
@@ -231,7 +253,7 @@ class Copies:
             if self._key(path, images.digest(part)) == key:
                 return staged
             log.warning("%s has changed while it was read", path.name)
-        except (OSError, _Unreadable) as error:  # if it is the drive, reading it fails again
+        except Exception as error:  # if it is the drive, reading it fails again
             log.warning("cannot keep a copy of %s: %s", path.name, error)
         self._remove(part)
         return None
@@ -266,5 +288,5 @@ class Copies:
     def _remove(copy: Path) -> None:
         try:
             copy.unlink(missing_ok=True)
-        except OSError as error:
+        except Exception as error:  # the same as for everything here, see _harmless
             log.warning("cannot remove the copy %s: %s", copy.name, error)

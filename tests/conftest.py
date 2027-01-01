@@ -7,7 +7,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -57,9 +57,12 @@ def only_if(is_possible: object, reason: str) -> pytest.MarkDecorator:
 
 
 @pytest.fixture(autouse=True)
-def has_room_for_copies(monkeypatch) -> None:
-    """However full the disk of this computer is."""
-    monkeypatch.setattr(copies, "FREE", 0)
+def has_room_for_copies() -> Iterator[None]:
+    """However full the disk of this computer is. Not with ``monkeypatch``, it would end after
+    ``tmp_path`` then, and what a test has replaced would still be there while this is removed."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(copies, "FREE", 0)
+        yield
 
 
 def draw_photo(
