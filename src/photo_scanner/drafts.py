@@ -15,6 +15,7 @@ from photo_scanner.sidecar import MasterEntry
 from photo_scanner.workers import Kept
 
 KEPT = 30_000_000  # bytes of pictures, a large one has about 400 kB
+PLAINS_KEPT = 60_000_000  # bytes, each has about 5 MB
 _NONE = Look(brightness=0, contrast=0, cast=0)
 
 
@@ -39,6 +40,8 @@ class Drafts:
         self.shown: dict[str, tuple | None] = {}
         self.making = threading.Lock()  # one at a time, they would only slow each other down
         self._pictures: dict[str, Pictures] = Kept(KEPT, lambda one: sum(map(len, one.values())))
+        # Small versions made from previews, by the keys that the real ones would have
+        self.plains: dict[str, Plain] = Kept(PLAINS_KEPT, lambda one: one.samples.nbytes)
         self._awaited: dict[Path, set[str]] = {}
 
     def begin(self, name: str, shown: tuple | None, *, is_changed: bool) -> None:

@@ -100,6 +100,20 @@ def test_a_draft_of_a_picture_from_a_camera(app, gate, monkeypatch):
     assert difference(app, picture) < 0.012
 
 
+def test_freshening_begins_with_the_draft(app, gate, monkeypatch, photo):
+    crop(app)
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "read", None)  # the drive may be slow
+        early, spot = app.plain("foto-0001"), app.spot("foto-0001", 0.4, 0.6, 0.05)
+        assert early.picture(LOOK)
+    gate.open()
+    wait(app)
+    real = app.plain("foto-0001")
+    assert real is not early
+    assert real.suggested() == pytest.approx(early.suggested(), abs=3)
+    assert app.spot("foto-0001", 0.4, 0.6, 0.05) == pytest.approx(spot, abs=2)
+
+
 def test_a_draft_ends_if_the_look_is_the_old_one_again(app, gate, photo):
     app.freshen(["foto-0001"], LOOK)
     first = draft(app)["key"]

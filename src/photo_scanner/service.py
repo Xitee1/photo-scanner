@@ -4599,6 +4599,11 @@ class Service:
         key = self._key_of(photo, sidecar)
         if known := self._plains.get(key):  # does not wait for another photo
             return known
+        album = self.library.look(folder_of(name))
+        if self._draft_of(photo, sidecar, album):  # the real one comes with the master
+            with self._drafts.making:
+                if plain := self._draft_plain(photo, sidecar, album):
+                    return plain
         with self._plain_lock:
             if known := self._plains.get(key):
                 return known
@@ -4821,16 +4826,25 @@ class Service:
                 wanted = photo and photo.master and self._draft_of(photo, sidecar, view.album)
                 if not wanted or wanted["key"] != key:
                     raise FileNotFoundError(name)
-                files, path = view.album.files, photo.scans[min(photo.scans)]
-                info = files[photo.master.name]
-                own_key = _plain_key(photo, sidecar, info, lambda one: files.get(one.name, (0,))[0])
-            if not (plain := self._plains.get(own_key)):  # the crop is another one
-                if not (preview := self.previews.get(path, LARGE)):
-                    self._drafts.wait_for(path, self.library.name(photo.master))
-                    return None
-                entry = next(one for one in sidecar["scans"] if one["file"] == path.name)
-                plain = self._plain_from(images.from_jpeg(preview), entry, sidecar["master"])
+            if not (plain := self._draft_plain(photo, sidecar, view.album)):
+                path = photo.scans[min(photo.scans)]
+                self._drafts.wait_for(path, self.library.name(photo.master))
+                return None
             return self._drafts.make(key, plain, sidecar["master"].get("freshen"))
+
+    def _draft_plain(self, photo: Photo, sidecar: Sidecar, album: Album) -> Plain | None:
+        """The small version of a master that is not ready. None if the preview is missing."""
+        files, path = album.files, photo.scans[min(photo.scans)]
+        info = files[photo.master.name]
+        key = _plain_key(photo, sidecar, info, lambda one: files.get(one.name, (0,))[0])
+        if known := self._plains.get(key) or self._drafts.plains.get(key):
+            return known
+        if not (preview := self.previews.get(path, LARGE)):  # the crop is another one
+            return None
+        entry = next(one for one in sidecar["scans"] if one["file"] == path.name)
+        plain = self._plain_from(images.from_jpeg(preview), entry, sidecar["master"])
+        self._drafts.plains[key] = plain
+        return plain
 
     def _plain_from(self, preview: np.ndarray, entry: ScanEntry, master: MasterEntry) -> Plain:
         """The small version of a master, only from the ``preview`` of its first scan."""
