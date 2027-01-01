@@ -137,7 +137,8 @@ def test_a_scan_that_is_turned_is_only_kept_if_there_is_a_doubt(
 ):
     """The new file has every pixel, so the one before would only take space."""
     app.update_settings(app.settings.model_copy(update={"file_format": file_format}))
-    monkeypatch.setattr(orientation, "detect", lambda image: (270, 1.0))
+    answers = iter([(270, 0.5)])  # at first it is not sure, so the scan is saved as it lies
+    monkeypatch.setattr(orientation, "detect", lambda image: next(answers, (270, 1.0)))
     app.scanner.lay(draw_photo(), 92)
     write, read, before = app._save_scan, images.read, []
     path = app.library.folder / f"foto-0001-1{app.settings.suffix}"

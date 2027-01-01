@@ -2990,13 +2990,20 @@ class Service:
 
     def _save_scan(self, scan: Unsaved) -> Callable[[], None]:
         path, entry, name = self.library.folder / scan.file, scan.entry, scan.photo
-        pictures = self.previews.shown(path)
+        pictures, turn = self.previews.shown(path), entry.get("upright", 0)
         if scan.source:
             pictures = pictures or self.previews.make(scan.image, None)
             temporary = self._prepare_original(path, scan, pictures)
         else:
             image = images.to_bits(scan.image, entry["depth"])
             dpi = tuple(entry["dpi"])
+            if turn:  # otherwise its file would be written again for the master
+                entry = {key: value for key, value in entry.items() if key != "upright"}
+                entry["turn"] = turn
+                pictures = self.previews.make(scan.image, dpi, -turn // 90)
+                image = np.rot90(image, -turn // 90)
+                if turn % 180:
+                    dpi, entry["size_mm"] = dpi[::-1], entry["size_mm"][::-1]
             temporary = self._prepare_file(path, image, dpi, pictures, is_raw=True)
         with self._lock, self._staged([temporary]):
             photo = self.library.photo(name)

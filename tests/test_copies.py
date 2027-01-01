@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from photo_scanner import copies, images
+from photo_scanner import copies, images, orientation
 from photo_scanner.service import Request, Service
 from tests import test_service as drawn
 from tests.test_safety import picture, restart
@@ -239,3 +239,44 @@ def test_the_drive_fails_while_a_scan_is_saved(app, monkeypatch):
     [copy] = kept(app)
     assert copy.read_bytes() == files(app)["foto-0001-1.tif"]
     assert not app._unsaved and not any(app._shelf._folder.glob("*.npy"))
+
+
+@pytest.mark.parametrize("decision", ["the same", "another one", "unsure"])
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_a_scan_is_saved_upright_at_once(app, monkeypatch, read, turn, decision):
+    """If the app is sure. Whatever it finds later, it is the same as if it had been turned then."""
+    first = 0.5 if decision == "unsure" else 1.0
+    last = (turn + 90) % 360 if decision == "another one" else turn
+    answers = iter([(turn, first), (last, 1.0)])
+    monkeypatch.setattr(orientation, "detect", lambda image: next(answers))
+    written, write = [], images.write
+
+    def remember(path: Path, *args: object) -> None:
+        if path.suffix == ".part" and path.parent == app._copies._folder:
+            written.append(path)
+        write(path, *args)
+
+    monkeypatch.setattr(images, "write", remember)
+    taken, take = [], Service._take
+
+    def look(self: Service, request: Request, image: np.ndarray, *args: object, **more) -> None:
+        taken.append(images.to_bits(image, 16).copy())
+        take(self, request, image, *args, **more)
+
+    monkeypatch.setattr(Service, "_take", look)
+    app.scanner.lay(draw_photo(), 1)
+    scan(app, "photo")
+    [entry] = photos(app)["foto-0001"]["scans"]
+    path = app.library.folder / entry["file"]
+    assert entry["turn"] == last == photos(app)["foto-0001"]["master"]["turn"]
+    assert len(written) == (1 if decision == "the same" else 2)
+    assert read == ([] if decision == "the same" else [path.name])  # before it was replaced
+    assert np.array_equal(images.read(path), np.rot90(taken[0], -last // 90))
+    width, height = entry["size_mm"]
+    assert (width > height) == (last % 180 == 0)
+    across, down = images.read_dpi(path)
+    assert (across > down) == (last % 180 == 0)
+    once = images.read(app.library.folder / "foto-0001.tif")
+    app._ask_rebuild("foto-0001")
+    wait(app)
+    assert np.array_equal(images.read(app.library.folder / "foto-0001.tif"), once)

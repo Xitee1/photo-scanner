@@ -2111,13 +2111,22 @@ def test_a_new_scan_is_shown_upright_at_once(app, monkeypatch):
         seen.append(state(app)["scans"][0])
         return make(*args)
 
+    shown, save = [], app._save_scan
+
+    def look_before(scan: object) -> Callable:
+        shown.append(state(app)["scans"][0])
+        return save(scan)
+
+    monkeypatch.setattr(app, "_save_scan", look_before)
     monkeypatch.setattr(app, "_make_master", look)
     app.scanner.lay(draw_photo(60, 45), 90)
     scan(app, "photo")
-    assert seen[0]["upright"] == 270
-    width, height = seen[0]["size_mm"]
+    assert shown[0]["upright"] == 270  # the browser turns it until it has a file
+    width, height = shown[0]["size_mm"]
     assert width == pytest.approx(51, abs=2) and height == pytest.approx(66, abs=2)
-    assert "upright" not in state(app)["scans"][0]
+    assert seen[0]["turn"] == 270 and "upright" not in seen[0]
+    assert seen[0]["size_mm"] == [height, width]
+    assert seen[0]["version"] == state(app)["scans"][0]["version"]  # its file is the same
 
 
 def test_tells_if_photos_are_too_close(app):
