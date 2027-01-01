@@ -1620,6 +1620,8 @@ def test_tells_when_the_next_photo_can_be_placed(app):
     is_placed.append(True)  # another scan is started while the carriage moves back
     app.scanner.lay(draw_photo(seed=2), 2)
     scan(app, "photo")
+    until(lambda: len(ready) == 3, lambda: phases)  # it is idle for a moment before the other one
+    wait(app)
     app.scanner.on_line = app.stop
     scan(app, "photo")
     assert ready == [True, False, True, False]
