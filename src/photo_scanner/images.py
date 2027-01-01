@@ -1,6 +1,7 @@
 """Reading and writing image files, tone curve and previews."""
 
 import hashlib
+import math
 import mmap
 import os
 import struct
@@ -253,6 +254,45 @@ def read_dpi(path: Path) -> tuple[float, float] | None:
             if unit == 1:
                 return x * MM_PER_INCH / 1000, y * MM_PER_INCH / 1000
     return None
+
+
+# Tags of a TIFF file about the way in which it is written. Size and resolution are compared apart.
+_LAYOUT = {256, 257, 259, 273, 278, 279, 282, 283, 284, 317, 322, 323, 324, 325}
+
+
+def _told(path: Path) -> tuple[tuple, tuple, dict | list]:
+    """What a file says apart from its pixels: height and width, resolution, and everything else
+    that is not about the way in which it is written."""
+    size = read_shape(path)[:2]
+    dpi = read_dpi(path) or (0.0, 0.0)
+    if path.suffix.lower() in (".tif", ".tiff"):
+        with tifffile.TiffFile(path) as file:
+            if len(file.pages) != 1:
+                raise ValueError(f"{path.name} has several pictures")
+            tags = {tag.code: tag.value for tag in file.pages[0].tags}
+            return size, dpi, {code: v for code, v in tags.items() if code not in _LAYOUT}
+    others = []
+    with path.open("rb") as file:
+        if file.read(8) != _PNG:
+            raise ValueError(f"{path.name} is another kind of file")
+        while len(start := file.read(8)) == 8:
+            length, kind = struct.unpack(">I4s", start)
+            if kind == b"IDAT":
+                file.seek(length + 4, os.SEEK_CUR)
+                continue
+            body = file.read(length + 4)[:length]
+            if kind != b"pHYs":
+                others.append((kind, body[8:] if kind == b"IHDR" else body))
+        return size, dpi, [*others, start]
+
+
+def says_the_same(old: Path, new: Path, is_across: bool) -> bool:
+    """Whether a new file tells everything that an old one does, apart from the pixels. With
+    ``is_across`` the picture was turned by a quarter."""
+    (size, dpi, others), (new_size, new_dpi, new_others) = _told(old), _told(new)
+    step = -1 if is_across else 1
+    is_same_dpi = all(map(lambda a, b: math.isclose(a, b, rel_tol=1e-6), dpi[::step], new_dpi))
+    return is_same_dpi and size[::step] == new_size and others == new_others
 
 
 def full_size(image: np.ndarray) -> bytes:

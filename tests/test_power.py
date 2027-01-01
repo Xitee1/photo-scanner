@@ -12,6 +12,7 @@ import pytest
 
 from photo_scanner import camera, changes, images, imports, service, settings, trash
 from photo_scanner.changes import Unsettled
+from photo_scanner.processing import Geometry
 from photo_scanner.service import Request, RequestError, Service
 from tests import test_service as drawn
 from tests.test_service import LINEAR, begin_here, connect
@@ -290,6 +291,87 @@ def test_an_import_is_complete_or_was_never_confirmed(app, monkeypatch, tmp_path
         if used < number:
             break
     assert len(confirmed) > 10 and confirmed == sorted(confirmed)
+
+
+@pytest.mark.parametrize("how", ["cut", "cut twice", "error", "lost answer"])
+@pytest.mark.parametrize("what", ["scans", "note"])
+def test_a_turned_scan_takes_the_place_of_the_old_one(tmp_path, monkeypatch, what, how):
+    """There is no copy in the trash, so one of both has to be there and complete at any time."""
+    shapes = {"a-1.tif": (3, 4), "a-2.tif": (5, 2), "a-note-1.tif": (4, 6)}
+    originals = {
+        file: np.arange(height * width * 3, dtype=np.uint8).reshape(height, width, 3) + n
+        for n, (file, (height, width)) in enumerate(shapes.items())
+    }
+    wanted = {"a-note-1.tif"} if what == "note" else {"a-1.tif", "a-2.tif"}
+
+    def combine(self: Service, name: str, sidecar: dict, new: service.New, *_) -> service.Combined:
+        """Like for two scans that lay there in different ways, with a master of any colour."""
+        plain = {"remove_streaks": False, "even_light": False}
+        for angle, path in zip((270, 180), self.library.saved_scans(name).values(), strict=True):
+            (entry,) = [one for one in sidecar["scans"] if one["file"] == path.name]
+            new.reads[path] = changes.size_and_time(path)
+            entry["angle_on_glass"] = angle
+            self._put_upright(path, self._load_scan(path, entry, plain), entry, new)
+        whole = Geometry(0.0, (0.0, 0.0, 1.0, 1.0))
+        picture = np.full((6, 6, 3), 0.5, np.float32)
+        return service.Combined(picture, 300, whole, whole, ["a-1.tif", "a-2.tif"])
+
+    def turn(app: Service) -> None:
+        if what == "note":
+            app._turn_file("a", app.library.folder / "a-note-1.tif", 90)
+            return
+        new = service.New()
+        try:
+            app._make_master("a", new, lambda: None)()
+        except Exception as error:
+            if not isinstance(error, Unsettled):
+                new.forget()
+            raise
+
+    monkeypatch.setattr(Service, "_ask_rebuild", lambda self, name: None)
+    monkeypatch.setattr(Service, "_combine", combine)
+    steps, number, results = Steps(monkeypatch, tmp_path), 0, []
+    while True:
+        number += 1
+        monkeypatch.setattr(settings, "PHOTOS_DIR", tmp_path / f"photos {number}")
+        monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path / f"config {number}")
+        one = start()
+        begin_here(one)
+        one.open_library()
+        put(one, "a", 10)
+        for file, picture in originals.items():
+            images.write(one.library.folder / file, picture, (300, 300), "tiff")
+        steps.go_wrong(how.split()[0] if "cut" in how else how, number)
+        with contextlib.suppress(OSError, RequestError, Cut):
+            turn(one)
+        used = steps.go_right()
+        if how == "cut twice":
+            steps.go_wrong("cut", 1 + number * 5 % 13)
+            with contextlib.suppress(Cut):
+                start().open_library()
+            steps.go_right()
+        again = start() if "cut" in how else one
+        again.try_again()
+        folder = again.library.folder
+        turned = set()
+        for file, picture in originals.items():
+            now = images.read(folder / file)
+            quarters = [n for n in range(4) if np.array_equal(np.rot90(now, n), picture)]
+            assert quarters, file
+            turned |= {file} if quarters != [0] else set()
+        assert turned in (set(), wanted)
+        entries = again.library.read_sidecar(again.library.photo("a"))["scans"]
+        for entry in entries:  # it tells how the file is turned now
+            now = np.rot90(images.read(folder / entry["file"]), entry.get("turn", 0) // 90)
+            assert np.array_equal(now, originals[entry["file"]])
+        kept = [path.name for path in folder.rglob("*.tif") if path.name[0] != "."]
+        assert sorted({*kept}) == ["a-1.tif", "a-2.tif", "a-note-1.tif", "a.tif"]
+        assert len([name for name in kept if name != "a.tif"]) == 3, kept
+        assert again.library.changes.is_settled
+        results.append(bool(turned))
+        if used < number:
+            break
+    assert len(results) > 5 and results[-1] and results == sorted(results)
 
 
 @pytest.mark.parametrize("how", ["cut", "error", "lost answer"])

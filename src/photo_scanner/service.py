@@ -338,12 +338,14 @@ class New:
 
     files: dict[Path, Path] = field(default_factory=dict)  # by their places
     reads: dict[Path, tuple[int, int]] = field(default_factory=dict)  # the scans as they were
+    proven: set[Path] = field(default_factory=set)  # scans of which the new files have everything
 
     def forget(self) -> None:
         for temporary in self.files.values():
             forget_staging(temporary)
         self.files.clear()
         self.reads.clear()
+        self.proven.clear()
 
 
 @dataclass
@@ -594,8 +596,8 @@ def _info_or_none(path: Path) -> tuple[int, int] | None:
 def _can_be_made_again(photo: Photo, sidecar: Sidecar) -> bool:
     """Whether the app has made this master from scans that are all there and have not changed.
 
-    This is the only file of an album that is erased when a new one takes its place. All others are
-    kept in the trash, but this one can be made again at any time, and it is large.
+    Then it is erased when a new one takes its place, because it can be made again at any time and
+    it is large. Except for scans that were only turned, all other files are kept in the trash.
     """
     there = {path.name: path for path in photo.scans.values()}
     entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
@@ -2442,13 +2444,34 @@ class Service:
         with self._staged([temporary]):
             images.write(temporary, image, dpi, self._format(path))
             own(temporary)
+            if is_checked:
+                changes.read_from_drive(temporary)
+                if not np.array_equal(images.read(temporary), image):
+                    raise OSError(f"{path.name} was not written correctly")
             # Pictures are told apart by their times, also if they are made in the same second.
             set_time(temporary, path)
-            if is_checked and not np.array_equal(images.read(temporary), image):
-                raise OSError(f"{path.name} was not written correctly")
         # The picture is still in the memory.
         self._add_preview(path, temporary, pictures or self.previews.make(image, dpi))
         return temporary
+
+    @staticmethod
+    def _has_everything(
+        new: Path, old: Path, image: np.ndarray, quarters: int, is_across: bool
+    ) -> bool:
+        """Whether nobody needs the old file any more. The new one was checked against ``image``
+        already, and the old one has to show the same after ``quarters``. With any doubt it is kept.
+        """
+        try:
+            changes.read_from_drive(old)
+            if images.says_the_same(old, new, is_across):
+                known = images.read(old)
+                if known.dtype == image.dtype:
+                    return np.array_equal(np.rot90(known, quarters), image)
+        except Exception as error:
+            log.warning("cannot compare %s: %s", old.name, error)
+            return False
+        log.info("%s has something that the turned file has not", old.name)
+        return False
 
     def _check_place(self, path: Path) -> None:
         """Whether a new file can be written there."""
@@ -3548,7 +3571,9 @@ class Service:
                     if before.master:
                         self._discard_master(change, before, now)
                     for place, temporary in new.files.items():
-                        if place in new.reads:  # the new one has the same picture, only turned
+                        if place in new.proven:  # the same picture, only turned
+                            change.retire(place)
+                        elif place in new.reads:
                             change.discard(place, is_version=place.name in scanned)
                         change.add(temporary, place)
                     now |= {"master": master, "scans": [*sidecar["scans"], *more]}
@@ -3655,7 +3680,13 @@ class Service:
         pictures = self.previews.make(scan.image, scan.dpi, -turn // 90)
         upright = np.rot90(scan.image, -turn // 90)
         new.files[path] = self._prepare_file(path, upright, dpi, pictures, is_checked=True)
-        entry["turn"] = turn
+        before, entry["turn"] = entry.get("turn", 0), turn
+        is_across = (turn - before) % 180 != 0
+        # Files of others may tell more than their picture.
+        if "scanned" in entry and self._has_everything(
+            new.files[path], path, scan.image, before // 90, is_across
+        ):
+            new.proven.add(path)
 
     @staticmethod
     def _dpi_of(path: Path) -> list[int]:
@@ -4127,8 +4158,10 @@ class Service:
             file, dpi = size_and_time(path), images.read_dpi(path)
             if dpi and degrees % 180:
                 dpi = dpi[::-1]
-            turned = np.rot90(images.read(path), -degrees // 90)
+            image = images.read(path)
+            turned = np.rot90(image, -degrees // 90)
             temporary = self._prepare_file(path, turned, dpi, is_checked=True)
+            is_proven = self._has_everything(temporary, path, image, 0, degrees % 180 != 0)
             with self._lock, self._staged([temporary]):
                 photo = self.library.photo(name)
                 sidecar = self.library.read_sidecar(photo)
@@ -4140,7 +4173,10 @@ class Service:
                 is_own = _is_own(path, sidecar) or "scanned" in entries.get(path.name, {})
                 with self._change() as change:
                     change.expect(path, file)
-                    change.discard(path, is_version=is_own)
+                    if is_own and is_proven:
+                        change.retire(path)
+                    else:
+                        change.discard(path, is_version=is_own)
                     change.add(temporary, path)
                     if master:  # its raw scans may come back
                         turn = (master.get("turn", 0) + degrees) % 360

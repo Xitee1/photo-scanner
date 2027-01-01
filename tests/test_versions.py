@@ -1,11 +1,14 @@
 """Every earlier version of a file is kept for some days, and nobody else's work is lost."""
 
 import os
+import struct
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pytest
+import tifffile
 
 from photo_scanner import images, orientation, sidecar
 from photo_scanner.service import RequestError, Service
@@ -59,7 +62,7 @@ def test_only_what_somebody_has_entered_is_kept(app):
     app.scanner.lay(draw_photo(), 92)
     scan(app, "scan", "foto-0001")
     scan(app, "note", "foto-0001")
-    assert list(versions(app)) == ["foto-0001-2.tif"]  # as it was before it was turned
+    assert app.trash_state("") == [] and not (app.library.folder / ".trash").exists()
     path = app.library.folder / "foto-0001.tif.xmp"
     text, rating = path.read_text(), '<xmp:Rating xmlns:xmp="x">5</xmp:Rating>'
     foreign = text.replace("<scan:Master ", f"{rating}<scan:Master ", 1)
@@ -116,15 +119,62 @@ def test_a_master_is_only_erased_if_it_can_be_made_again(app, monkeypatch):
     assert versions(app)["foto-0001.tif"] == [second] and second != first["foto-0001.tif"]
 
 
-def test_a_scan_that_is_turned_is_kept_as_it_was(app, monkeypatch):
+DOUBTS = ["none", "more in the file", "cannot be read again", "is read differently"]
+
+
+@pytest.mark.parametrize("doubt", DOUBTS)
+@pytest.mark.parametrize("file_format", ["tiff", "png"])
+def test_a_scan_that_is_turned_is_only_kept_if_there_is_a_doubt(
+    app, monkeypatch, doubt, file_format
+):
+    """The new file has every pixel, so the one before would only take space."""
+    app.update_settings(app.settings.model_copy(update={"file_format": file_format}))
     monkeypatch.setattr(orientation, "detect", lambda image: (270, 1.0))
     app.scanner.lay(draw_photo(), 92)
-    scans = []
-    write = app._save_scan
-    app._save_scan = lambda one: (write(one), scans.append(files(app)["foto-0001-1.tif"]))[0]
+    write, read, before = app._save_scan, images.read, []
+    path = app.library.folder / f"foto-0001-1{app.settings.suffix}"
+
+    def save(one: object) -> object:
+        then = write(one)
+        if doubt == "more in the file" and file_format == "tiff":
+            more = {"resolution": images.read_dpi(path), "description": "Oma", "metadata": None}
+            tifffile.imwrite(path, images.read(path), photometric="rgb", **more)
+        elif doubt == "more in the file":
+            data, text = path.read_bytes(), b"tEXtTitle\0Oma"
+            end = struct.pack(">I", len(text) - 4) + text + struct.pack(">I", zlib.crc32(text))
+            path.write_bytes(data[:-12] + end + data[-12:])
+        before.append(path.read_bytes())
+        return then
+
+    def read_again(one: Path) -> np.ndarray:
+        """The second time, after the new file was read."""
+        picture = read(one)
+        reads.append(one)
+        if before and one == path and reads.count(path) % 2 == 0:
+            if doubt == "cannot be read again":
+                raise OSError("Input/output error")
+            if doubt == "is read differently":
+                picture = picture.copy()
+                picture[-1, -1, 0] ^= 1
+        return picture
+
+    reads: list[Path] = []
+    app._save_scan = save
+    monkeypatch.setattr(images, "read", read_again)
     scan(app, "photo")
-    assert files(app)["foto-0001-1.tif"] != scans[0]
-    assert versions(app)["foto-0001-1.tif"] == scans
+    monkeypatch.setattr(images, "read", read)
+    original, now = before[0], images.read(path)
+    assert path.read_bytes() != original
+    (entry,) = photos(app)["foto-0001"]["scans"]
+    assert versions(app).get(path.name, []) == ([] if doubt == "none" else [original])
+    other = path.with_name(f"original{path.suffix}")
+    other.write_bytes(original)
+    assert np.array_equal(np.rot90(now, entry["turn"] // 90), images.read(other))
+    if doubt == "none":
+        other.unlink()
+        app.turn("foto-0001", 90)
+        wait(app)
+        assert path.name not in versions(app) and images.read(path).shape[:2] == now.shape[1::-1]
 
 
 @pytest.mark.parametrize("moment", ["before the change", "right before the end"])

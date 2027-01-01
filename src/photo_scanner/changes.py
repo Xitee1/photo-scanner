@@ -5,9 +5,9 @@ before the first one moves, in a hidden folder next to the photos. Which files a
 how far it got, also if going back was cut off itself. So nobody has to guess.
 
 Nothing of an album is ever deleted here. What is replaced goes to the trash, also every earlier
-version of a file. Only a master that the app can make again at any time and a sidecar that nobody
-has touched get a hidden name, and the trash erases them if they are exactly the expected files.
-What is not clear stays where it is.
+version of a file. Only a master that the app can make again at any time, a scan that was only
+turned and a sidecar that nobody has touched get a hidden name, and the trash erases them if they
+are exactly the expected files. What is not clear stays where it is.
 """
 
 import contextlib
@@ -176,6 +176,18 @@ def flush(path: Path) -> None:
         os.close(file)
 
 
+def read_from_drive(path: Path) -> None:
+    """Whoever reads a file after this gets what the drive has, and not what this computer still has
+    in its memory. Not every drive can do this."""
+    flush(path)
+    with contextlib.suppress(OSError):
+        file = os.open(path, os.O_RDONLY)
+        try:
+            os.posix_fadvise(file, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(file)
+
+
 def _flush_new(path: Path) -> None:
     """With SMB a file has the time of the server after it was flushed, so give it its own again."""
     _, moment = size_and_time(path)
@@ -270,9 +282,10 @@ class Change:
     def retire(self, path: Path) -> None:
         """Take a file away that is erased in the end.
 
-        This is only for three kinds of files: lists of the app itself, masters that it can make
-        again at any time from raw scans that are there and have not changed, and sidecars in which
-        nobody else has entered anything.
+        This is only for four kinds of files: lists of the app itself, masters that it can make
+        again at any time from raw scans that are there and have not changed, sidecars in which
+        nobody else has entered anything, and files of its own for which it has proven that the new
+        one has all of it, see ``says_the_same`` of images.
         """
         place = staging(path.parent, path.suffix)
         self.retired.append((place, path.name))
