@@ -317,6 +317,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # When this process is gone, the container kills all others at once.
     await asyncio.to_thread(service.close)
     await asyncio.wait([watcher], timeout=1)
+    events.loop = None  # it is closed after this
 
 
 app = FastAPI(title="Photo Scanner", lifespan=_lifespan, docs_url=None, redoc_url=None)
