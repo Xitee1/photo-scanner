@@ -55,6 +55,7 @@ from photo_scanner.changes import (
 )
 from photo_scanner.copies import Copies
 from photo_scanner.discovery import Search
+from photo_scanner.drafts import Drafts, look_of, size_of
 from photo_scanner.errors import RequestError
 from photo_scanner.freshen import Look, Plain, visible
 from photo_scanner.images import MM_PER_INCH
@@ -778,7 +779,7 @@ class Service:
         self.live = LiveView()
         self.previews = Previews(
             settings.CONFIG_DIR / "previews",
-            lambda path: self.emit({"type": "preview", "file": self.library.name(path)}),
+            self._on_preview,
             lambda path: self.picture(path, is_turned=False),
         )
         self.imports = Imports(self, settings.CONFIG_DIR)
@@ -860,6 +861,7 @@ class Service:
         self._copies = Copies(settings.CONFIG_DIR / "raws")
         self.library.trash.on_erased = self._copies.erased
         self._plains = Plains(settings.CONFIG_DIR / "freshen")
+        self._drafts = Drafts()
         self._plain_lock = threading.Lock()
         self._plain_due = 0.0  # when it is looked again for photos without a small version
         self._without_plain: list[str] = []  # that were found then
@@ -1189,7 +1191,7 @@ class Service:
 
     def _follow_folder(self, old: str, new: str, follow: Callable[[str], str]) -> None:
         known_by_name = self._changes, self._made, self._before, self._deletions, self._emptied
-        for known in (*known_by_name, self._last_run):
+        for known in (*known_by_name, self._last_run, self._drafts.shown):
             for name in [name for name in known if follow(name) != name]:
                 known[follow(name)] = known.pop(name)
         self._emptied = {
@@ -1487,6 +1489,8 @@ class Service:
         being_read = {path for path, _ in list(self._being_read.values())}
         if photo.master:
             master = file_state(photo.master) | sidecar.get("master", {})
+            if draft := self._draft_of(photo, sidecar, album):
+                master["draft"] = draft
         return {
             "name": photo.name,
             "version": _version(photo, sidecar, lambda path: file_state(path)["bytes"]),
@@ -1518,6 +1522,23 @@ class Service:
             "sidecar": photo.sidecar.name if photo.sidecar else None,
             "unreadable": is_unreadable,
         }
+
+    def _draft_of(self, photo: Photo, sidecar: Sidecar, album: Album) -> dict | None:
+        """What can be shown until the master of a photo has the look that was chosen: the key of
+        the picture, see ``draft``, and its size in mm. None if the master shows it already."""
+        master, shown = sidecar.get("master", {}), self._drafts.shown.get(photo.name)
+        look = look_of(master)
+        if not photo.scans or photo.name not in self._waiting or None in (shown, look):
+            return None
+        path = photo.scans[min(photo.scans)]
+        entries = {entry["file"]: entry for entry in sidecar.get("scans", [])}
+        entry, info = entries.get(path.name, {}), album.files.get(path.name)
+        is_known = info and "size_mm" in entry and _has_crop_of(master, entry, info[0])
+        if look == shown or not is_known:
+            return None
+        strength = master.get("freshen", {}).get("automatic")
+        key = _digest([photo.name, look, strength, _capture(entry), info])
+        return {"key": key, "size_mm": size_of(master)}
 
     @staticmethod
     def _is_freshened(photo: Photo, sidecar: Sidecar) -> bool | None:
@@ -3557,6 +3578,7 @@ class Service:
 
     def _is_made(self, name: str) -> None:
         self._waiting.discard(name)
+        self._drafts.shown.pop(name, None)
         self._unfinished.discard(name)
         self._told.discard(name)
         try:
@@ -3927,6 +3949,7 @@ class Service:
     def _forget(self, name: str) -> None:
         """There is no photo with this name any more."""
         for known in (
+            self._drafts.shown,
             self._changes,
             self._made,
             self._before,
@@ -3942,11 +3965,13 @@ class Service:
     def _follow(self, name: str, new_name: str) -> None:
         """A photo is called differently now."""
         is_halted = name in self._unfinished
-        deletions = self._deletions.get(name)
+        deletions, shown = self._deletions.get(name), self._drafts.shown.get(name)
         self._forget(name)
         if is_halted:
             self._note_unfinished(new_name)
             self._halted.add(new_name)
+        if shown:
+            self._drafts.shown[new_name] = shown
         if deletions:
             self._deletions[new_name] = [self._key_now(key) for key in deletions]
         if self._noted.get(folder_of(name)) == name:
@@ -4272,9 +4297,11 @@ class Service:
         sidecar = self.library.read_sidecar(photo)
         if photo.scans and not note and not _lacks_raws(photo, sidecar):
             master = sidecar.setdefault("master", {})
+            shown = look_of(master)
             master.update(turn=(master.get("turn", 0) + degrees) % 360, check_turn=False)
             with self._change(masters=[name]) as change:
                 self._put_sidecar(change, photo, sidecar)
+            self._begin_draft(name, shown)
             self._ask_rebuild(name)
             return
         if note and (entry := self._camera_note(sidecar, note)):
@@ -4401,6 +4428,7 @@ class Service:
             raise RequestError("changed_meanwhile", name=name)
         sidecar = self.library.read_sidecar(photo)
         master = sidecar.setdefault("master", {})
+        before = look_of(master)
         chosen: Automatic = {"angle": angle, "crop_mm": crop}
         if self._detected.pop(name, None) == chosen:
             master["automatic"] = chosen
@@ -4410,6 +4438,7 @@ class Service:
         _accept_edges(sidecar)
         with self._change(masters=[name]) as change:
             self._put_sidecar(change, photo, sidecar)
+        self._begin_draft(name, before)
         self._told.discard(name)  # somebody waits for it now
         self._ask_rebuild(name)
 
@@ -4498,7 +4527,7 @@ class Service:
         master, crop = sidecar.setdefault("master", {}), _rounded(found[first])
         if master.get("edited"):
             return
-        before = _crop_of(sidecar)
+        before, shown = _crop_of(sidecar), look_of(master)
         is_other = not _is_same_crop(before[0], crop)
         if is_other:
             master.update(crop, automatic=crop, check_crop=found[first].is_unsure)
@@ -4517,6 +4546,7 @@ class Service:
             self._put_sidecar(change, photo, sidecar)
         detection.before[name] = before, after[0]
         if is_other:
+            self._begin_draft(name, shown)
             self._ask_rebuild(name)
 
     def _tell_detected(self, detection: Detection) -> None:
@@ -4532,17 +4562,18 @@ class Service:
         """Only for photos that nobody has cropped in another way since."""
         changed = self._cropped.pop(key)
         found = self._there(name for name in changed if name not in self._moving)
-        restored, others = [], []
+        restored, others = [], {}
         for photo in filter(None, found.values()):
             (before, marked), after = changed[photo.name]
             sidecar = self.library.read_sidecar(photo)
             master = sidecar.get("master", {})
+            shown = look_of(master)
             if _crop_of(sidecar)[0] != after or master.get("edited"):
                 continue
             master.update({"check_crop": False} | before)
             if not _is_same_crop(before, after):
                 master["edited"] = True  # or the next master would get the other crop again
-                others.append(photo.name)
+                others[photo.name] = shown
             for entry in sidecar.get("scans", []):
                 if entry["file"] in marked:
                     entry["cut_off"] = True
@@ -4551,7 +4582,8 @@ class Service:
             raise RequestError("cannot_undo")
         with self._change("cannot_restore", masters=others) as change:
             self._put_sidecars(change, restored)
-        for name in others:
+        for name, shown in others.items():
+            self._begin_draft(name, shown)
             self._ask_rebuild(name)
         self._message("undone")
         self.emit_photos()
@@ -4747,6 +4779,7 @@ class Service:
             raise RequestError("no_scans", name=name)
         sidecar = self.library.read_sidecar(photo)
         master = sidecar.setdefault("master", {})
+        shown = look_of(master)
         before = master.pop("freshen", None)
         if before == after:
             return False
@@ -4758,9 +4791,57 @@ class Service:
         with self._change(masters=[name] if is_other else []) as change:
             self._put_sidecar(change, photo, sidecar)
         if is_other:
+            self._begin_draft(name, shown)
             self._told.discard(name)  # somebody waits for it now
             self._ask_rebuild(name)
         return is_other
+
+    # --- Masters that are still being calculated ------------------------------------------
+
+    def _begin_draft(self, name: str, shown: tuple | None) -> None:
+        """A photo has got another look, and ``shown`` is the one from before."""
+        is_changed = name in self._waiting or name in self._halted
+        self._drafts.begin(name, shown, is_changed=is_changed)
+
+    def _on_preview(self, path: Path) -> None:
+        for file in (self.library.name(path), *self._drafts.awaited(path)):
+            self.emit({"type": "preview", "file": file})
+
+    def draft(self, name: str, key: str) -> Pictures | None:
+        """Pictures of what the master will look like, see ``drafts``. None if the preview of the
+        raw scan has to be made first, an event tells when to ask again. Raises FileNotFoundError if
+        the photo gets another look meanwhile or its master is ready."""
+        with self._drafts.making:
+            if known := self._drafts.get(key):
+                return known
+            with self._lock:
+                view = self._view(folder_of(name))
+                photo = view.photos.get(name)
+                sidecar = copy.deepcopy(photo and self._data_of(photo, view.album)) or {}
+                wanted = photo and photo.master and self._draft_of(photo, sidecar, view.album)
+                if not wanted or wanted["key"] != key:
+                    raise FileNotFoundError(name)
+                files, path = view.album.files, photo.scans[min(photo.scans)]
+                info = files[photo.master.name]
+                own_key = _plain_key(photo, sidecar, info, lambda one: files.get(one.name, (0,))[0])
+            if not (plain := self._plains.get(own_key)):  # the crop is another one
+                if not (preview := self.previews.get(path, LARGE)):
+                    self._drafts.wait_for(path, self.library.name(photo.master))
+                    return None
+                entry = next(one for one in sidecar["scans"] if one["file"] == path.name)
+                plain = self._plain_from(images.from_jpeg(preview), entry, sidecar["master"])
+            return self._drafts.make(key, plain, sidecar["master"].get("freshen"))
+
+    def _plain_from(self, preview: np.ndarray, entry: ScanEntry, master: MasterEntry) -> Plain:
+        """The small version of a master, only from the ``preview`` of its first scan."""
+        turn, size = entry.get("turn", 0), entry["size_mm"]
+        if "view" not in entry:  # the preview of a file from a camera is as it lay there
+            preview = images.turned(np.ascontiguousarray(preview), turn // 90)
+        width, height = size[::-1] if turn % 180 else size
+        dpi = preview.shape[1] / width * MM_PER_INCH, preview.shape[0] / height * MM_PER_INCH
+        scan = self._prepare(preview, {**entry, "dpi": dpi}, False, master.get("even_light", True))
+        picture, _ = processing.build_master([scan], [None], _geometry(master))
+        return Plain(images.to_bits(np.rot90(picture, -master.get("turn", 0) // 90), 8))
 
     def jpgs(self, names: list[str]) -> Iterator[tuple[str, bytes]]:
         """Pictures to send to others, without photos whose master is not there yet."""

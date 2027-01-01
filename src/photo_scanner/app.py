@@ -929,6 +929,20 @@ def _get_pending(scan: int, size: Literal["400", "2000"] = "400") -> Response:
     return Response(data, media_type="image/jpeg", headers=FOREVER)
 
 
+@app.get("/api/drafts/{key}.jpg")
+def _get_draft(key: str, photo: str, size: int = SMALL) -> Response:
+    """What a master will look like that is still being calculated."""
+    if size not in (SMALL, LARGE):
+        raise HTTPException(404)
+    try:
+        pictures = service.draft(photo, key)
+    except FileNotFoundError:
+        raise HTTPException(404) from None
+    if not pictures:
+        return Response(status_code=202, headers={"Cache-Control": "no-store"})
+    return Response(pictures[size], media_type="image/jpeg", headers=FOREVER)
+
+
 @app.get("/api/files/{file:path}/full.jpg")
 def _get_full(file: str) -> Response:
     with _full:  # whoever goes from photo to photo quickly would have many of them in the memory

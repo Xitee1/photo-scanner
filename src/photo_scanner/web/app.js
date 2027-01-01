@@ -696,16 +696,18 @@ addEventListener('beforeunload', (event) => {
 });
 const filePath = (file) => `files/${encodeURIComponent(inside(view.folder, file))}`;
 /** The file of a camera is never turned, only its picture. */
-const imageUrl = (entry, size) =>
-  entry.pending
-    ? `api/pending/${entry.pending}/preview.jpg?size=${size}`
-    : `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}${entry.imported && entry.turn ? `&turn=${entry.turn}` : ''}`;
+const imageUrl = (entry, size) => {
+  if (entry.pending) return `api/pending/${entry.pending}/preview.jpg?size=${size}`;
+  if (entry.draft)
+    return `api/drafts/${entry.draft.key}.jpg?${new URLSearchParams({ photo: entry.photo, size })}`;
+  return `api/${filePath(entry.file)}/preview.jpg?size=${size}&v=${entry.version}${entry.imported && entry.turn ? `&turn=${entry.turn}` : ''}`;
+};
 /** A picture whose preview may have to be made first, until then the progress bar is shown. */
 const previewImage = (entry, attributes = '') =>
   `<img alt="" data-preview="${escape(inside(view.folder, entry.file))}" src="${imageUrl(entry, 400)}" ${attributes} />
     ${busyBox('', 'waiting')}`;
 const fullUrl = (entry) =>
-  entry.pending
+  entry.pending || entry.draft
     ? imageUrl(entry, 2000)
     : `api/${filePath(entry.file)}/full.jpg?v=${entry.version}`;
 
@@ -813,6 +815,7 @@ function receive({ type, ...data }) {
       delete image.dataset.isLoading;
     }
     sharpen();
+    followPictures();
   } else if (type === 'photos') {
     view.folder ??= data.folder;
     if (data.folder !== view.folder) return; // it was left meanwhile
@@ -835,6 +838,7 @@ function receive({ type, ...data }) {
     followWaitingFile();
     if (before && !isNamed) showNewFile(before);
     searchChanged();
+    followPictures();
     followTurns();
     for (const go of whenLoaded.splice(0)) setTimeout(go);
     if (!loaded) followAddress();
@@ -1449,9 +1453,10 @@ function notedPhotos() {
       <div><i>${pendingImage(pending)}</i><span>${busyText(pending)}</span></div></div>`;
   const names = view.photo || !server.last.includes(chosen) ? [chosen] : server.last;
   const photos = server.photos.filter(({ name }) => names.includes(name));
-  const content = ({ name, master, scans }) =>
-    `<i>${master || scans[0] ? previewImage(master ?? scans[0]) : ''}</i>
-      <span>${escape(titleOf(name))}</span>`;
+  const content = (photo) => {
+    const shown = pictureOf(photo) ?? photo.scans[0];
+    return `<i>${shown ? previewImage(shown) : ''}</i><span>${escape(titleOf(photo.name))}</span>`;
+  };
   const items = photos.map((photo) =>
     photos.length < 2
       ? `<div>${content(photo)}</div>`
@@ -1684,9 +1689,9 @@ function checkStrip(photo) {
 
 function gridItem(photo) {
   const { name, master, scans, notes } = photo;
-  const shown = master ?? scans[0];
+  const shown = pictureOf(photo) ?? scans[0];
   const turned = turnedBy(name);
-  const place = master ? { ...master, upright: turned } : shown;
+  const place = master ? { ...shown, upright: turned } : shown;
   const selected = view.selection.has(name);
   const id = `data-value="${escape(name)}"`;
   // A click on it opens the photo, like everywhere else on the tile.
@@ -1713,6 +1718,64 @@ function gridItem(photo) {
 const caption = (title, { note = '', taken = '' } = {}) =>
   `<div class="name caption"><span title="${[title, escape(note)].filter(Boolean).join('\n')}">${title}</span></div>
     <div class="caption" title="${dateText(taken)}">${dateText(taken)}</div>`;
+
+// --- Masters that are not ready -----------------------------------------------
+
+/**
+ * The pictures that are shown for the masters, by the names of the photos. A new one takes the place
+ * of the old one once it is there, so nothing flashes up. Until a master is ready, there is a draft.
+ */
+const pictures = new Map();
+const loadingPictures = new Map(); // their addresses, by the names of the photos
+
+const latestPicture = ({ name, master }) =>
+  master?.draft
+    ? { ...master, photo: name, size_mm: master.draft.size_mm, version: master.draft.key }
+    : master;
+const pictureOf = (photo) => photo.master && (pictures.get(photo.name) ?? latestPicture(photo));
+const isSamePicture = (one, other) => imageUrl(one, 400) === imageUrl(other, 400);
+/** The latest one is still on its way. */
+const isPictureLate = (photo) =>
+  Boolean(photo.master) && !isSamePicture(pictureOf(photo), latestPicture(photo));
+
+function isOnScreen(name) {
+  if (view.photo) return view.photo === name;
+  const box = tiles.get(name)?.node.getBoundingClientRect();
+  return Boolean(box?.width) && box.bottom > 0 && box.top < innerHeight;
+}
+
+/** Load the pictures that are seen and have changed. All others are loaded when they are seen. */
+function followPictures() {
+  const names = new Set(server.photos.map(({ name }) => name));
+  for (const name of pictures.keys()) if (!names.has(name)) pictures.delete(name);
+  for (const photo of server.photos) {
+    const latest = latestPicture(photo);
+    if (!latest) pictures.delete(photo.name);
+    else if (!isPictureLate(photo) || !isOnScreen(photo.name)) pictures.set(photo.name, latest);
+    else loadPicture(photo.name, latest);
+  }
+}
+
+async function loadPicture(name, entry) {
+  const url = imageUrl(entry, 400);
+  if (loadingPictures.get(name) === url) return;
+  loadingPictures.set(name, url);
+  const load = async (size) => {
+    const image = Object.assign(new Image(), { src: imageUrl(entry, size) });
+    await image.decode();
+    return image;
+  };
+  const isOpen = view.photo === name;
+  const loaded = await Promise.all([load(400), isOpen && load(2000)]).catch(() => null);
+  if (loadingPictures.get(name) !== url) return; // there is another one since
+  loadingPictures.delete(name);
+  const photo = findPhoto(name);
+  if (!loaded || !photo?.master || !isSamePicture(latestPicture(photo), entry)) return; // an event tells more
+  if (isOpen) keepSharp(imageUrl(entry, 2000), loaded[1]);
+  pictures.set(name, entry);
+  followTurns();
+  render();
+}
 
 // --- Turning ----------------------------------------------------------------
 
@@ -1758,7 +1821,8 @@ async function sendTurns() {
     }
     // Another master may have come since the click.
     const { version } = photo.notes.find((other) => other.file === file) ?? photo.master ?? {};
-    Object.assign(entry, { isSending: true, sent: open, open: 0, version, wasBusy: false });
+    const turn = ((photo.master?.turn ?? 0) + open + 720) % 360;
+    Object.assign(entry, { isSending: true, sent: open, open: 0, version, turn, wasBusy: false });
     const label = t(`turn_${file ? 'note' : 'photo'}_${(open + 360) % 360 === 270 ? 'left' : 'right'}`);
     const done = await named(label, () =>
       api('POST', `${photoPath(name)}/turn`, { degrees: open, file }),
@@ -1776,6 +1840,9 @@ function followTurns() {
     const note = photo?.notes.find((other) => other.file === entry.file);
     const { version } = note ?? photo?.master ?? {};
     if (!photo || (entry.file && !note)) turns.delete(key);
+    else if (!note && isPictureLate(photo)) entry.wasBusy ||= photo.busy;
+    else if (!note && entry.sent && photo.master?.draft && photo.master.turn === entry.turn)
+      Object.assign(entry, { sent: 0, wasBusy: false }); // the draft is turned already
     else if (photo.busy) entry.wasBusy = true;
     else if (entry.sent && !entry.isSending && (version !== entry.version || entry.wasBusy))
       Object.assign(entry, { sent: 0, version, wasBusy: false });
@@ -2165,8 +2232,9 @@ function moveNoteDialog(dialog) {
   const search = `<label class="search">${icon('search')}
     <input name="search" value="${escape(dialog.search)}" aria-label="${t('search')}"
       placeholder="${t('search')}" autocomplete="off" /></label>`;
-  const choice = ({ name, master, scans }) => {
-    const shown = master ?? scans[0];
+  const choice = (photo) => {
+    const { name, scans } = photo;
+    const shown = pictureOf(photo) ?? scans[0];
     const title = escape(titleOf(name));
     return `<button class="candidate" data-action="choose-photo" data-value="${escape(name)}"
       title="${title}" aria-pressed="${name === dialog.to}">
@@ -2205,6 +2273,7 @@ const tops = new Map(); // how far the folders were scrolled when they were left
 /** Show a folder. New scans keep going where they went. Going back leads to the same place. */
 function show(folder, isBack = false) {
   tops.set(view.folder, view.top);
+  for (const known of [pictures, loadingPictures]) known.clear();
   loaded = false;
   stopWaiting();
   stopWaiting = waitForDrive();
@@ -2543,11 +2612,12 @@ function viewer(photo) {
     ${iconButton('turn', 'turnLeft', t(`turn_${what}_left`), 'data-value="-90"', lockedTurn)}
     ${iconButton('turn', 'turnRight', t(`turn_${what}_right`), 'data-value="90"', lockedTurn)}`;
 
+  const masterPicture = pictureOf(photo);
   const tile = (entry, label, caption = '', title = '', style = '', overlay = '') =>
     `<button class="tile ${style}" data-action="show" data-value="${escape(entry?.file ?? '')}"
       aria-current="${!view.slot && (file ?? null) === (entry === master ? null : entry)}"
       title="${title}">
-      <div>${entry ? previewImage(entry) : ''}
+      <div>${entry ? previewImage(entry === master ? masterPicture : entry) : ''}
         ${entry?.saving || isReading(entry) || isRaw(photo, entry) ? busyBox() : overlay}</div>
       <span class="caption">${label}${caption ? `<br />${caption}` : ''}</span></button>`;
   const scanTiles = scans.map((scan) => {
@@ -2561,7 +2631,7 @@ function viewer(photo) {
       aria-current="${view.slot === kind}">
       <div>${icon(name)}</div><span class="caption">${label}</span></button>`;
 
-  const image = `${shown ? largeImage(shown, { isNote, turned }) : ''}
+  const image = `${shown ? largeImage(shown === master ? masterPicture : shown, { isNote, turned }) : ''}
     ${isShown && !turned ? photoBox(photo, busyText(photo, photo.isWaiting ? 'busy' : 'master_busy')) : isReading(file) ? busyBox(t('reading_back')) : ''}`;
   let title = photo.isWaiting ? t('photo') : escape(shown?.file ?? titleOf(photo.name));
   if (view.slot) title = t(view.slot === 'note' ? 'scan_note' : 'add_scan');
@@ -2575,7 +2645,7 @@ function viewer(photo) {
       ${iconButton('details', 'info', t('details_tooltip'), `aria-pressed="${view.details}"`)}
       ${view.slot ? '' : remove}</div>
     <div class="stage">
-      ${view.slot ? freePlace(view.slot, master ?? scans[0]) : image}
+      ${view.slot ? freePlace(view.slot, masterPicture ?? scans[0]) : image}
       ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
@@ -2600,6 +2670,10 @@ const largeImage = (shown, { isNote = false, turned = 0 } = {}) =>
 
 // The addresses of the sharper pictures that were shown last. They are there without a delay.
 const sharpened = new Map();
+function keepSharp(url, image) {
+  sharpened.set(url, image);
+  if (sharpened.size > 6) sharpened.delete(sharpened.keys().next().value);
+}
 
 /** Put the sharper picture into the place of the small one as soon as it is ready. */
 async function sharpen() {
@@ -2616,8 +2690,7 @@ async function sharpen() {
       () => false,
     );
     if (!isLoaded) return; // an event tells when it is there
-    sharpened.set(url, next);
-    if (sharpened.size > 6) sharpened.delete(sharpened.keys().next().value);
+    keepSharp(url, next);
   }
   delete image.dataset.sharp;
   image.classList.remove('missing');
@@ -3320,9 +3393,14 @@ function startZoom({ full: url, file, size, saving, pixels }, ratio) {
 }
 
 /** The master and the scans of a photo show the same, so one can switch between them. */
+const isSameSize = (one, other) => {
+  const [sizes, others] = [one, other].map((size) => String(size).split(',').map(Number));
+  return sizes.every((side, n) => Math.abs(side - others[n]) < 1); // mm
+};
 const canKeepZoom = (image) =>
   image?.dataset.size &&
-  (image.dataset.file !== zoom.file || zoom.saving) && // it has its file now
+  // It has its file now, or a new master shows the same part of the photo.
+  (image.dataset.file !== zoom.file || zoom.saving || isSameSize(image.dataset.size, zoom.size)) &&
   zoom.url &&
   zoom.width &&
   zoom.size &&
