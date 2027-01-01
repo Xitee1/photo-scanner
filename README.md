@@ -302,8 +302,10 @@ parallel with the same images. To run just one group locally, add `-e TEST_GROUP
 `photo-scanner-test` in the last command (groups 1 to 4). New test files join group 4
 automatically. The split in `tests/conftest.py` is based on the test durations in the job logs.
 
-Push to `test` for a trial run without publishing. On `main`, the workflow publishes the
-image from that run as `latest` and `commit-<short SHA>` only after all four groups pass.
+Push to `test` for a trial run without publishing. Push to `release` to publish: after all four
+groups pass, the workflow moves `main` to that commit and publishes the image from that run as
+`latest` and `commit-<short SHA>`. The run fails if `main` has commits that `release` lacks. A push
+to `main` runs the same tests and publishes as well.
 
 To run the app with the virtual scanner of SANE, set
 `SANE_CONFIG_DIR=/usr/share/photo-scanner/test-scanner`.

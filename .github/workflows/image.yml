@@ -2,7 +2,7 @@ name: Image
 
 on:
   push:
-    branches: [main, test]
+    branches: [main, release, test]
   workflow_dispatch:
 
 permissions:
@@ -65,9 +65,25 @@ jobs:
           docker run --rm --pull never --network none --dns 127.0.0.1 -v "$PWD:/tests:ro" \
             -e TEST_GROUP=${{ matrix.group }} photo-scanner-test
 
+  # A push with the token of the workflow starts no second run on `main`.
+  forward:
+    if: github.ref == 'refs/heads/release'
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Move main to the commit that was tested
+        run: git push origin "$GITHUB_SHA:refs/heads/main"
+
   publish:
-    if: github.ref == 'refs/heads/main'
-    needs: [build, test]
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      (github.ref == 'refs/heads/main' || needs.forward.result == 'success')
+    needs: [build, test, forward]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
