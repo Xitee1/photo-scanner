@@ -478,6 +478,15 @@ const savePhoto = (name, change, onError, seen = isWaiting(name) ? '' : partsIn(
 };
 
 /**
+ * Which photo somebody means in its details, and the parts that it had when they were drawn. What
+ * was typed before the photo had its name is not all that this photo has.
+ */
+function photoIn(details) {
+  const { of: shown, seen } = details?.dataset ?? {};
+  return { photo: isWaiting(shown) ? shown : view.photo, seen };
+}
+
+/**
  * Notes and tags by the names of their photos, as long as the app does not have all of them. What it
  * tells meanwhile may be older, and the next tag must not be added to that.
  */
@@ -3796,15 +3805,14 @@ function chooseCell(value) {
   if (isDone) return setDate(place, `${start}/${end}`, side === 'end');
 }
 
-async function setDate(place, date, close) {
+async function setDate(place, date, close, { photo, seen } = { photo: view.photo }) {
   if (close) closePicker();
   delete view.wrong.taken;
   if (place === 'dialog') {
     view.dialog.taken = dateText(date);
     return;
   }
-  const photo = currentPhoto();
-  await savePhoto(photo.name, { taken: date });
+  await savePhoto(photo, { taken: date }, undefined, seen);
 }
 
 function closePicker() {
@@ -4897,9 +4905,9 @@ const actions = {
     openPicker(place, known?.date ?? '');
     view.picker.grab = byKey && !document.activeElement.matches('input');
   },
-  'clear-date'(place) {
+  'clear-date'(place, { target }) {
     view.picker = null;
-    return setDate(place, '');
+    return setDate(place, '', false, photoIn(target.closest('.details')));
   },
   'picker-mode'(mode) {
     const { picker: open } = view;
@@ -5062,12 +5070,13 @@ const actions = {
     return done;
   },
   'take-date': (taken) => savePhoto(view.photo, { taken }),
-  async 'take-text'(file) {
-    const { name, notes } = currentPhoto();
-    const { text } = notes.find((note) => note.file === file);
-    const typed = $('.details [name="note"]').value.trim();
+  async 'take-text'(file, { target }) {
+    const details = target.closest('.details');
+    const { photo: name, seen } = photoIn(details);
+    const { text } = currentPhoto().notes.find((note) => note.file === file);
+    const typed = $('[name="note"]', details).value.trim();
     const note = [typed, text].filter(Boolean).join('\n');
-    const done = await savePhoto(name, { note });
+    const done = await savePhoto(name, { note }, undefined, seen);
     if (done !== undefined)
       await dismissText(done.name, titleOf(done.name) + file.slice(titleOf(name).length));
   },
@@ -5464,9 +5473,7 @@ document.addEventListener('change', async ({ target }) => {
       );
     $('#dialog').source = null; // show the saved value again if it was refused
   } else {
-    // What was typed before the photo had its name is not all that this photo has.
-    const { of: shown, seen } = target.closest('.details')?.dataset ?? {};
-    const photo = isWaiting(shown) ? shown : view.photo;
+    const { photo, seen } = photoIn(target.closest('.details'));
     delete view.wrong[name];
     if (name === 'name' && !hasName(name, value)) return render();
     await savePhoto(photo, { [name]: value.trim() }, (reason, photo) => {

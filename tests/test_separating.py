@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Route, expect
 
 from photo_scanner import images
+from photo_scanner.backs import Reading
 from photo_scanner.changes import staging
 from photo_scanner.previews import LARGE, SMALL
 from photo_scanner.service import Opened, Request, RequestError, Separation, Service
@@ -22,6 +23,7 @@ from tests.test_changes import Cut, Steps
 from tests.test_safety import FULL, told
 from tests.test_service import (
     PX,
+    being_read,
     draw_photo,
     files,
     last_undo,
@@ -453,28 +455,92 @@ def test_a_change_that_is_sent_twice_counts_once(app, page):
     app.scanner.lay(UPPER, 0)
     scan(app, "photo")
     app.update_photo("foto-0001", None, "Ulm\n1961", "1961")
-    sent = []
+    sent: list[Route] = []
 
     def lose_the_first_answer(route: Route) -> None:
-        sent.append(route.request.post_data)
-        if len(sent) > 1:
-            return route.continue_()
-        assert route.fetch().ok  # the app has done it
-        route.abort()
+        sent.append(route)
+        if len(sent) == 1:
+            assert route.fetch().ok  # the app has done it
+            route.abort()
+        elif len(sent) > 2:
+            route.continue_()
+
+    def until_page(is_done: Callable[[], object]) -> None:
+        """The requests only go on while the browser is asked for something."""
+        until(lambda: page.wait_for_timeout(50) or is_done(), lambda: (len(sent), texts(app)))
 
     page.route("**/api/photos/foto-0001", lose_the_first_answer)
     tile(page, "foto-0001").click()
     page.get_by_role("button", name="Details").click()
-    page.locator("input[name=taken]").fill("1965")
+    page.locator("input[name=taken]").click()
+    page.keyboard.press("Control+a")
+    page.keyboard.type("1965")
     page.keyboard.press("Tab")
-    until(lambda: page.wait_for_timeout(50) or len(sent) == 2, lambda: sent)
-    page.wait_for_timeout(500)
-    assert sent[0] == sent[1] and texts(app) == ("Ulm\n1961", "1965")
+    until_page(lambda: len(sent) == 2)
     note = page.locator("textarea[name=note]")
     expect(note).to_have_value("Ulm\n1961")
-    note.fill("Bonn")
+    note.click()
+    page.keyboard.press("Control+a")
+    page.keyboard.type("Bonn")
+    with page.expect_response("**/api/photos/foto-0001"):  # while somebody types
+        sent[1].continue_()
+    assert sent[0].request.post_data == sent[1].request.post_data
+    assert texts(app) == ("Ulm\n1961", "1965")
     page.keyboard.press("Tab")
-    until(lambda: texts(app) == ("Bonn", "1965"), lambda: texts(app))
+    until_page(lambda: texts(app) == ("Bonn", "1965"))
+    expect(note).to_have_value("Bonn")
+
+
+@only_if(CHROMIUM, "Chromium is not installed")
+def test_the_cross_takes_away_the_date_that_it_shows(app, page, gate, monkeypatch):
+    """The second photo turns out to be a known one with another date."""
+    lay_together(app, (LOWER, 80, 60, 0))
+    scan(app, "photo")
+    app.update_photo("foto-0001", None, "Oma", "1961")
+    save_together(app, "foto-0002", (UPPER, 80, 60, 0), (LOWER, 80, 111, 0), turn=0)
+    gate.hold(monkeypatch, app, "_write_parts")
+    app.separate("foto-0002", "foto-0002-1.tif")
+    until(lambda: app.photos_state()["pending"], lambda: app.events)
+    page.locator(".item .open[data-value^='.']").click()
+    page.get_by_role("button", name="Details").click()
+    taken = page.locator("input[name=taken]")
+    taken.click()
+    page.keyboard.type("1965")
+    page.keyboard.press("Enter")  # the field stays in use
+    until(lambda: app.photos_state()["pending"][0]["texts"].get("taken") == "1965", "not saved")
+    gate.open()
+    until(lambda: texts(app) == ("Oma\n1965", "1961"), lambda: texts(app))
+    expect(page.locator("#snackbar")).to_contain_text("Separated into")
+    wait(app)
+    page.wait_for_timeout(500)  # the page knows the photo
+    expect(taken).to_have_value("1965")
+    page.locator("[data-action=clear-date]").click()
+    expect(taken).to_have_value("1961")
+    assert texts(app) == ("Oma", "1961")
+
+
+@only_if(CHROMIUM, "Chromium is not installed")
+def test_a_suggested_text_replaces_nothing_that_came_meanwhile(app, page, gate, monkeypatch):
+    """It is taken with a click right out of the field."""
+    lay(app)
+    scan(app, "note", "foto-0001")
+    app._being_read["mark"] = being_read(app, "foto-0001-note-1.tif")
+    app._on_back("mark", Reading([], False, "Ulm"))
+    gate.hold(monkeypatch, app, "_write_parts")
+    monkeypatch.setattr(app, "_replace_by_parts", broken)
+    app.describe_scan(separate(app), "", "Opa")
+    tile(page, "foto-0001").click()
+    page.get_by_role("button", name="Details").click()
+    note = page.locator("textarea[name=note]")
+    note.click()
+    page.keyboard.type("Oma")
+    gate.open()
+    until(lambda: texts(app)[0] == "Opa", lambda: texts(app))
+    expect(page.locator("#snackbar")).to_contain_text("foto-0001")  # the page knows it as well
+    page.locator("[data-action=take-text]").click()
+    until(lambda: "Ulm" in texts(app)[0], lambda: texts(app))
+    assert texts(app)[0] == "Oma\nUlm\nOpa"
+    expect(note).to_have_value("Oma\nUlm\nOpa")
 
 
 @only_if(CHROMIUM, "Chromium is not installed")
