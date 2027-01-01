@@ -1087,7 +1087,7 @@ def test_a_date_is_cleared_while_a_photo_gets_its_name(app, page, recognising):
     page.keyboard.press("Tab")
     until(lambda: app.photos_state()["pending"][0]["texts"].get("taken"), "nothing was saved")
     held = []
-    page.route(re.compile("/api/pending/"), held.append)
+    page.route(re.compile("/api/pending/[^/]+$"), held.append)  # not the previews
     taken.fill("")
     page.keyboard.press("Tab")
     until(lambda: held or page.wait_for_timeout(50), "nothing was sent")
