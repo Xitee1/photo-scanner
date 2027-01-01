@@ -31,6 +31,7 @@ CLEAR = 3  # how much stronger than the noise a streak has to be
 SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
 UNEVEN_MM = 3  # that one border of a print may be wider than the others
 WIDEST_MM = 36  # border of a print
+STRONG_EDGE = 0.6  # support of a clearly visible picture edge in the projected strips
 WRITING_MM = 3  # thicker marks on a border are no writing
 UNLIKE_PAPER = 0.035  # difference from the paper from which something is on it
 PAPER_DRIFT = 0.012  # how much the brightness of plain paper may change in a mm
@@ -533,7 +534,7 @@ def _rectangle(
     # with a straight horizon may otherwise look like extra paper.
     usual = sorted(borders.values())[1]
     wide = [s for s, b in borders.items() if b > usual + UNEVEN_MM * px]
-    if wide and strengths[0] < 0.6:
+    if wide and strengths[0] < STRONG_EDGE:
         levels = [_level(*deep[s][:2], b, px) for s, b in borders.items() if b > 1.5 * px]
         if levels and max(levels) - min(levels) > 0.10:
             return {}, True
@@ -838,7 +839,12 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     if is_framed:
         tilt_from = picture
         if cut_border:
-            sides, inset = picture, 0.14 if frame else 0.25
+            sides, inset = picture, 0.25
+            if frame:
+                # Trim the full transition on clear edges. Keep more of the picture
+                # when the rectangle relies on a faint or only partly visible edge.
+                clear = all(line.support >= STRONG_EDGE for line in frame.values())
+                inset = 0.18 if clear else 0.14
     else:
         tilt_from = paper
         if cut_border:
