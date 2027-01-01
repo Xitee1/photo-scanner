@@ -56,6 +56,7 @@ IMAGE_SUFFIXES = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2"}
 _GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
 _NOT_SHOWN = {"@eaDir", "#recycle", "#snapshot", "lost+found"}  # made by a NAS or file system
 ALBUMS_KEPT = 5
+_ITSELF = "/"  # among the changed files of a folder, no file is called like this
 KEPT_SECONDS = 5  # that an album is used again. Not every folder tells what others change in it.
 _YOUNG = 3_000_000_000  # ns, a file may change twice without another time
 
@@ -170,6 +171,7 @@ class Library:
         self.version = 0  # another one after every change by the app
         self._albums: dict[str, Album] = {}
         self._changed: dict[str, set[str]] = {}  # files by their folders, since these were read
+        self._looked_at = ""  # the folder that is being read, or was the last one
         self._looking, self._marking = threading.Lock(), threading.Lock()
         # Of the sidecars in all folders, with their bytes and times of change
         self._tags: dict[Path, tuple[tuple[int, int], list[str]]] = {}
@@ -332,8 +334,10 @@ class Library:
         with self._looking:
             with self._marking:
                 changed, albums = self._changed.pop(folder, None), self._albums
+                self._looked_at = folder
             old = albums.pop(folder, None)  # it is kept again if nothing fails
             is_recent = old and not fresh and time.monotonic() - old.seen < KEPT_SECONDS
+            is_recent = is_recent and _ITSELF not in (changed or ())
             if not is_recent or changed is not None:
                 known = old.files if is_recent else {}
                 changed = changed or set()
@@ -395,6 +399,11 @@ class Library:
                 self._albums = old
             for folder, title in places:
                 self._changed.setdefault(folder, set()).add(title)
+                # It may be a folder that is gone or came back, with everything that was in it.
+                name = inside(folder, title)
+                for album in {*self._albums, self._looked_at}:
+                    if title and f"{album}/".startswith(f"{name}/"):
+                        self._changed.setdefault(album, set()).add(_ITSELF)
 
     def _group(
         self, folder: str, titles: Iterable[str], read: Callable[[Path], Sidecar | None]

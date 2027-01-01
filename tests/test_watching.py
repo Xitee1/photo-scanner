@@ -2,11 +2,13 @@
 
 import asyncio
 import importlib
+import shutil
 import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
+from watchfiles import Change
 
 from tests import test_folders, test_service
 from tests.conftest import soon
@@ -47,6 +49,43 @@ def test_a_change_before_the_folder_is_watched(app, web, module, monkeypatch):
     monkeypatch.setattr(module, "awatch", late)
     with web.websocket_connect("/api/events?folder=A") as socket:
         assert names(socket, "A", ["A/foto-0001"]) == ["A/foto-0001"]
+
+
+@pytest.mark.parametrize("has_begun", [False, True])
+@pytest.mark.parametrize("folder", ["B", "B/C"])
+def test_an_open_folder_is_deleted_before_it_is_watched(
+    app, web, module, monkeypatch, has_begun, folder
+):
+    """A window has just gone there, and only the folder above it is watched yet. ``has_begun``
+    tells whether it has already told something."""
+    (app.library.folder / folder).mkdir(parents=True)
+    is_gone = threading.Event()
+
+    async def watch(*paths, stop_event, **options):
+        if has_begun:
+            yield set()
+        while not is_gone.is_set() and not stop_event.is_set():
+            await asyncio.sleep(0.01)
+        yield {(Change.deleted, str(app.library.folder / "B"))}
+        await stop_event.wait()  # nothing else happens
+
+    monkeypatch.setattr(module, "awatch", watch)
+    with web.websocket_connect("/api/events") as socket:
+        # The app watches the folders that were open when it has begun, until something happens.
+        assert names(socket, "", []) == []
+        socket.send_json({"folder": folder})
+        assert names(socket, folder, []) == []
+        shutil.rmtree(app.library.folder / "B")
+        is_gone.set()
+
+        def nearest() -> str:
+            while (event := socket.receive_json())["type"] != "photos" or event[
+                "nearest"
+            ] == folder:
+                pass
+            return event["nearest"]
+
+        assert soon(nearest) == ""
 
 
 def test_the_folder_is_still_watched_after_a_failure(app, web, module, monkeypatch, caplog):
