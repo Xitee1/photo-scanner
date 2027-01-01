@@ -1514,7 +1514,7 @@ def test_the_filters_fit(app, browser, address, locale):
                 assert is_beside or top >= other_bottom or bottom <= other_top, width
     page.set_viewport_size({"width": 720, "height": 700})
     for number in (0, 1):
-        page.locator(".pick").nth(number).click(force=True)
+        page.locator(".pick").nth(number).click()
     selection = page.locator(".selection")
     expect(selection).to_be_visible()
     assert selection.evaluate("bar => bar.scrollWidth <= bar.clientWidth")
