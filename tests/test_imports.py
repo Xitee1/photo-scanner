@@ -1,6 +1,7 @@
 """Pictures from a camera, from the upload to the master."""
 
 import hashlib
+import io
 import struct
 from unittest.mock import Mock
 
@@ -8,8 +9,9 @@ import cv2
 import numpy as np
 import pytest
 import tifffile
+from lxml import etree
 
-from photo_scanner import camera, images, papers, raw
+from photo_scanner import camera, export, images, papers, raw
 from photo_scanner.errors import RequestError
 from tests import test_service as drawn
 from tests.camera import FOCAL, MODEL, PX, SIZE, Camera, lay, raw_file, scene, sheet, table
@@ -19,6 +21,7 @@ from tests.test_service import wait
 app = drawn.app  # the fixture
 LAMP = {"lamp": (1, 0.9, 0.75), "falloff": 0.4}
 SECRETS = (b"2026:12:24", b"SECRET-SERIAL", b"SECRET LENS")
+CAMERA_FIELDS = {"DateTime", "DateTimeOriginal", "Model", "BodySerialNumber", "LensModel"}
 PRINT = draw_photo(150, 100, 4)
 
 
@@ -109,10 +112,20 @@ def master(app, name: str = "foto-0001") -> np.ndarray:
     return images.read(app.library.folder / f"{name}.tif")
 
 
+def check_xmp(packet: bytes) -> None:
+    root = etree.fromstring(packet)
+    for element in root.iter():
+        for key in (element.tag, *element.attrib):
+            name = etree.QName(key).localname
+            assert name not in CAMERA_FIELDS and not name.startswith("GPS")
+    assert not any(secret in packet for secret in SECRETS)
+
+
 def test_a_picture_becomes_a_photo_and_its_file_stays_the_same(app):
     view = Camera(330, (8, 5), 4)
     data = file_of(scene("wood", (PRINT, 200, 150, 5), camera=view, **LAMP), view)
-    assert all(secret in data for secret in SECRETS)
+    original = raw._exif_of_jpeg(io.BytesIO(data))
+    assert original and all(secret in original for secret in SECRETS)
     upload(app, data)
     ready(app)
     app.turn("foto-0001", 90)
@@ -125,13 +138,24 @@ def test_a_picture_becomes_a_photo_and_its_file_stays_the_same(app):
     assert height / width == pytest.approx(142 / 92, rel=0.01)
     assert photo["master"]["no_size"] and images.read_dpi(folder / "foto-0001.tif") is None
     assert not photo["check"] and photo["taken"] == ""
-    sidecar = (folder / "foto-0001.tif.xmp").read_bytes()
-    download = dict(app.jpgs(["foto-0001"]))["foto-0001.jpg"]
-    for content in ((folder / "foto-0001.tif").read_bytes(), sidecar, download):
-        assert not any(secret in content for secret in SECRETS)
-        assert b"DateTimeOriginal" not in content and b"GPS" not in content
+    # Compressed pixels can contain arbitrary byte sequences, including "GPS".
     with tifffile.TiffFile(folder / "foto-0001.tif") as file:
-        assert not {"DateTime", "ExifTag", "GPSTag", "Model"} & {t.name for t in file.pages[0].tags}
+        for tag in file.pages[0].tags:
+            assert tag.name not in CAMERA_FIELDS and tag.name not in {"ExifTag", "GPSTag"}
+            if tag.name == "XMP":
+                check_xmp(tag.value)
+            elif isinstance(tag.value, str | bytes):
+                value = tag.value.encode() if isinstance(tag.value, str) else tag.value
+                assert not any(secret in value for secret in SECRETS)
+    check_xmp((folder / "foto-0001.tif.xmp").read_bytes())
+    download = dict(app.jpgs(["foto-0001"]))["foto-0001.jpg"]
+    _, kinds, blocks = cv2.imdecodeWithMetadata(
+        np.frombuffer(download, np.uint8), flags=cv2.IMREAD_REDUCED_GRAYSCALE_8
+    )
+    assert cv2.IMAGE_METADATA_EXIF not in kinds and cv2.IMAGE_METADATA_XMP in kinds
+    for kind, block in zip(kinds, blocks, strict=True):
+        if kind == cv2.IMAGE_METADATA_XMP:
+            check_xmp(block.tobytes().removeprefix(export._XMP_HEADER))
     assert not any(app.imports._folder.iterdir()) and not any(app._shelf._folder.iterdir())
 
 
