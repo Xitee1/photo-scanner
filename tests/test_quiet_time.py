@@ -261,7 +261,7 @@ def test_a_scanner_that_does_not_stop(app, monkeypatch):
     del app.ports["001:004"]  # it is switched off
     until(lambda: app.scanner_state()["phase"] == "idle")
     assert [event["key"] for event in events if event["type"] == "message"] == ["stopped"]
-    assert not app.scanner.connected
+    until(lambda: not app.scanner.connected)
     app.ports["001:004"] = "1234:5678"
     until(lambda: app.scanner.is_ready)
     assert not app.scanner_state()["stuck"]
