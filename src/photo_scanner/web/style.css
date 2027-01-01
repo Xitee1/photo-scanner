@@ -1695,6 +1695,14 @@ body:has(#drop:not([hidden])) #snackbar {
   background: #fff3;
   margin: 0;
 }
+:is(.thumb, .tile) .busy.clear {
+  background: none;
+}
+/* It has to be seen on light and dark pictures. */
+.busy.clear .progress {
+  background: #0009;
+  box-shadow: 0 0 0 1px #fff6;
+}
 .busy .progress:not(:last-child) {
   margin-bottom: 10px;
 }

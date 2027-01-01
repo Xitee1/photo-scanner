@@ -204,6 +204,10 @@ def test_the_page_changes_the_pictures_without_a_gap(app, page, gate, photo):
     page.wait_for_timeout(200)
     crop(app)
     expect(small).to_have_attribute("src", re.compile("drafts/"))
+    sign = page.locator(".item .busy:not(.waiting)")
+    expect(sign.locator(".progress")).to_be_visible()
+    expect(sign).to_have_css("background-color", "rgba(0, 0, 0, 0)")  # the picture is not darker
+    expect(sign).to_have_text("")
     page.reload()
     expect(small).to_have_attribute("src", re.compile("drafts/"))
     expect(small).not_to_have_js_property("naturalWidth", 0)

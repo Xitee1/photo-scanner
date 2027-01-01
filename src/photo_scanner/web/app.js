@@ -1709,7 +1709,7 @@ function gridItem(photo) {
         ${notes.length ? badge('note', t('has_note')) : ''}
         ${photo.done ? badge('doneAll', t('is_done'), 'done') : ''}
         ${scans.length > 1 ? badge('stack', t('scans', { n: scans.length }), '', scans.length) : ''}</div>
-      ${showsBusy(photo) && !turned ? photoBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
+      ${showsBusy(photo) && !turned ? tileBox(photo, busyText(photo)) : ''}${checkStrip(photo)}
     </div>
     ${caption(escape(titleOf(name)), photo)}`;
   return { key: name, style: selected ? 'selected' : '', html, shape: shapeOf(place) };
@@ -1737,6 +1737,7 @@ const isSamePicture = (one, other) => imageUrl(one, 400) === imageUrl(other, 400
 /** The latest one is still on its way. */
 const isPictureLate = (photo) =>
   Boolean(photo.master) && !isSamePicture(pictureOf(photo), latestPicture(photo));
+const isDraftShown = (photo) => Boolean(photo.master?.draft) && !isPictureLate(photo);
 
 function isOnScreen(name) {
   if (view.photo) return view.photo === name;
@@ -1857,6 +1858,9 @@ const busyText = (photo, key = 'busy') => {
 };
 /** Over a photo, without any movement as long as it waits. */
 const photoBox = (photo, text) => busyBox(text, isQueued(photo) ? 'quiet' : '');
+/** The same on a tile. What the master will look like can be seen without anything over it. */
+const tileBox = (photo, text) =>
+  isDraftShown(photo) ? busyBox('', `clear ${isQueued(photo) ? 'quiet' : ''}`) : photoBox(photo, text);
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
@@ -2649,7 +2653,7 @@ function viewer(photo) {
       ${stepButtons('step', nextPhoto)}
     </div>
     <div class="strip" data-scroll="strip">
-      ${tile(master, t('master'), '', busy ? busyText(photo, 'master_busy') : '', '', showsBusy(photo) ? photoBox(photo, '') : '')}<hr />
+      ${tile(master, t('master'), '', busy ? busyText(photo, 'master_busy') : '', '', showsBusy(photo) ? tileBox(photo, '') : '')}<hr />
       ${scanTiles.join('')}
       ${addTile('scan', isGone ? 'layersClear' : 'add', t(isGone ? 'raws_gone' : 'add_scan'))}<hr />
       ${notes.map((note) => tile(note, t('note_n', { n: note.number }), '', isReading(note) ? t('reading_back') : '')).join('')}
