@@ -302,6 +302,9 @@ parallel with the same images. To run just one group locally, add `-e TEST_GROUP
 `photo-scanner-test` in the last command (groups 1 to 4). New test files join group 4
 automatically. The split in `tests/conftest.py` is based on the test durations in the job logs.
 
+If at most three tests of a group fail, `tests/run.py` runs them once more, one after the other. If
+they pass then, the group passes, and the run on GitHub shows a warning with their names.
+
 Push to `test` for a trial run without publishing. Push to `release` to publish: after all four
 groups pass, the workflow moves `main` to that commit and publishes the image from that run as
 `latest` and `commit-<short SHA>`. The run fails if `main` has commits that `release` lacks. A push
