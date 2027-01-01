@@ -100,6 +100,31 @@ def test_a_similar_photo_is_a_new_one(app, kind):
     assert asked(app) == [("already_scanned_n", ["foto-0001", "foto-0002"])]
 
 
+@pytest.mark.parametrize("is_first", [True, False])
+def test_the_next_one_of_a_series_beside_the_last_one(app, is_first):
+    """The one that was scanned still lies there, as the first one on the glass or the second."""
+    lay_together(app, (ONE, 80, 100, 0))
+    scan(app, "auto")
+    places = (60, 150) if is_first else (150, 60)
+    lay_together(app, (ONE, 80, places[0], 0), (moved_hand(ONE), 80, places[1], 0))
+    scan(app, "auto")
+    assert troubles(app) == ["left_out"]
+    assert names_and_scans(app) == {"foto-0001": 1, "foto-0002": 1}
+    scan(app, "auto")
+    assert asked(app) == [("already_scanned_n", ["foto-0001", "foto-0002"])]
+    go_on(app)
+    assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 2}
+
+
+def test_no_photo_gets_two_scans_at_once(app):
+    """Both prints were turned, so only the scans can be compared."""
+    lay_together(app, (ONE, 80, 100, 0))
+    scan(app, "auto")
+    lay_together(app, (ONE, 80, 60, 180), (ONE, 80, 150, 180))
+    scan(app, "auto")
+    assert names_and_scans(app) == {"foto-0001": 2, "foto-0002": 1}
+
+
 def test_two_prints_of_the_same_picture(app):
     lay_together(app, (ONE, 80, 60, 0))
     scan(app, "photo")

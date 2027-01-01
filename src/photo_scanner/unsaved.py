@@ -38,7 +38,7 @@ class Unsaved:
     is_new: bool = False  # starts a new photo
     source: str | None = None  # the file of a camera on the shelf, before that its path
     others: list = field(default_factory=list)  # captures of the photo, they tell that it is this
-    unlike: list = field(default_factory=list)  # captures of photos that look different for sure
+    unlike: list = field(default_factory=list)  # captures of photos that it cannot be
     texts: dict = field(default_factory=dict)  # what was entered for its photo, until it is saved
     is_kept: bool = False  # lies on the shelf
     is_late: bool = False  # could not be saved, that is tried again

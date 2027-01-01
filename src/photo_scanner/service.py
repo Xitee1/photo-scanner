@@ -156,7 +156,8 @@ class Seen:
     scanner: str
     # Photos that are left out because they were scanned lying the same way, by their places
     left_out: dict[Area, str] = field(default_factory=dict)
-    # Captures of photos that lay the same way but look different, by the places of the new ones
+    # Captures of photos that it cannot be, by the places of the new ones: they lay the same way but
+    # look different, or are another one on the glass
     unlike: dict[Area, list[str]] = field(default_factory=dict)
 
 
@@ -2071,6 +2072,7 @@ class Service:
             self._set_status("scanning", kind=request.kind, photos=len(found))
         recent: list[str] = []
         run: list[str] = []
+        captures = {photo: uuid4().hex for photo in found}
         if request.kind == "auto":  # after the earlier scans are recognised, before the new ones
             self._recognising.submit(lambda: recent.extend(self._recent_photos(request.folder)))
         self._check_safe()
@@ -2082,6 +2084,7 @@ class Service:
             place = wanted[photo]
             part = images.samples_to_srgb(_cut(samples, area, place, dpi), linear)
             entry = {
+                "capture": captures[photo],
                 "scanned": started,
                 "scanner": self.profile.id,
                 "dpi": list(dpi),
@@ -2099,7 +2102,8 @@ class Service:
                 entry["matrix"] = self.profile.capabilities.matrix
             if photo in cut_off:
                 entry["cut_off"] = True
-            unlike = seen.unlike.get(photo, [])
+            others = [capture for other, capture in captures.items() if other != photo]
+            unlike = [*seen.unlike.get(photo, []), *others]  # no photo lies there twice
             self._take(request, part, entry, options, recent, run, unlike=unlike)
             del part
             images.release_samples(samples)
@@ -2137,8 +2141,8 @@ class Service:
     def _find_scanned(
         self, request: Request, seen: Seen
     ) -> tuple[dict[Area, str], dict[Area, list[str]]]:
-        """Photos on the glass that were scanned lying the same way, with their names. And those
-        that look different from others for sure, with the captures of these.
+        """Photos on the glass that were scanned lying the same way, with their names. And for all
+        of them the captures of the photos that they cannot be.
 
         The carriage moves back meanwhile. If this takes longer, the scan goes on without it.
         """
@@ -2170,8 +2174,7 @@ class Service:
         left = self._recognising.submit(names).result(max(0, end - time.monotonic()))
         view, glass = self._view(request.folder), self.profile.glass
         found: dict[Area, str] = {}
-        unlike: dict[Area, list[Photo]] = {}
-        taken: set[Path] = set()
+        unlike: dict[Area, set[str]] = {one.area: set() for one in seen.prints}
         look = None
         for photo in filter(None, map(view.photos.get, left)):
             entries = (self._data_of(photo, view.album) or {}).get("scans", [])
@@ -2189,22 +2192,24 @@ class Service:
                         return {}, {}
                     # A whole photo takes the place of one that was cut off.
                     is_better = entry.get("cut_off") and not one.sides
-                    if one.area in found or path in taken or is_better:
+                    if is_better:
                         continue
                     is_same = repeats.is_same(look, np.array(one.corners), scan)
-                    if is_same:
+                    if is_same and one.area not in found and photo.name not in found.values():
                         found[one.area] = photo.name
-                        taken.add(path)
                     elif is_same is False:
-                        unlike.setdefault(one.area, []).append(photo)
+                        unlike[one.area].add(photo.name)
+        others = {
+            area: (names | {*found.values()}) - {found.get(area)}  # one of its scans is the same
+            for area, names in unlike.items()
+        }
         return found, {
             area: [
                 capture
-                for photo in photos
-                if photo.name != found.get(area)  # another scan of it is the same
-                for capture in _captures(self._data_of(photo, view.album) or {})
+                for name in sorted(names)
+                for capture in _captures(self._data_of(view.photos[name], view.album) or {})
             ]
-            for area, photos in unlike.items()
+            for area, names in others.items()
         }
 
     def _small_scan(self, path: Path, entry: ScanEntry) -> repeats.Look | None:
@@ -2595,7 +2600,7 @@ class Service:
 
         ``run`` gets the captures of all photos that lie on the glass. ``source`` is the file of a
         camera, and ``library`` the id of the base for which it was meant. ``unlike`` has the
-        captures of photos that look different for sure.
+        captures of photos that it cannot be.
         """
         self._version = max(time.time_ns(), self._version + 1)  # also if the clock is set back
         scan = Unsaved(
