@@ -160,6 +160,10 @@ class Previews:
 
     # --- Files without a preview -------------------------------------------------------
 
+    @property
+    def is_busy(self) -> bool:
+        return bool(self._wanted or self._running)
+
     def _want(self, path: Path, selected: bool) -> None:
         with self._changed:
             if path in self._running:

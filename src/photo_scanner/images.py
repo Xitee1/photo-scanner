@@ -5,7 +5,11 @@ import math
 import mmap
 import os
 import struct
+import threading
 import zlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 
@@ -18,6 +22,8 @@ from photo_scanner import raw
 MM_PER_INCH = 25.4
 SCAN_BLOCK = 32 << 20  # bytes of the raw file to read at a time
 _PARTS, _PART_SIZE = 8, 1 << 16  # that are read for a digest
+_PATIENT_PART = 4 << 20  # bytes that are read until somebody is asked again
+_patience = threading.local()
 _PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -151,18 +157,50 @@ def _png(image: np.ndarray, dpi: tuple[float, float] | None) -> bytes:
     return data[:header_end] + chunks + data[header_end:]
 
 
+@contextmanager
+def patiently(go_on: Callable[[], None]) -> Iterator[None]:
+    """This thread reads files in small parts and calls ``go_on`` before each. It may raise
+    something to give up, because a large file can take a minute from a slow drive."""
+    _patience.go_on = go_on
+    try:
+        yield
+    finally:
+        del _patience.go_on
+
+
+def _source(path: Path) -> Path | BytesIO:
+    if not (go_on := getattr(_patience, "go_on", None)):
+        return path
+    data = BytesIO()
+    with path.open("rb") as file:
+        go_on()
+        while part := file.read(_PATIENT_PART):
+            data.write(part)
+            go_on()
+    data.seek(0)
+    return data
+
+
+def decoded(source: Path | BytesIO) -> np.ndarray:
+    """The picture in a TIFF file."""
+    image = tifffile.imread(source, maxworkers=4)
+    return image[..., None] if image.ndim == 2 else image[..., :3]
+
+
 def read(path: Path) -> np.ndarray:
     """Read an image as (height, width, 1 or 3)."""
     if path.suffix.lower() in (".tif", ".tiff"):
-        image = tifffile.imread(path, maxworkers=4)
-    elif path.suffix.lower() in raw.SUFFIXES:
+        return decoded(_source(path))
+    if path.suffix.lower() in raw.SUFFIXES:
         return _ENCODE[raw.develop(path)]
-    else:
-        image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
-        if image is None:
-            raise ValueError(f"cannot read {path.name}")
-        if image.ndim == 3:
-            image = image[..., [2, 1, 0]]
+    source = _source(path)
+    is_path = isinstance(source, Path)
+    data = np.fromfile(source, np.uint8) if is_path else np.frombuffer(source.getbuffer(), np.uint8)
+    image = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    if image is None:
+        raise ValueError(f"cannot read {path.name}")
+    if image.ndim == 3:
+        image = image[..., [2, 1, 0]]
     if image.ndim == 2:
         return image[..., None]
     return image[..., :3]

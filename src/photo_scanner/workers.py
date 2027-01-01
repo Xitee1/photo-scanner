@@ -15,7 +15,7 @@ import cv2
 
 log = logging.getLogger(__name__)
 
-QUICK, SLOW = 5, 10  # the higher the number, the later a job gets the processor
+QUICK, SLOW, LAST = 5, 10, 15  # the higher the number, the later a job gets the processor
 # All jobs of ``Heavy`` together. With what is kept, the whole app stays below 3 GB, unless a single
 # photo needs more.
 MOST = 2_200_000_000
@@ -36,6 +36,11 @@ def at_once[T, R](work: Callable[[T], R], items: Iterable[T]) -> Iterator[R]:
 def _step_back(nice: int) -> None:
     """On Linux every thread has a priority of its own, also those that it starts."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), nice)
+
+
+def step_back_behind_all() -> None:
+    """For a thread whose work nobody waits for."""
+    _step_back(LAST)
 
 
 def be_modest() -> None:

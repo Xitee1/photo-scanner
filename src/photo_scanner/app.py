@@ -324,7 +324,8 @@ app.add_middleware(guard.Guard)
 
 
 class Asked:
-    """Tells after a request which state of the photos shows what it has done."""
+    """Tells after a request which state of the photos shows what it has done. And the app knows as
+    long as somebody waits for an answer."""
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -336,7 +337,11 @@ class Asked:
             await send(message)
 
         is_change = scope["type"] == "http" and scope["method"] != "GET"
-        await self._app(scope, receive, tell if is_change else send)
+        if scope["type"] != "http" or scope["path"] in (LIVE, HEALTH):
+            await self._app(scope, receive, send)
+            return
+        with service.attended():
+            await self._app(scope, receive, tell if is_change else send)
 
 
 app.add_middleware(Asked)

@@ -248,6 +248,9 @@ programs add to it are kept.
   Document feeders and film units are not supported.
 - **Network scanners** that are off stay in the list and can be used as soon as they answer.
 - **Previews** are kept in `config/previews`, up to 2 GB. You can delete them at any time.
+- **Small pictures for freshening up** are kept in `config/freshen`, about 10 MB for every photo that
+  is not ticked off. The app makes them by itself while nothing else is to be done. 3 GB of the disk
+  stay free.
 - **Keep hatched areas clear**, that is where your scanner has streaks. You mark them when you set
   up the scanner.
 - **Recognising photos** compares a scan with the photos of the last two scans in the same folder. Two

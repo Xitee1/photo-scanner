@@ -133,7 +133,9 @@ class Steps:
         def run(path: Path, *args: object, **options: object) -> object:
             mode = str([*args, options.get("mode", "r")][0]) if step.__name__ == "open" else "w"
             is_reading = mode.startswith("r")
-            if not str(path).startswith(self.here) or is_reading or "previews" in str(path):
+            # Nothing depends on the small pictures on this computer.
+            is_small = {"previews", "freshen"}.intersection(path.parts)
+            if not str(path).startswith(self.here) or is_reading or is_small:
                 return step(path, *args, **options)
             with self.lock:
                 self.number += 1

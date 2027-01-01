@@ -344,6 +344,11 @@ class Library:
                 albums[folder] = old
             return old
 
+    def read_album(self, folder: str) -> Album:
+        """Like ``look``, for somebody who goes through all folders. It takes no place from those
+        that are open, and nobody has to wait for it."""
+        return self._look(folder, None, {})
+
     def _look(self, folder: str, old: Album | None, known: dict[str, tuple[int, int]]) -> Album:
         seen, now = time.monotonic(), time.time_ns()
         path = self.folder / folder

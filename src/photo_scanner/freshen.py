@@ -76,11 +76,21 @@ def _remove_cast(image: np.ndarray, points: list[np.ndarray], strength: float) -
 class Plain:
     """The small version of a master that is not freshened, and what is measured on it."""
 
-    def __init__(self, master: np.ndarray, place: tuple = ()) -> None:
-        self.place = place  # the crop and the scans that it shows
+    def __init__(self, master: np.ndarray) -> None:
         scale = min(1, SIZE / max(master.shape[:2]))
         size = round(master.shape[1] * scale), round(master.shape[0] * scale)
         self._samples = images.resize(master, *size)
+
+    @classmethod
+    def of(cls, samples: np.ndarray) -> "Plain":
+        """From the ``samples`` of an earlier one."""
+        plain = cls.__new__(cls)
+        plain._samples = samples
+        return plain
+
+    @property
+    def samples(self) -> np.ndarray:
+        return self._samples
 
     @property
     def _image(self) -> np.ndarray:

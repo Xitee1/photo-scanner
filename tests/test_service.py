@@ -3,6 +3,7 @@
 import gc
 import math
 import os
+import shutil
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -957,8 +958,8 @@ def two_scans(app: Service) -> dict[str, bytes]:
 
 def test_note_does_not_wait_for_the_master(app, monkeypatch):
     """Nothing gets lost that comes while a master is made."""
-    made, keep = [], app._keep_plain
-    monkeypatch.setattr(app, "_keep_plain", lambda *args: (made.append(args[0]), keep(*args)))
+    made, keep = [], app._plains.remember
+    monkeypatch.setattr(app._plains, "remember", lambda *args: (made.append(args[0]), keep(*args)))
     slow = SlowFiles(monkeypatch)
     slow.stop()
     app.scanner.lay(draw_photo(), 2)
@@ -979,7 +980,7 @@ def test_note_does_not_wait_for_the_master(app, monkeypatch):
     assert photo["master"]["combined_from"] == ["foto-0001-1.tif", "foto-0001-2.tif"]
     assert (photo["note"], photo["tags"], photo["taken"]) == ("Oma", ["Family"], "1996-04")
     assert photo["notes"][0]["dpi"] and not photo["busy"]
-    assert made == ["foto-0001"]  # the first one was given up
+    assert len(made) == 1  # the first one was given up
 
 
 def test_shows_a_scan_before_it_is_saved(app, monkeypatch):
@@ -1578,8 +1579,11 @@ def test_other_programs_notice_changed_entries(app, monkeypatch):
 
     def is_noticed(change: Callable, *args: object) -> bool:
         long_ago = master.stat().st_mtime_ns - 10**11
+        photo = app.library.photo("foto-0001")
+        sidecar = app.library.read_sidecar(photo)
+        now = app._key_of(photo, sidecar)
         app.previews.touched(master, set_time(master, long_ago))
-        app._plain = {("foto-0001", long_ago): plain}
+        app._plains.follow(now, app._key_of(photo, sidecar))
         change(*args)
         assert all(app.previews.get(master, size) for size in (400, 2000))
         assert app.plain("foto-0001") is plain
@@ -1718,7 +1722,8 @@ def test_freshening_up_and_back(app):
     assert np.abs(images.to_float(small) - images.to_float(preview)).mean() < 0.01
     # After a restart the editor still starts from the print, not from the fresh master.
     kept = app.plain("foto-0001").picture(look)
-    app._plain.clear()
+    app._plains.clear()
+    shutil.rmtree(app._plains._folder)
     assert app.plain("foto-0001").picture(look) == kept
     # The next scan is recognised and the photo stays fresh.
     app.scanner.lay(tinted, 181)

@@ -72,6 +72,7 @@ from photo_scanner.library import (
 )
 from photo_scanner.live import LiveView
 from photo_scanner.network import Network, NetworkScanner, NoFlatbed, identify
+from photo_scanner.plains import Plains
 from photo_scanner.previews import LARGE, Pictures, Previews
 from photo_scanner.processing import Alignment, Geometry, LightField, Scan
 from photo_scanner.profile import Profile, load_light
@@ -89,7 +90,15 @@ from photo_scanner.sidecar import Automatic, MasterEntry, ScanEntry, Sidecar, cl
 from photo_scanner.trash import Deletion
 from photo_scanner.unsaved import Shelf, Unsaved
 from photo_scanner.usual import WrongFolder, sees_new_mounts
-from photo_scanner.workers import Heavy, Kept, all_memory, queue, start_lasting
+from photo_scanner.workers import (
+    Heavy,
+    Kept,
+    all_memory,
+    free_memory,
+    queue,
+    start_lasting,
+    step_back_behind_all,
+)
 
 log = logging.getLogger(__name__)
 
@@ -127,7 +136,10 @@ PLACE = ("scanned", "position_mm")  # no two scans have the same
 RAW_DETAILS = ("scanned", "scanner", "dpi", "color", "depth", "matrix")  # as the scanner sent it
 OF_CAMERA = ("original", "camera_setup", "part", "parts")
 ASSIGNED_KEPT = 50  # scans whose photos are remembered for those that follow them
-PLAIN_KEPT = 12  # photos that open quickly in the editor for freshening up
+# Seconds between two looks for photos without a small version, and after the last request until
+# nobody seems to be there
+PLAIN_PAUSE, QUIET_SECONDS = 5, 4
+PLAIN_LATER = 600  # until those that belong to no photo any more are removed
 # Bytes of small versions of photos to recognise them when they are scanned again, and of the
 # shifts between two scans of a photo.
 REFERENCES_KEPT, ALIGNMENTS_KEPT = 200_000_000, 100_000_000
@@ -333,6 +345,10 @@ class _Changed(Exception):
     """The scans of a photo have changed while its master was made."""
 
 
+class _Disturbed(Exception):
+    """Somebody or something else needs the app, what nobody waits for is given up."""
+
+
 @dataclass
 class New:
     """What was made of the scans of a photo until now."""
@@ -340,6 +356,7 @@ class New:
     files: dict[Path, Path] = field(default_factory=dict)  # by their places
     reads: dict[Path, tuple[int, int]] = field(default_factory=dict)  # the scans as they were
     proven: set[Path] = field(default_factory=set)  # scans of which the new files have everything
+    plain: Path | None = None  # the file with the small version of the master
 
     def forget(self) -> None:
         for temporary in self.files.values():
@@ -432,12 +449,20 @@ def _has_crop_of(master: MasterEntry, entry: ScanEntry, size: int) -> bool:
     return (not used or used[0] == entry["file"]) and (not written or written[0] == size)
 
 
-def _place_of(sidecar: Sidecar) -> tuple:
-    """What the picture of a master shows, apart from how it is freshened."""
+def _plain_key(
+    photo: Photo, sidecar: Sidecar, info: tuple[int, int], size: Callable[[Path], int]
+) -> str:
+    """Tells everything that the small version of a photo depends on, for ``Plains``. ``info`` are
+    bytes and time of its master, and ``size`` returns the bytes of a scan."""
     master = sidecar.get("master", {})
     numbers = (master.get("angle", 0), *master.get("crop_mm", []))
-    files = tuple(sorted(entry["file"] for entry in sidecar.get("scans", [])))
-    return master.get("turn", 0), *(round(number, 2) for number in numbers), files
+    place = [master.get("turn", 0), *(round(float(number), 2) + 0.0 for number in numbers)]
+    options = [master.get(option) for option in MASTER_OPTIONS]
+    return _digest([*info, place, options, _marks(photo.scans, sidecar, size)])
+
+
+def _size(path: Path) -> int:
+    return size_and_time(path)[0]
 
 
 def _accept_edges(sidecar: Sidecar) -> None:
@@ -829,8 +854,12 @@ class Service:
         self._cropped: dict[str, dict[str, tuple[tuple, dict]]] = {}
         self._detected: dict[str, Automatic] = {}  # shown in the editor, by photos
         self._left: dict[str, tuple[str, str]] = {}  # photos and those that came from their scans
-        self._plain: dict[tuple[str, int], Plain] = {}  # by name and time of the master
+        self._plains = Plains(settings.CONFIG_DIR / "freshen")
         self._plain_lock = threading.Lock()
+        self._plain_due = 0.0  # when it is looked again for photos without a small version
+        self._without_plain: list[str] = []  # that were found then
+        self._never_plain: set[str] = set()  # keys of those for which this is not possible
+        self._visitors, self._visited = 0, -math.inf  # requests that run, and the end of the last
         self._has_ended = threading.Event()
         self.failing: dict[str, OSError] = {}  # folders that cannot be read right now
         self._showing, self._is_showing = queue("photos"), threading.Lock()
@@ -856,6 +885,7 @@ class Service:
         self.open_library()
         start_lasting("trash", self._keep_clean)
         start_lasting("retry", self._keep_trying)
+        start_lasting("plain", self._keep_plains)
         self.scanner.start()
 
     def open_library(self) -> bool:
@@ -918,6 +948,7 @@ class Service:
         self._emit_all()
 
     def _go_on(self) -> None:
+        self._plain_due = 0
         with contextlib.suppress(OSError):  # it is tried again
             self.try_again()
 
@@ -2585,7 +2616,7 @@ class Service:
 
     def _make_room(self) -> None:
         """Forget what is only kept to save time."""
-        for known in (self._references, self._alignments, self._plain):
+        for known in (self._references, self._alignments, self._plains):
             known.clear()
 
     def _small(self, name: str, image: np.ndarray, entry: ScanEntry) -> Scan:
@@ -3312,7 +3343,8 @@ class Service:
             elif not (alignment := self._align(first, (path, small))) or (
                 entry.get("added") == "by_hand" and not self._is_same(first[1], geometry, small)
             ):
-                if entry.get("added") != "by_hand":  # or it becomes a photo of its own
+                # Without ``new`` this was told already. By hand it becomes a photo of its own.
+                if new and entry.get("added") != "by_hand":
                     self._message("scan_does_not_match", file=self.library.name(path))
                 return path.name
             check()
@@ -3535,6 +3567,7 @@ class Service:
             except Exception as error:
                 if not isinstance(error, Unsettled):  # nobody knows yet where they are
                     new.forget()
+                self._plains.forget(new.plain)
                 with self._lock:
                     if self._changes[name] == change:
                         self._waiting.discard(name)
@@ -3563,6 +3596,8 @@ class Service:
 
         depth = self._depth(sidecar)
         plain = Plain(images.to_bits(result, depth))
+        if not sidecar.get("done"):
+            new.plain = self._plains.prepare(plain)
         if look := master.get("freshen"):
             master["freshen"] = plain.fitted(look)
             result = plain.apply(result, master["freshen"])
@@ -3611,6 +3646,7 @@ class Service:
                 for entry in sidecar["scans"]:
                     if entry["file"] == path.name:
                         entry["written"] = list(infos.get(path, file))
+            old = before.master and self._key_of(before, now)
             try:
                 with self._change() as change:
                     for path, file in new.reads.items():
@@ -3635,8 +3671,17 @@ class Service:
                 self._changes[name] += 1
                 raise _Changed from error
             self._deletions.pop(name, None)
-            plain.place = _place_of(now)
-            self._keep_plain(name, master_path, plain)
+            made = replace(before, master=master_path)
+            sizes = {path: infos.get(path, file)[0] for path, file in new.reads.items()}
+            info = size_and_time(master_path)
+            key = _plain_key(made, now, info, lambda path: sizes.get(path) or _size(path))
+            self._plains.remember(key, plain)
+            if old and not self._plains.drop(old):  # the crop may have changed before
+                self._tidy_plains_later()
+            if now.get("done"):  # since it was begun
+                self._plains.forget(new.plain)
+            else:
+                self._plains.place(new.plain, key)
             self._emptied.pop(name, None)
             return lambda: self._judge(name, sidecar, added)
 
@@ -3708,12 +3753,6 @@ class Service:
     def _depth(sidecar: Sidecar) -> int:
         """Of the master."""
         return max((entry.get("depth", 16) for entry in sidecar.get("scans", [])), default=16)
-
-    def _keep_plain(self, name: str, path: Path, plain: Plain) -> None:
-        with self._lock:
-            self._plain[name, path.stat().st_mtime_ns] = plain
-            while len(self._plain) > PLAIN_KEPT:
-                del self._plain[next(iter(self._plain))]
 
     def _put_upright(self, path: Path, scan: Scan, entry: ScanEntry, new: New) -> None:
         """Turn the file of a scan in steps of 90 degrees, this loses nothing."""
@@ -3982,7 +4021,7 @@ class Service:
             name = new_name
             if now:
                 photo = self.library.photo(name)
-                self._follow_plain(photo, self._touch(photo, now))
+                self._follow_plain(photo, sidecar, self._touch(photo, now))
         else:
             self._save_texts([(photo, sidecar, before)])
         self.emit_photos()
@@ -4042,8 +4081,9 @@ class Service:
             self._put_sidecars(change, sidecars, is_by_app=is_by_app)
         touched = [(photo, now) for (photo, *_), now in zip(changed, times, strict=True) if now]
         before = list(at_once(lambda one: self._touch(*one), touched))
+        sidecars = {photo.name: sidecar for photo, sidecar, _ in changed}
         for (photo, _), time_before in zip(touched, before, strict=True):
-            self._follow_plain(photo, time_before)
+            self._follow_plain(photo, sidecars[photo.name], time_before)
         # Only for masters of the app the sidecar has the new time.
         told = {photo.name: sidecar.get("master_file", [])[1:] for photo, sidecar, _ in changed}
         kept = [
@@ -4097,9 +4137,14 @@ class Service:
         self.previews.touched(photo.master, info)
         return info.st_mtime_ns
 
-    def _follow_plain(self, photo: Photo, time_before: int | None) -> None:
-        if plain := self._plain.pop((photo.name, time_before), None):
-            self._keep_plain(photo.name, photo.master, plain)
+    def _follow_plain(self, photo: Photo, sidecar: Sidecar, time_before: int | None) -> None:
+        """Its master has another time, but shows the same."""
+        if time_before is None or not photo.scans:
+            return
+        with contextlib.suppress(OSError):  # it is made again then
+            size, now = size_and_time(photo.master)
+            keys = [_plain_key(photo, sidecar, (size, at), _size) for at in (time_before, now)]
+            self._plains.follow(*keys)
 
     @staticmethod
     def _rename_entries(sidecar: Sidecar, name: str, new_name: str) -> None:
@@ -4165,6 +4210,7 @@ class Service:
                 self._enter_waiting(photo, sidecar)
                 restored.append((photo, sidecar, before))
         self._save_texts(restored)
+        self._follow_done([(photo, sidecar) for photo, sidecar, _ in restored])
         if not restored:
             raise RequestError("cannot_undo")
         self._message("undone")
@@ -4259,6 +4305,7 @@ class Service:
             if sidecar.get("done", False) != done
         ]
         self._write(changed)
+        self._follow_done(changed)
         if len(photos) > 1 and changed:  # the button takes back a single one
             key = f"done-{uuid4().hex}"
             self._described[key] = {
@@ -4464,31 +4511,156 @@ class Service:
     def plain(self, name: str) -> Plain:
         """The small version of a master that is not freshened, for the editor."""
         photo = self._photo_to_edit(name)
-        self._check_raws(photo)
+        sidecar = self.library.read_sidecar(photo)
+        if name not in self._waiting and _lacks_raws(photo, sidecar):
+            raise RequestError("raws_gone", name=name)
         if not photo.scans or not photo.master:
             raise RequestError("no_scans", name=name)
-        if known := self._known_plain(photo):  # does not wait for another photo
+        key = self._key_of(photo, sidecar)
+        if known := self._plains.get(key):  # does not wait for another photo
             return known
         with self._plain_lock:
-            if known := self._known_plain(photo):
+            if known := self._plains.get(key):
                 return known
-            sidecar = self.library.read_sidecar(photo)
-            place, master = _place_of(sidecar), sidecar.get("master", {})
-            # Only the scans show the print then, or what was changed since the master was made.
-            if "freshen" in master or name in self._waiting:
-                result = np.rot90(self._combine(name, sidecar).picture, -master["turn"] // 90)
-                plain = Plain(images.to_bits(result, self._depth(sidecar)), place)
-            else:
-                plain = Plain(images.read(photo.master), place)
-            self._keep_plain(name, photo.master, plain)
-            return plain
+            plain = self._make_plain(photo, copy.deepcopy(sidecar))
+            self._plains.remember(key, plain)
+        if not sidecar.get("done"):
+            self._plains.keep(key, plain)
+        return plain
 
-    def _known_plain(self, photo: Photo) -> Plain | None:
-        """The master may be older than what was saved, but then it has to show the same place."""
-        known = self._plain.get((photo.name, photo.master.stat().st_mtime_ns))
-        if known and photo.name in self._waiting:
-            return known if known.place == _place_of(self.library.read_sidecar(photo)) else None
-        return known
+    @staticmethod
+    def _key_of(photo: Photo, sidecar: Sidecar) -> str:
+        return _plain_key(photo, sidecar, size_and_time(photo.master), _size)
+
+    def _make_plain(
+        self, photo: Photo, sidecar: Sidecar, check: Callable[[], None] = lambda: None
+    ) -> Plain:
+        master = sidecar.get("master", {})
+        # Only the scans show the print then, or what was changed since the master was made.
+        if "freshen" in master or photo.name in self._waiting:
+            picture = self._combine(photo.name, sidecar, check=check).picture
+            result = np.rot90(picture, -sidecar["master"]["turn"] // 90)
+            return Plain(images.to_bits(result, self._depth(sidecar)))
+        return Plain(images.read(photo.master))
+
+    def _follow_done(self, changed: list[tuple[Photo, Sidecar]]) -> None:
+        """Photos that are done need no small version any more, and all others get one."""
+        done = [one for one in changed if one[1].get("done") and one[0].master and one[0].scans]
+
+        def drop(one: tuple[Photo, Sidecar]) -> None:
+            with contextlib.suppress(OSError):  # it is removed later
+                self._plains.drop(self._key_of(*one))
+
+        list(at_once(drop, done))
+        if len(done) < len(changed):
+            self._plain_due = 0
+
+    # --- Small versions of all photos that are not done --------------------------------
+
+    @contextlib.contextmanager
+    def attended(self) -> Iterator[None]:
+        """Somebody waits for an answer of the app."""
+        self._visitors += 1
+        try:
+            yield
+        finally:
+            self._visitors -= 1
+            self._visited = time.monotonic()
+
+    def _check_undisturbed(self) -> None:
+        """Everything else goes first."""
+        is_visited = self._visitors or time.monotonic() - self._visited < QUIET_SECONDS
+        is_away = self._has_ended.is_set() or self.wrong or not self.is_open
+        is_scanning = self._status["phase"] != "idle" or self._current or self._queued
+        others = self._tidied or self._erasing or self._being_read or self.previews.is_busy
+        if is_visited or is_away or is_scanning or others or self.is_working:
+            raise _Disturbed
+
+    def _keep_plains(self) -> None:
+        step_back_behind_all()
+        while not self._has_ended.wait(PLAIN_PAUSE):
+            try:
+                self.add_plains()
+            except _Disturbed:
+                continue
+            except OSError as error:  # the drive may be back later
+                log.info("cannot make small versions now: %s", error)
+                self._has_ended.wait(RETRY_SECONDS)
+            except Exception as error:  # a sidecar that cannot be read, the others get theirs
+                log.warning("cannot make a small version: %s", error)
+                self._without_plain = self._without_plain[1:]
+
+    def _tidy_plains_later(self) -> None:
+        self._plain_due = min(self._plain_due, time.monotonic() + PLAIN_LATER)
+
+    def add_plains(self) -> None:
+        """Make the small versions that are missing, one after the other as long as it is quiet."""
+        self._check_undisturbed()
+        if time.monotonic() >= self._plain_due:
+            self._look_for_plains()
+        while self._without_plain and self._plains.has_room:
+            self._add_plain(self._without_plain[0])
+            self._without_plain = self._without_plain[1:]
+
+    def _look_for_plains(self) -> None:
+        """Go through all folders, and forget the small versions that belong to no photo."""
+        begun, version = time.time(), self.library.version
+        wanted, without, folders = set(), [], [""]
+        while folders:
+            self._check_undisturbed()
+            folder = folders.pop()
+            album = self.library.read_album(folder)
+            folders += [inside(folder, title) for title in album.folders]
+            for photo in self.library.photos_of(folder, album).values():
+                sidecar = self._data_of(photo, album) or {}
+                if not self._needs_plain(photo, sidecar):
+                    continue
+                info = album.files[photo.master.name]
+                sizes = {path: album.files[path.name][0] for path in photo.scans.values()}
+                key = _plain_key(photo, sidecar, info, sizes.get)
+                wanted.add(key)
+                if key not in self._never_plain and not self._plains.has(key):
+                    without.append(photo.name)
+        self._check_undisturbed()
+        self._without_plain, self._plain_due = without, math.inf
+        if version == self.library.version:  # otherwise one may have another key since
+            self._plains.keep_only(wanted, begun)
+        else:
+            self._tidy_plains_later()
+
+    def _needs_plain(self, photo: Photo, sidecar: Sidecar) -> bool:
+        is_whole = photo.master and photo.scans and not photo.extra and self._has_files(photo)
+        is_right = photo.name not in self._unfinished and not _lacks_raws(photo, sidecar)
+        has_crop = "crop_mm" in sidecar.get("master", {})  # otherwise it is not from the app
+        return bool(is_whole and is_right and has_crop and not sidecar.get("done"))
+
+    def _add_plain(self, name: str) -> None:
+        photo = self.library.find(name)
+        sidecar = self.library.read_sidecar(photo) if photo else {}
+        if not photo or not self._needs_plain(photo, sidecar):
+            return
+        key = self._key_of(photo, sidecar)
+        if self._plains.has(key):
+            return
+        is_fresh = "freshen" in sidecar["master"]
+        need = self._memory_for(photo.scans.values() if is_fresh else [photo.master])
+        if need >= free_memory():
+            raise _Disturbed
+        try:
+            with self._masters.room(need, 0), images.patiently(self._check_undisturbed):
+                plain = self._make_plain(photo, copy.deepcopy(sidecar), self._check_undisturbed)
+        except _Disturbed:
+            raise
+        except Exception as error:  # whatever is wrong with this one, the others get theirs
+            if isinstance(error, OSError) and not self.library.is_reachable():
+                raise
+            log.warning("cannot make a small version of %s: %s", name, error)
+            self._never_plain.add(key)
+            return
+        self._plains.keep(key, plain)
+        now = self.library.find(name)
+        if now and self.library.read_sidecar(now).get("done"):  # since a moment
+            self._plains.drop(key)
 
     def spot(self, name: str, x: float, y: float, size: float) -> list[float]:
         """The Lab colour of a place in the master that is not freshened."""
@@ -4575,6 +4747,7 @@ class Service:
                 self.library.trash.put(change, key, files, {"photos": details})
             for name in names:
                 self._forget(name)
+            self._tidy_plains_later()
         if len(photos) == 1:
             self._message("deleted", key, file=names[0])
         else:
@@ -4717,6 +4890,7 @@ class Service:
     def undo(self, key: str) -> None:
         """Bring back what was deleted, or take back a date that was entered by itself."""
         with self._lock:
+            self._plain_due = 0
             if key in self._entered:
                 self._take_back_date(key)
                 return
