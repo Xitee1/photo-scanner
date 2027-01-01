@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import os
 import shutil
 import threading
 import time
@@ -10,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from watchfiles import Change
 
+from photo_scanner import library
 from tests import test_folders, test_service
 from tests.conftest import soon
 from tests.test_folders import make, put
@@ -86,6 +88,35 @@ def test_an_open_folder_is_deleted_before_it_is_watched(
             return event["nearest"]
 
         assert soon(nearest) == ""
+
+
+def test_a_new_photo_is_seen_although_something_else_is_told_first(app, web, module, monkeypatch):
+    """It came before its folder was watched, so nobody tells it. Sidecars are not read again."""
+    put(app, "B/foto-0001")
+    app.library.write_sidecar("B/foto-0001", {"note": "Oma"})
+    old = time.time() - 100
+    for path in (app.library.folder / "B").iterdir():
+        os.utime(path, (old, old))
+    read, sidecars = library._read, []
+    monkeypatch.setattr(library, "_read", lambda path: (sidecars.append(path.name), read(path))[1])
+
+    async def watch(*paths, stop_event, **options):
+        if app.library.folder / "B" not in paths:
+            while "B" not in app.viewed and not stop_event.is_set():
+                await asyncio.sleep(0.01)
+            yield set()
+            return
+        put(app, "B/foto-0002")
+        yield {(Change.added, str(app.library.folder / "other.txt"))}
+        await stop_event.wait()  # nothing else happens
+
+    monkeypatch.setattr(module, "awatch", watch)
+    with web.websocket_connect("/api/events") as socket:
+        assert names(socket, "", []) == []
+        socket.send_json({"folder": "B"})
+        both = ["B/foto-0001", "B/foto-0002"]
+        assert names(socket, "B", both) == both
+    assert sidecars.count("foto-0001.tif.xmp") == 1
 
 
 def test_the_folder_is_still_watched_after_a_failure(app, web, module, monkeypatch, caplog):

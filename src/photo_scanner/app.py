@@ -296,7 +296,7 @@ async def _watch(has_ended: asyncio.Event) -> AsyncIterator[None]:
             before, times = times, await asyncio.to_thread(_times, watched[0])
             changed += [path / "any" for path in times if times[path] != before[path]]
             if changed or not has_begun:  # something may have changed before it was watched
-                service.library.look_again(*changed)
+                service.library.look_again(*(changed if has_begun else ()))
                 await asyncio.to_thread(service.show_photos)
                 for error in service.failing.values():
                     raise error
