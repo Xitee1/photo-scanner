@@ -32,6 +32,8 @@ SHEET_EDGE_MM = 5  # of the white sheet, not used to look for streaks
 UNEVEN_MM = 3  # that one border of a print may be wider than the others
 WIDEST_MM = 36  # border of a print
 STRONG_EDGE = 0.6  # support of a clearly visible picture edge in the projected strips
+STEP_SUPPORT = 0.3  # enough rows show a lasting change from paper to picture
+EDGE_SLOPES = np.tan(np.radians(np.arange(-3, 3.01, 0.1)))
 WRITING_MM = 3  # thicker marks on a border are no writing
 UNLIKE_PAPER = 0.035  # difference from the paper from which something is on it
 PAPER_DRIFT = 0.012  # how much the brightness of plain paper may change in a mm
@@ -356,26 +358,162 @@ def _reaches(depth: np.ndarray, place: np.ndarray, length: float, px: float) -> 
 
 def _picture_edge(profile: np.ndarray, paper: _Line, px: float) -> np.ndarray:
     """End of the white border for every row, NaN where there is none."""
-    brightness = profile.mean(axis=2)
-    result = np.full(len(profile), np.nan)
-    for row in range(len(profile)):
-        start = max(0, round(paper.at(row) + 0.4 * px))
-        line = brightness[row, start:]
-        if len(line) < 3 * px:
-            continue
-        level = np.median(line[round(0.4 * px) : round(1.8 * px)])
-        if level < 0.55:
-            continue
-        same = np.concatenate([[False], np.abs(line - level) < 0.06, [False]])
-        changes = np.flatnonzero(same[1:] != same[:-1])
-        begins, ends = changes[::2], changes[1::2]
-        if not len(begins):
-            continue
-        longest = int((ends - begins).argmax())
-        end = ends[longest]
-        if ends[longest] - begins[longest] > 0.8 * px and end < len(line) - 2:
-            result[row] = start + end
+    light = profile.mean(axis=2)
+    height, width = light.shape
+    rows = np.arange(height)
+    start = np.maximum(0, np.rint(paper.at(rows) + 0.4 * px).astype(int))
+    samples = start[:, None] + np.arange(round(0.4 * px), round(1.8 * px))
+    level = np.median(light[rows[:, None], samples.clip(max=width - 1)], axis=1)
+    usable = (width - start >= 3 * px) & (level >= 0.55)
+    same = (np.arange(width) >= start[:, None]) & (np.abs(light - level[:, None]) < 0.06)
+    same &= usable[:, None]
+
+    # The longest uninterrupted piece of paper in each row, first in case of a tie.
+    changes = np.diff(np.pad(same, ((0, 0), (1, 1))), axis=1)
+    row, edges = np.nonzero(changes)
+    row = row[::2]
+    begins, ends = edges[::2], edges[1::2]
+    lengths = ends - begins
+    longest = np.zeros(height, int)
+    np.maximum.at(longest, row, lengths)
+    keep = (lengths == longest[row]) & (lengths > 0.8 * px) & (ends < width - 2)
+    result = np.full(height, np.inf)
+    np.minimum.at(result, row[keep], ends[keep])
+    result[~np.isfinite(result)] = np.nan
     return result
+
+
+def _sheared(strip: np.ndarray, slope: float, length: int) -> np.ndarray:
+    """Read parallel lines at a given slope, pivoting about the middle row."""
+    rows, depth = strip.shape[:2]
+    shift = slope * length / rows
+    matrix = np.array([[1, shift, shift * (0.5 - rows / 2)], [0, 1, 0]])
+    return cv2.warpAffine(
+        strip, matrix, (depth, rows), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    ).reshape(strip.shape)
+
+
+def _project(scores: np.ndarray, sign: int, length: int) -> np.ndarray:
+    return np.array([_sheared(scores, sign * s, length).mean(axis=0) for s in EDGE_SLOPES])
+
+
+def _paper_steps(profile: np.ndarray, paper: _Line, px: float) -> tuple[np.ndarray, np.ndarray]:
+    """Look for the first lasting change from plain paper to a darker picture."""
+    length, depth, channels = profile.shape
+    n = max(8, round(length / px))
+    strip = cv2.resize(profile, (depth, n), interpolation=cv2.INTER_AREA)
+    strip = cv2.GaussianBlur(strip, (0, 1), 0.23 * px).reshape(n, depth, channels)
+    rows = (np.arange(n) + 0.5) * length / n - 0.5
+    x = np.arange(depth)
+    distance = x - paper.at(rows)[:, None]
+    light = strip.mean(axis=2)
+    near = round(0.4 * px)
+    before = np.roll(light, near, axis=1)
+    drop = before - np.roll(light, -near, axis=1)
+    beyond = before - np.roll(light, -3 * near, axis=1)
+    drift = np.roll(light, 2 * near, axis=1) - np.roll(light, 3 * near, axis=1)
+    # A rim may shine or cast a shadow. A solid patch inside a picture
+    # can also have a straight edge, but there is no detail beyond it.
+    detail = np.roll(strip, -4 * near, axis=1) - np.roll(strip, -6 * near, axis=1)
+    usable = (distance > SURE_BORDER_MM * px) & (distance < 14 * px)
+    usable &= (x >= 3 * near) & (x < depth - 6 * near)
+    usable &= (np.abs(drift) < UNLIKE_PAPER) & (before > 0.62)
+    usable &= (drop > 0.01) & (beyond > 0.015) & ((before < 0.975) | (beyond > 0.18))
+    # Even fine grain can all but disappear when averaging a high-resolution scan.
+    usable &= np.abs(detail).max(axis=2) > 0.0001
+    usable &= np.cumsum(usable, axis=1) < round(1.25 * px)
+    step = np.maximum(0, np.roll(light, 2, axis=1) - np.roll(light, -2, axis=1))
+    return strip, np.where(usable, step / (step + 0.065), 0)
+
+
+def _aligned_edge(strip: np.ndarray, votes: np.ndarray, paper: float, px: float) -> float | None:
+    """Find a faint step in a strip already parallel to the picture.
+
+    Average signed changes in each colour so that the alternating light and
+    dark of the grain cancel. Limit each contribution to keep isolated marks
+    from outweighing a pale, continuous edge.
+    """
+    near = round(0.55 * px)
+    before = np.roll(strip, near, axis=1)
+    change = before - np.roll(strip, -near, axis=1)
+    outside = np.roll(strip, 3 * near, axis=1)
+    drift = (outside - np.roll(strip, -3 * near, axis=1)) / 3
+    plain = np.abs(before - outside).max(axis=2) < DARK_LINE
+    light = before.mean(axis=2)
+    plain &= (light > 0.60) & (light < 0.985)
+
+    def average(values: np.ndarray) -> np.ndarray:
+        return (np.clip(values, -0.015, 0.015) * plain[..., None]).mean(axis=0)
+
+    common = ((change > 0.0025) & plain[..., None]).mean(axis=0)
+    steps = np.minimum(average(change), 1.5 * average(change - drift))
+    score = np.where(common > 0.58, steps, 0).max(axis=1)
+    x = np.arange(len(score))
+    score[(x < paper + 1.6 * px) | (x > paper + 13 * px)] = 0
+    score[: 3 * near] = score[-3 * near :] = 0
+    smooth = cv2.blur(score[None], (3, 1))[0]
+    seen = np.flatnonzero(smooth > FAINT_LINE)
+    best = int(votes.argmax())
+    # If the wall starts before a stronger line, keep the wall.
+    if len(seen) and (votes[best] <= STEP_SUPPORT or seen[0] < best - 1.6 * px):
+        first = seen[seen < seen[0] + 1.3 * px]
+        best = round(np.average(first, weights=smooth[first]))
+        band = x[max(0, best - 5) : best + 6]
+        return float(np.average(band, weights=score[band] ** 2 + 1e-6))
+    if votes[best] <= STEP_SUPPORT:
+        return None
+    band = x[max(2, best - 5) : min(len(x) - 2, best + 6)]
+    change = strip[:, band - 2] - strip[:, band + 2]
+    strength = np.clip(change, -0.25, 0.25).mean(axis=0).max(axis=1)
+    return float(np.average(band, weights=np.maximum(strength, 0) ** 2 + 1e-6)) + 0.5
+
+
+def _faint_rectangle(
+    deep: dict[str, tuple],
+    signs: dict[str, int],
+    px: float,
+    centres: dict[str, float],
+    picture: dict[str, _Line],
+    limits: dict[str, _Line],
+) -> tuple[dict[str, _Line], bool]:
+    """Use two clear sides to set the direction for all four, independently of the paper."""
+    strips, votes = {}, {}
+    for side, (profile, paper, _) in deep.items():
+        strip, steps = _paper_steps(profile[:, : round(19 * px)], paper, px)
+        strips[side] = strip
+        votes[side] = _project(steps, signs[side], len(profile))
+
+    # One prominent line inside the picture must not decide the angle alone.
+    support = np.sort([v.max(axis=1) for v in votes.values()], axis=0)
+    angle = int((support[3] + 2 * support[2] + support[1]).argmax())
+    if support[2, angle] < 0.35:
+        return {}, False
+    result = {}
+    competing = False
+    for side, (profile, paper, shifted) in deep.items():
+        slope = signs[side] * EDGE_SLOPES[angle]
+        aligned = _sheared(strips[side], slope, len(profile))
+        middle = (len(profile) - 1) / 2
+        pos = _aligned_edge(aligned, votes[side][angle], paper.at(middle), px)
+        if pos is None:
+            return {}, False
+        near = np.abs(np.arange(aligned.shape[1]) - pos) <= 0.4 * px
+        strength = float(votes[side][angle, near].max())
+        line = shifted(_Line(slope, pos - slope * middle, strength))
+        # Keep a visible edge in preference to a guess further in. A second
+        # plausible edge inside the picture (e.g. a horizon) warrants a check.
+        at = centres[side]
+        if side in limits and line.at(at) > limits[side].at(at) + 0.5 * px:
+            return {}, False
+        if strength <= STEP_SUPPORT and votes[side][angle].max() > STEP_SUPPORT:
+            competing = True
+        if side in picture:
+            shift = line.at(at) - picture[side].at(at)
+            if shift > 0.5 * px and strength <= STEP_SUPPORT:
+                return {}, False
+            competing |= shift < -SURE_BORDER_MM * px
+        result[side] = line
+    return result, competing
 
 
 def _edge_votes(profile: np.ndarray, paper: _Line, px: float, rims: list[float]) -> np.ndarray:
@@ -457,21 +595,11 @@ def _rectangle(
     px: float,
 ) -> tuple[dict[str, _Line], bool]:
     """Project the four strips at a shared angle. Short visible pieces can agree on a line."""
-    slopes = np.tan(np.radians(np.arange(-3, 3.01, 0.1)))
     votes = {}
     rims = [np.median(profile[:, round(1.3 * px)]) for profile, _, _ in deep.values()]
     for side, (profile, edge, _) in deep.items():
         scores = _edge_votes(profile, edge, px, rims)
-        length, depth = scores.shape
-        projected = []
-        for slope in signs[side] * slopes:
-            shear = slope * len(profile) / length
-            matrix = np.array([[1, shear, shear * (0.5 - length / 2)], [0, 1, 0]])
-            lines = cv2.warpAffine(
-                scores, matrix, (depth, length), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
-            )
-            projected.append(lines.mean(axis=0))
-        votes[side] = np.array(projected)
+        votes[side] = _project(scores, signs[side], len(profile))
 
     # A long dark side fixes the angle more precisely than a short, faint one.
     best = sum(v.max(axis=1) ** 2 for v in votes.values())
@@ -498,7 +626,7 @@ def _rectangle(
         if other in borders:
             near = np.abs(positions - offset - borders[other]) < px
             score *= 1 + near * 0.35
-        slope = signs[side] * slopes[angle]
+        slope = signs[side] * EDGE_SLOPES[angle]
         if len(result) == 3:
             distances = {
                 s: line.at((height if s in ("left", "right") else width) / 2)
@@ -595,7 +723,7 @@ def _wide_border(
     # The straight line at which most rows end, and hardly any before.
     middle = rows - len(rows) / 2
     best, support = None, 0.0
-    for slope in np.tan(np.radians(np.arange(-3, 3.01, 0.1))):
+    for slope in EDGE_SLOPES:
         offsets = ends - slope * middle
         counts = np.histogram(offsets, bins=np.arange(0, depth, 0.25 * px))[0]
         counts = counts[:-1] + counts[1:]
@@ -721,14 +849,30 @@ def _told(
     return ", ".join([*sorted(found), "together" if is_together else "one by one"])
 
 
+def _sky_edge(view: np.ndarray, depth: float, px: float) -> float | None:
+    """A pale sky can look like a second photo, or like the lid above the horizon."""
+    # The whole interval from the bright edge to the horizon must be light.
+    light = view[:: round(px / 2), : round(depth - px)].mean(axis=2)
+    if (light < 0.75).mean() > 0.05:
+        return None
+    near = round(0.35 * px)
+    change = light[:, : -2 * near] - light[:, 2 * near :]
+    shared = (change > DARK_LINE).mean(axis=0)
+    hits = np.flatnonzero(shared > 0.65)
+    if not len(hits):
+        return None
+    first = hits[hits < hits[0] + px]
+    return float(np.average(first + near, weights=shared[first])) / px
+
+
 def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     """Straighten a photo and find its edges.
 
     With ``cut_border`` the white border of the print is cut off as well.
     """
-    image = scan.overview(ANALYSIS_DPI)
-    has_lid_around = finding.has_lid_around(image, ANALYSIS_DPI)
-    image = finding.with_even_lid(image, ANALYSIS_DPI)
+    overview = scan.overview(ANALYSIS_DPI)
+    has_lid_around = finding.has_lid_around(overview, ANALYSIS_DPI)
+    image = finding.with_even_lid(overview, ANALYSIS_DPI)
     px = ANALYSIS_DPI / MM_PER_INCH
     height, width = image.shape[:2]
     whole = (0.0, 0.0, scan.width, scan.height)
@@ -799,6 +943,25 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     frame, unclear = {}, False
     if min(box.values()) > 0.3 * px:
         frame, unclear = _rectangle(deep, signs, opposite, (width, height), px)
+    # A glint may suggest a narrow border. With only two clear sides,
+    # a horizon or another straight line can suggest an unusually wide one.
+    if cut_border and len(picture) >= 2:
+        centres = {s: (height if s in ("left", "right") else width) / 2 for s in signs}
+        outer = {s: line.at(centres[s]) for s, line in paper.items()}
+        widths = {s: line.at(centres[s]) - outer[s] for s, line in frame.items()}
+        thin = {
+            s
+            for s, w in widths.items()
+            if 0 < w < SURE_BORDER_MM * px and widths[opposite[s]] > w + SURE_BORDER_MM * px
+        }
+        uneven = any(w > widths[opposite[s]] + UNEVEN_MM * px for s, w in widths.items())
+        if min(outer.values()) > 0.3 * px and (not frame or thin or (len(picture) == 2 and uneven)):
+            limits = {s: line for s, line in frame.items() if s not in thin}
+            found, competing = _faint_rectangle(deep, signs, px, centres, picture, limits)
+            if found:
+                # Four separate measurements can still disagree on the rectangle.
+                unclear = competing or (unclear and len(picture) == 4)
+                frame = found
     if frame:
         picture = frame
     is_unsure = photo.is_open or (cut_border and unclear and (bool(frame) or len(picture) < 3))
@@ -891,13 +1054,35 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     else:
         # Both ends of each edge, positive towards the centre of the print.
         ends = np.array([corners[[0, 3], 0], corners[:2, 1], -corners[[1, 2], 0], -corners[2:, 1]])
-        if not is_framed and np.ptp(ends, axis=1).max() > 0.5:
+        if (not is_framed or (not frame and unclear)) and np.ptp(ends, axis=1).max() > 0.5:
             # A partial shadow can tilt one edge. Use its middle, at most half a
-            # millimetre from the outside end. Leave out one pixel of transition.
-            limits = np.minimum(ends.mean(axis=1), ends.min(axis=1) + 0.5) + 1 / px
+            # millimetre from the outside end. Trim the transition at a hard
+            # paper edge, but leave an inferred picture edge intact.
+            limits = np.minimum(ends.mean(axis=1), ends.min(axis=1) + 0.5)
+            if not is_framed:
+                limits += 1 / px
             is_unsure = True
         else:
             limits = ends.max(axis=1) + inset
+        # A horizon may have split the print in two. Look for an earlier
+        # edge in the original preview, before other photos were masked out.
+        if has_lid_around and max(box.values()) - min(box.values()) > 2 * UNEVEN_MM * px:
+            original = _rotated(overview, -(tilt + rest))
+            strips = (
+                original,
+                original.swapaxes(0, 1),
+                original[:, ::-1],
+                original[::-1].swapaxes(0, 1),
+            )
+            for i, side in enumerate(("left", "top", "right", "bottom")):
+                if box[side] <= box[opposite[side]] + 2 * UNEVEN_MM * px:
+                    continue
+                view = strips[i]
+                rows = slice(round(len(view) / 5), round(4 * len(view) / 5))
+                edge = _sky_edge(view[rows], box[side], px)
+                if edge is not None:
+                    limits[i] = min(limits[i], edge - (0, 0, scan.width, scan.height)[i])
+                    is_unsure = True
         x0, y0, x1, y1 = limits * (1, 1, -1, -1)
     x0, y0 = max(0.0, x0), max(0.0, y0)
     x1, y1 = min(scan.width, x1), min(scan.height, y1)

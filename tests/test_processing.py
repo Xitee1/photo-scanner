@@ -60,6 +60,52 @@ def test_keeps_the_paper_border(photo):
     assert geometry.crop[2:] == pytest.approx((100, 70), abs=1.5)
 
 
+def test_faint_corner_on_a_print_cut_at_an_angle():
+    """Only the left and bottom edges stand out against the textured paper."""
+    photo = draw_photo(90, 125, 0)
+    h, w = photo.shape[:2]
+    px = DPI / 25.4
+    y, x = np.indices((h, w), np.float32) / px
+    photo[(y < 27) | (x > 70)] = np.float32(PAPER) - (0.012, 0.008, 0.004)
+    photo[round(27 * px) : round(97 * px), round(17 * px) : round(70 * px)] = 0.5
+    photo[(x < 5) | (x > 85) | (y < 7) | (y > 117)] = PAPER
+    matrix = cv2.getRotationMatrix2D((w / 2, h / 2), -1.6, 1)
+    photo = cv2.warpAffine(photo, matrix, (w, h), borderValue=PAPER)
+    photo += 0.008 * (np.cos(8 * y) + np.sin(10 * x))[..., None]
+    scan = place(photo, 0.65)
+    geometry = processing.find_geometry(scan, True)
+    left = (scan.width - 90) / 2 + 5
+    top = (scan.height - 125) / 2 + 7
+    assert geometry.angle == pytest.approx(-2.25, abs=0.15)
+    x0, y0, width, height = geometry.crop
+    assert (x0, y0) == pytest.approx((left, top), abs=0.5)
+    assert (x0 + width, y0 + height) == pytest.approx((left + 80, top + 110), abs=0.5)
+
+
+def test_a_shiny_deckle_edge_is_not_the_start_of_the_picture():
+    """Some flowers reach the left edge, the rest of the picture there is pale."""
+    photo = draw_photo(90, 125, 4)
+    px = DPI / 25.4
+    y, x = np.indices(photo.shape[:2], np.float32) / px
+    strip = np.float32(PAPER) - (0.12 * np.exp(-x / 14))[..., None]
+    photo[(x < 4) | (y > 115)] = strip[(x < 4) | (y > 115)]
+    strip -= 0.025
+    for pos in range(34, 99, 19):
+        cv2.circle(strip, (round(6 * px), round(pos * px)), round(3.5 * px), (0.6, 0.5, 0.4), -1)
+    veil = (x < 13) & (x >= 4) & (y >= 4) & (y < 115)
+    photo[veil] = strip[veil]
+    edge = 0.4 + 0.33 * np.cos(3 * y)
+    photo[x < edge] = LID
+    photo[(x >= edge) & (x < edge + 0.5)] = 1
+    scan = place(photo, 0.8)
+    geometry = processing.find_geometry(scan, True)
+    left = (scan.width - 90) / 2 + 4
+    top = (scan.height - 125) / 2 + 4
+    x0, y0, width, height = geometry.crop
+    assert (x0, y0) == pytest.approx((left, top), abs=0.5)
+    assert (x0 + width, y0 + height) == pytest.approx((left + 82, top + 111), abs=0.5)
+
+
 @pytest.mark.parametrize("border", [4, 0])
 def test_snow_at_two_edges(photo, border):
     """It is as bright as the border, so that is only seen at the other two."""
@@ -156,6 +202,22 @@ def test_white_strip_is_no_paper_border(photo):
     photo[edge : 3 * edge, edge:-edge] = 0.98 * np.float32(PAPER)
     geometry = processing.find_geometry(place(photo, 1.5), cut_border=True)
     assert geometry.crop[2:] == pytest.approx((91.5, 61.5), abs=0.7) and geometry.is_unsure
+
+
+def test_a_horizon_does_not_cut_off_the_sky():
+    """The bright strip above the horizon can look like a second photo on the lid."""
+    photo = draw_photo(120, 90, 0)
+    px = DPI / 25.4
+    edge = round(1.6 * px)
+    horizon = round(38 * px)
+    photo[:horizon] = np.linspace(0.86, 0.93, horizon)[:, None, None]
+    photo[:edge] = photo[-edge:] = 0.987
+    photo[:, :edge] = photo[:, -edge:] = 0.987
+    scan = place(photo, 0, shadow=0, lid=(0.945,) * 3, margin=4)
+    geometry = processing.find_geometry(scan, True)
+    assert geometry.crop[1] == pytest.approx(5.6, abs=0.5)
+    assert geometry.crop[3] == pytest.approx(86.8, abs=0.5)
+    assert geometry.is_unsure
 
 
 def test_photo_without_border():
