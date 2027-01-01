@@ -596,6 +596,7 @@ function waitingPhotos(pending) {
     const { note = '', taken = '', tags = [] } = first.texts;
     return {
       ...{ name: nameOfWaiting(first), isWaiting: true, busy: true, waits: first.waits },
+      ...{ separating: first.separating, queued: first.queued },
       ...{ note, taken, tags, scanned: first.scanned, check: [], suggested: [], master: null },
       scans: [first, ...others.filter(({ kind }) => kind !== 'note')].map(waitingFile),
       notes: others.filter(({ kind }) => kind === 'note').map(waitingFile),
@@ -603,12 +604,18 @@ function waitingPhotos(pending) {
   });
 }
 
-/** Everything here that belongs to a scan goes to its photo as soon as this has a name. */
-function followWaiting({ photos, pending }) {
+/**
+ * Everything here that belongs to a scan goes to its photo as soon as this has a name. Or to the
+ * photo that it was cut from, if that was not possible.
+ */
+function followWaiting({ photos, pending, returned }) {
   let isOpen = false;
   for (const { name: from, scans: [{ capture }] } of server.waiting) {
     if (pending.some((entry) => entry.capture === capture)) continue;
-    const photo = photos.find(({ scans }) => scans.some((scan) => scan.capture === capture));
+    const photo = photos.find(
+      ({ name, scans }) =>
+        name === returned[capture] || scans.some((scan) => scan.capture === capture),
+    );
     if (!photo) continue;
     const { name: to } = photo;
     namedPhotos.set(from, to);
@@ -1437,6 +1444,7 @@ function chooseSheet() {
 /** Why a photo cannot get another scan. The new master would show nothing of what it is now. */
 function whyNoScan(photo) {
   if (photo?.raws === 'gone') return t('raws_needed');
+  if (photo?.separating) return busyText(photo);
   const isPicture = photo?.master && !photo.scans.length;
   return isPicture ? t('message_no_scans', { name: titleOf(photo.name) }) : '';
 }
@@ -1851,16 +1859,22 @@ function followTurns() {
   if (turns.size) sendTurns();
 }
 
+/** The photos in a scan are seen as soon as they were found, and before they have masters. */
+const isPart = ({ master, separating, scans = [] }) =>
+  !master && (separating || scans.some((scan) => scan.cut_from));
+
 /** A scan that cannot be saved is safe on the computer until the folder is there again. */
 const busyText = (photo, key = 'busy') => {
   if (photo.waits) return t('waits');
-  return isQueued(photo) ? t('queued_photo') : t(taskOf(photo.name)?.text ?? key);
+  if (isQueued(photo)) return t('queued_photo');
+  if (photo.separating) return t('separating');
+  return t(isPart(photo) ? key : (taskOf(photo.name)?.text ?? key)); // its master comes after that
 };
 /** Over a photo, without any movement as long as it waits. */
 const photoBox = (photo, text) => busyBox(text, isQueued(photo) ? 'quiet' : '');
 /** The same on a tile. What the master will look like is not darkened there. */
 const tileBox = (photo, text) =>
-  isDraftShown(photo) ? busyBox(text, `clear ${isQueued(photo) ? 'quiet' : ''}`) : photoBox(photo, text);
+  isDraftShown(photo) || isPart(photo) ? busyBox(text, `clear ${isQueued(photo) ? 'quiet' : ''}`) : photoBox(photo, text);
 
 const pendingImage = (entry) =>
   `<img alt="" src="api/pending/${entry.scan}/preview.jpg" ${uprightStyle(entry)} />`;
@@ -1871,7 +1885,7 @@ const pendingItem = (entry) => ({
   style: '',
   html: `<div class="thumb"><button class="open" data-action="open" data-value="${escape(nameOfWaiting(entry))}"
       aria-label="${escape(t('open', { name: t('photo') }))}">${pendingImage(entry)}</button>
-    ${busyBox(busyText(entry))}</div>${caption('')}`,
+    ${tileBox(entry, busyText(entry))}</div>${caption('')}`,
   shape: shapeOf(entry),
 });
 
@@ -2585,7 +2599,8 @@ function viewer(photo) {
   const lockedTurn = turned || canEdit(photo) ? '' : locked;
   const isGone = photo.raws === 'gone';
   const lockedRaws = isGone ? t('raws_needed') : canEdit(photo) ? '' : locked;
-  const lockedName = shown?.pending ? locked : ''; // possible as soon as it has a name
+  // Possible as soon as it has a name and files of its own.
+  const lockedName = shown?.pending || photo.separating ? locked : '';
   const remove = file
     ? iconButton('ask-delete-file', 'delete', t(isNote ? 'delete_note' : 'delete_scan'), '', lockedName)
     : iconButton('ask-delete-photo', 'delete', t('delete_photo'), '', locked);
@@ -2779,7 +2794,7 @@ function details(photo) {
     <header>${t('details')}<span class="spacer"></span><span class="saved" role="status" data-saved></span>
       ${iconButton('details', 'close', t('close'))}</header>
     ${unsent ? troubleBox(escape(unsent)) : ''}
-    ${input('name', t('name'), name, photo.isWaiting ? busyText(photo) : '')}
+    ${input('name', t('name'), name, photo.isWaiting || photo.separating ? busyText(photo) : '')}
     ${dateField('details', dateText(photo.taken), photo)}
     ${tagField(photo.tags)}
     <div><label class="field"><span>${t('note_text')}</span>

@@ -62,6 +62,7 @@ def test_what_has_waited_is_only_done_to_its_photo(app, web, rebuilt, monkeypatc
     put(app, "b", value=3)
     done = []
     monkeypatch.setattr(app._masters, "add", lambda name, need: done.append(name))
+    monkeypatch.setattr(app, "_show_parts", lambda name, cut: done.append(name))
     photo = photos(app)["a"]
     file = {"file": "a-1.tif", "version": photo["scans"][0]["version"]}
     meant = file | {"scans_id": photo["scans_id"]}
@@ -93,6 +94,7 @@ def test_what_has_waited_is_only_done_to_its_photo(app, web, rebuilt, monkeypatc
         return
     assert not failed and answer.status_code < 300
     if change == "separate":
+        app._separating.submit(lambda: None).result(60)
         assert done == ["c"]
         return
     masters = {name: one["master"] for name, one in photos(app).items()}

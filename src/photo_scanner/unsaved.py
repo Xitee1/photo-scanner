@@ -40,6 +40,9 @@ class Unsaved:
     others: list = field(default_factory=list)  # captures of the photo, they tell that it is this
     unlike: list = field(default_factory=list)  # captures of photos that it cannot be
     texts: dict = field(default_factory=dict)  # what was entered for its photo, until it is saved
+    # The capture of the scan that it is cut from. Then this is only what can be shown of it until
+    # the scan is replaced by all of its parts.
+    part_of: str | None = None
     is_kept: bool = False  # lies on the shelf
     is_late: bool = False  # could not be saved, that is tried again
     is_told: bool = False  # the user knows

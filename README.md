@@ -38,7 +38,8 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Recognises photos**: place a photo again, turned, and the scan is added to it. A new photo
   starts a new entry, also if you wanted to add it to another one by mistake. By hand, you can split
   off scans, separate a scan that shows several photos, and combine photos. If the app sees only one
-  photo in such a scan, you draw the line between them.
+  photo in such a scan, you draw the line between them. The separated photos are seen at once, and you
+  can describe them while the app still cuts their files out of the raw scan.
 - **Notices what is scanned already**: photos that lie on the glass as they did before are left out,
   and if there is nothing else, the app asks first.
 - **Marks photos to check**, for example if one lay over the edge of the glass and is cut off, or if

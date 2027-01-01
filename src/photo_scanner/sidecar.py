@@ -100,6 +100,7 @@ class MasterEntry(TypedDict, total=False):
 class ScanEntry(TypedDict, total=False):
     file: str
     capture: str  # no two scans have the same, also if they were made in the same second
+    cut_from: str  # the capture of a scan with several photos, this is one of them
     scanned: str
     scanner: str
     dpi: list[int]  # across and along the glass
