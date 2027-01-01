@@ -325,7 +325,7 @@ class Combined:
     picture: np.ndarray
     dpi: int
     geometry: Geometry
-    automatic: Geometry  # how it would be without changes by the user
+    automatic: Automatic  # how it would be without changes by the user
     used: list[str]  # files that are in it
 
 
@@ -411,6 +411,25 @@ def _rounded(geometry: Geometry) -> Automatic:
     """How a crop is kept in the sidecar."""
     crop = [round(value, 2) for value in geometry.crop]
     return {"angle": round(geometry.angle, 3), "crop_mm": crop}
+
+
+def _geometry(crop: Automatic) -> Geometry:
+    return Geometry(crop["angle"], tuple(crop["crop_mm"]))
+
+
+def _has_crop_of(master: MasterEntry, entry: ScanEntry, size: int) -> bool:
+    """Whether the crop of a master was made for this scan, which is the first one now, and for the
+    same border. ``size`` is that of its file. Edges are only looked for again if it was not."""
+    if "crop_mm" not in master or "angle" not in master or "first" in master:
+        return False
+    cropped, has_capture = master.get("cropped", {}), "capture" in entry or "scanned" in entry
+    if cropped.get("cut_border", master.get("cut_border", True)) != master.get("cut_border", True):
+        return False
+    if has_capture and cropped.get("capture", _capture(entry)) != _capture(entry):
+        return False
+    # Without all of this, as versions before have left it, nothing tells that it is another one.
+    used, written = master.get("combined_from"), entry.get("written")
+    return (not used or used[0] == entry["file"]) and (not written or written[0] == size)
 
 
 def _place_of(sidecar: Sidecar) -> tuple:
@@ -2561,7 +2580,7 @@ class Service:
         return None
 
     def _remember(self, name: str, image: np.ndarray, entry: ScanEntry) -> Scan:
-        self._references[name] = small = self._small(image, entry)
+        self._references[name] = small = self._small(name, image, entry)
         return small
 
     def _make_room(self) -> None:
@@ -2569,7 +2588,7 @@ class Service:
         for known in (self._references, self._alignments, self._plain):
             known.clear()
 
-    def _small(self, image: np.ndarray, entry: ScanEntry) -> Scan:
+    def _small(self, name: str, image: np.ndarray, entry: ScanEntry) -> Scan:
         """A small version of the picture without the paper around it."""
         dpi = [min(REFERENCE_DPI, own_dpi) for own_dpi in entry["dpi"]]
         turned = np.rot90(image, entry.get("turn", 0) // 90)
@@ -2577,7 +2596,7 @@ class Service:
         size = round(width * dpi[0] / entry["dpi"][0]), round(height * dpi[1] / entry["dpi"][1])
         small = images.resize(np.ascontiguousarray(turned), *size)
         scan = self._prepare(small, {**entry, "dpi": dpi}, streaks=True, light=True)
-        geometry = self._edges_of(scan, True)
+        geometry = self._edges_of(name, scan, True)
         picture, square = processing.build_master([scan], [None], geometry)
         return Scan(images.to_bits(picture, 8), (square, square), has_size=scan.has_size)
 
@@ -3004,7 +3023,7 @@ class Service:
     def _save_note(self, scan: Unsaved) -> Callable[[], None]:
         options, entry = ScanSettings(**scan.options), scan.entry
         prepared = self._prepare(scan.image, entry, options.remove_streaks, options.even_light)
-        geometry = self._edges_of(prepared, options.cut_border)
+        geometry = self._edges_of(scan.file, prepared, options.cut_border)
         result, dpi = processing.build_master([prepared], [None], geometry)
         turn = 0
         if options.turn:
@@ -3172,10 +3191,13 @@ class Service:
         self.emit_photos()
 
     @staticmethod
-    def _edges_of(scan: Scan, cut_border: bool) -> Geometry:
-        """Straighten a photo and find its edges, on the glass or on a table."""
+    def _edges_of(name: str, scan: Scan, cut_border: bool) -> Geometry:
+        """Straighten a photo and find its edges, on the glass or on a table. They are logged."""
         is_photographed = isinstance(scan, camera.Photographed)
-        return (camera if is_photographed else processing).find_geometry(scan, cut_border)
+        found = (camera if is_photographed else processing).find_geometry(scan, cut_border)
+        doubt = "unsure" if found.is_unsure else "sure"
+        log.info("edges of %s: %s, angle %.2f, %s", name, found.edges, found.angle, doubt)
+        return found
 
     @staticmethod
     def _read_scan(path: Path, entry: ScanEntry | None) -> np.ndarray:
@@ -3286,15 +3308,7 @@ class Service:
             small, alignment = processing.shrunk(scan), None
             if not first:
                 first, frame = (path, small), (scan.width, scan.height)
-                self._hand_on(master, first)
-                automatic = self._edges_of(scan, master.get("cut_border", True))
-                geometry = automatic
-                if master.get("edited"):
-                    geometry = Geometry(master["angle"], tuple(master["crop_mm"]))
-                elif master.get("automatic") != _rounded(automatic):  # or it may be confirmed
-                    master["check_crop"] = automatic.is_unsure
-                if automatic.is_whole:
-                    entry.pop("cut_off", None)
+                automatic, geometry = self._crop_for(name, path, scan, small, entry, master)
             elif not (alignment := self._align(first, (path, small))) or (
                 entry.get("added") == "by_hand" and not self._is_same(first[1], geometry, small)
             ):
@@ -3318,6 +3332,34 @@ class Service:
             entries[path]["used"] = path.name in angles
         picture = processing.combine(layers, common.dpi, common.matrix)
         return Combined(picture, common.dpi, geometry, automatic, list(angles))
+
+    def _crop_for(
+        self,
+        name: str,
+        path: Path,
+        scan: Scan,
+        small: Scan,
+        entry: ScanEntry,
+        master: MasterEntry,
+    ) -> tuple[Automatic, Geometry]:
+        """The crop that the app has found in the first scan, and the one that the master gets."""
+        cut_border = master.get("cut_border", True)
+        if _has_crop_of(master, entry, size_and_time(path)[0]):
+            crop: Automatic = {"angle": master["angle"], "crop_mm": master["crop_mm"]}
+            automatic, geometry = master.get("automatic", crop), _geometry(crop)
+        else:
+            self._hand_on(master, (path, small))
+            found = self._edges_of(name, scan, cut_border)
+            automatic = _rounded(found)
+            geometry = _geometry(master if master.get("edited") else automatic)
+            if not master.get("edited") and master.get("automatic") != automatic:
+                master["check_crop"] = found.is_unsure  # otherwise it may be confirmed
+            if found.is_whole:
+                entry.pop("cut_off", None)
+        has_capture = "capture" in entry or "scanned" in entry
+        known = {"capture": _capture(entry)} if has_capture else {}
+        master["cropped"] = {**known, "cut_border": cut_border}
+        return automatic, geometry
 
     @staticmethod
     def _is_same(first: Scan, geometry: Geometry, other: Scan) -> bool:
@@ -3543,7 +3585,7 @@ class Service:
             depth=depth,
             color="gray" if result.shape[2] == 1 else "color",
             **_rounded(geometry),
-            automatic=_rounded(automatic),
+            automatic=automatic,
         )
 
         def save() -> Callable[[], None]:
@@ -4292,7 +4334,7 @@ class Service:
         master, paths = sidecar.get("master", {}), list(photo.scans.values())
         entry = self._entries(sidecar, paths)[paths.index(path)]
         scan = self._load_scan(path, entry, master)
-        return self._edges_of(scan, master.get("cut_border", True))
+        return self._edges_of(photo.name, scan, master.get("cut_border", True))
 
     @_alone
     def detect_crops(self, names: Iterable[str], shown: dict[str, str] | None = None) -> None:
@@ -5713,7 +5755,7 @@ class Service:
             temporary = staging(path.parent, path.suffix)
             files.append(temporary)
             dpi = tuple(own_entry["dpi"])
-            parts.append(Part(temporary, own_entry, self._small(image, own_entry)))
+            parts.append(Part(temporary, own_entry, self._small(name, image, own_entry)))
             parts[-1].pictures = self.previews.make(image, dpi)
             if is_camera:  # each gets the whole file, and only what is shown of it differs
                 shutil.copyfile(path, temporary)
@@ -5735,7 +5777,8 @@ class Service:
         entries = {entry["file"]: entry for entry in scans}
         for other in self.library.saved_scans(name).values():
             if other != path and entries.get(other.name, {}).get("used"):
-                return self._small(self._read_scan(other, entries[other.name]), entries[other.name])
+                entry = entries[other.name]
+                return self._small(name, self._read_scan(other, entry), entry)
         return None
 
     @staticmethod

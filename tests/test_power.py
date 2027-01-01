@@ -314,7 +314,8 @@ def test_a_turned_scan_takes_the_place_of_the_old_one(tmp_path, monkeypatch, wha
             self._put_upright(path, self._load_scan(path, entry, plain), entry, new)
         whole = Geometry(0.0, (0.0, 0.0, 1.0, 1.0))
         picture = np.full((6, 6, 3), 0.5, np.float32)
-        return service.Combined(picture, 300, whole, whole, ["a-1.tif", "a-2.tif"])
+        found = service._rounded(whole)
+        return service.Combined(picture, 300, whole, found, ["a-1.tif", "a-2.tif"])
 
     def turn(app: Service) -> None:
         if what == "note":

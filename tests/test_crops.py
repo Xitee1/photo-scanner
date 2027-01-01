@@ -1,13 +1,14 @@
 """Looking for the edges of saved photos again."""
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
 
 from photo_scanner import processing
 from photo_scanner.errors import RequestError
-from photo_scanner.service import Service
+from photo_scanner.service import Request, Service
 from tests import test_service as drawn
 from tests.test_service import draw_photo, go_on, last_undo, photos, scan, state, wait
 from tests.test_service import lay_together as lay
@@ -35,7 +36,8 @@ def scan_as_before(app: Service, monkeypatch, *seeds: int) -> None:
         sidecar = app.library.read_sidecar(photo)
         for key in ("master_file", "master_digest"):
             sidecar.pop(key)
-        sidecar["master"].pop("combined_from")
+        for key in ("combined_from", "cropped"):
+            sidecar["master"].pop(key)
         [entry] = sidecar["scans"]
         for key in OLD:
             entry.pop(key, None)
@@ -52,6 +54,7 @@ def test_finds_the_crops_of_several_photos_again(app, monkeypatch):
     app.scanner.lay(draw_photo(seed=3), 1)
     scan(app, "photo")
     right = photos(app)["foto-0003"]["master"]
+    old = photos(app)["foto-0001"]["master"]["crop_mm"]
     left, top, width, height = photos(app)["foto-0002"]["master"]["crop_mm"]
     app.edit("foto-0002", 90, 0, [left, top, width - 5, height])
     app.turn("foto-0001", 180)
@@ -60,16 +63,16 @@ def test_finds_the_crops_of_several_photos_again(app, monkeypatch):
     wait(app)
     app.freshen(["foto-0001"], look)
     wait(app)
-    # Turning and freshening have made the first master again, so give it its old crop back.
     before = photos(app)
     by_hand = before["foto-0002"]["master"]
-    old = scan_crop(app, "foto-0001", height)
+    assert before["foto-0001"]["master"]["crop_mm"] == old
+    assert set(before["foto-0001"]["check"]) == {"cut_off", "crop"}
 
     app.detect_crops(shown(app), shown(app))
     wait(app)
     after = photos(app)
     first = after["foto-0001"]
-    assert first["check"] == [] and not first["master"]["edited"]
+    assert first["check"] == [] and not first["master"].get("edited")
     assert first["master"]["size_mm"] == pytest.approx([51.5, 36.5], abs=0.6)
     assert first["master"]["turn"] == before["foto-0001"]["master"]["turn"]
     assert first["master"]["freshen"] == before["foto-0001"]["master"]["freshen"]
@@ -87,15 +90,77 @@ def test_finds_the_crops_of_several_photos_again(app, monkeypatch):
     assert app.events[-1]["key"] == "crops_unchanged"
 
 
-def scan_crop(app: Service, name: str, height: float) -> list[float]:
-    photo = app.library.photo(name)
-    sidecar = app.library.read_sidecar(photo)
-    left, top, width, _ = sidecar["master"]["crop_mm"]
-    crop = [left, top, width, height]
-    sidecar["master"].update(crop_mm=crop, automatic={"angle": 0, "crop_mm": crop}, edited=False)
-    sidecar["scans"][0]["cut_off"] = True
-    app.library.write_sidecar(name, sidecar, photo)
-    return crop
+def test_a_new_master_keeps_the_crop(app, monkeypatch):
+    """Only another first scan or border is a reason to look for the edges again."""
+    app.scanner.lay(draw_photo(), 1)
+    scan(app, "photo")
+    find, searched = processing.find_geometry, []
+
+    def find_less(*args: object) -> processing.Geometry:
+        searched.append(args)
+        found = find(*args)
+        left, top, width, height = found.crop
+        return replace(found, angle=2, crop=(left, top, width - 9, height), is_unsure=True)
+
+    def keeps(change: Callable[[], object]) -> None:
+        before, made = state(app)["master"], app._made["foto-0001"]
+        change()
+        wait(app)
+        master = state(app)["master"]
+        assert app._made["foto-0001"] > made and not searched and state(app)["check"] == []
+        keys = "angle", "crop_mm", "automatic", "edited"
+        assert [master.get(key) for key in keys] == [before.get(key) for key in keys]
+
+    def rewrite(change: Callable[[dict], object]) -> None:
+        photo = app.library.photo("foto-0001")
+        sidecar = app.library.read_sidecar(photo)
+        change(sidecar)
+        app.library.write_sidecar("foto-0001", sidecar, photo)
+        app._ask_rebuild("foto-0001")
+
+    def forget(sidecar: dict) -> None:
+        """What versions before have not written down."""
+        for key in ("cropped", "combined_from", "automatic"):
+            sidecar["master"].pop(key)
+        for key in OLD:
+            sidecar["scans"][0].pop(key)
+
+    monkeypatch.setattr(processing, "find_geometry", find_less)
+    look = {"brightness": 0, "contrast": 60, "cast": 0}
+    keeps(lambda: app.freshen(["foto-0001"], look))
+    keeps(lambda: app.turn("foto-0001", 90))
+    app.scanner.lay(draw_photo(), 181)
+    keeps(lambda: app.request(Request("scan", "foto-0001")))
+    keeps(
+        lambda: (
+            app.update_settings(app.settings.model_copy(update={"file_format": "png"}))
+            or app._ask_rebuild("foto-0001")
+        )
+    )
+    rewrite(forget)
+    wait(app)
+    assert not searched and state(app)["check"] == []
+
+    before = state(app)["master"]["crop_mm"]
+    rewrite(lambda sidecar: sidecar["master"].update(cut_border=False))
+    wait(app)
+    assert searched and state(app)["check"] == ["crop"]
+    app.confirm("foto-0001", "crop")
+    searched.clear()
+    app.delete_file("foto-0001", "foto-0001-1.tif")
+    wait(app)
+    assert searched and state(app)["master"]["crop_mm"] != before
+
+
+def test_the_log_tells_how_the_edges_were_found(app, caplog):
+    caplog.set_level("INFO", "photo_scanner.service")
+    app.scanner.lay(draw_photo(), 1)
+    scan(app, "photo")
+    [line] = {one for one in caplog.messages if one.startswith("edges of foto-0001:")}
+    side = r" -?\d+\.\d\d mm \(\d\.\d\d\), "
+    sides = "".join(name + side for name in ("bottom", "left", "right", "top"))
+    how = r"(together|one by one), angle -?\d+\.\d\d, (sure|unsure)"
+    assert re.fullmatch(f"edges of foto-0001: {sides}{how}", line), line
 
 
 def test_the_editor_gets_the_crop_of_today(app, monkeypatch):

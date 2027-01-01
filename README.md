@@ -43,7 +43,7 @@ photo, scans it in high quality, straightens it, cuts it out and turns it the ri
 - **Marks photos to check**, for example if one lay over the edge of the glass and is cut off, or if
   snow or a white sky looks like the album page under it. Then more is kept rather than less.
 - **Detects crops again** from the raw scans, for one photo or several at once. Photos that you have
-  cropped yourself stay as they are.
+  cropped yourself stay as they are. Without this a crop stays the same, whatever else you change.
 - **Delete raw scans** of many finished photos at once to save space. Files of a camera are only
   deleted if you choose them one by one. Masters, notes and entries stay, and photos that you mark
   keep their scans.

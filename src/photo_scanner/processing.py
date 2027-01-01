@@ -259,6 +259,7 @@ class Geometry:
     crop: tuple[float, float, float, float]
     is_unsure: bool = field(default=False, compare=False)  # there may be less of the photo in it
     is_whole: bool = field(default=False, compare=False)  # there is lid all around the photo
+    edges: str = field(default="no edges", compare=False)  # how they were found, for the log
 
 
 @dataclass(frozen=True)
@@ -703,6 +704,23 @@ def _turned(points: np.ndarray, angle: float, centre: np.ndarray) -> np.ndarray:
     return (points - centre) @ matrix.T + centre
 
 
+def _told(
+    sides: dict[str, _Line],
+    paper: dict[str, _Line],
+    size: tuple[int, int],
+    px: float,
+    is_together: bool,
+) -> str:
+    """Where the edges are, in mm from that of the paper, and how clear they are from 0 to 1."""
+    width, height = size
+    found = []
+    for side, line in sides.items():
+        middle = (height if side in ("left", "right") else width) / 2
+        distance = (line.at(middle) - paper[side].at(middle)) / px
+        found.append(f"{side} {distance:.2f} mm ({line.support:.2f})")
+    return ", ".join([*sorted(found), "together" if is_together else "one by one"])
+
+
 def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     """Straighten a photo and find its edges.
 
@@ -886,7 +904,8 @@ def find_geometry(scan: Scan, cut_border: bool) -> Geometry:
     if x1 - x0 < MIN_PHOTO_MM / 2 or y1 - y0 < MIN_PHOTO_MM / 2:
         return Geometry(-(tilt + rest), whole, is_whole=is_whole)
     crop = float(x0), float(y0), float(x1 - x0), float(y1 - y0)
-    return Geometry(-(tilt + rest), crop, bool(is_unsure), is_whole)
+    edges = _told(sides, paper, (width, height), px, bool(frame))
+    return Geometry(-(tilt + rest), crop, bool(is_unsure), is_whole, edges)
 
 
 # --- Several scans of the same photo ---------------------------------------------------

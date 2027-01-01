@@ -291,7 +291,7 @@ def test_recognises_two_photos_side_by_side(app):
     for name, own_print, other in (("foto-0001", *photos), ("foto-0002", *photos[::-1])):
         paths = [app.library.folder / f"{name}-{number}.tif" for number in (1, 2)]
         entries = app.library.read_sidecar(app.library.photo(name))["scans"]
-        first, second = map(app._small, map(images.read, paths), entries)
+        first, second = map(app._small, [name] * 2, map(images.read, paths), entries)
         assert app._likeness(first, second) > processing.SAME_PHOTO
         likeness = [app._likeness(first, place(photo, 0)) for photo in (own_print, other)]
         assert likeness[0] > processing.SAME_PHOTO > likeness[1]
@@ -2084,9 +2084,12 @@ def test_an_unclear_crop_is_marked(app, monkeypatch):
     app.turn("foto-0001", 90)
     wait(app)
     assert state(app)["check"] == [] and state(app)["raws"] == "ready"
-    left, top, width, height = state(app)["master"]["crop_mm"]
+    left, top, width, height = crop = state(app)["master"]["crop_mm"]
     monkeypatch.setattr(processing, "find_geometry", lambda *args: replace(unsure(*args), angle=1))
-    app._ask_rebuild("foto-0001")  # something else is found now
+    app._ask_rebuild("foto-0001")  # something else would be found now
+    wait(app)
+    assert state(app)["check"] == [] and state(app)["master"]["crop_mm"] == crop
+    app.detect_crops(["foto-0001"])
     wait(app)
     assert state(app)["check"] == ["crop"]
     app.edit("foto-0001", 0, 1, [left, top, width - 5, height])

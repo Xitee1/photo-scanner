@@ -65,6 +65,13 @@ class Reference(TypedDict):
     entry: "ScanEntry"
 
 
+class Cropped(TypedDict, total=False):
+    """What the crop of a master was made for."""
+
+    capture: str  # of the first scan, if it has one
+    cut_border: bool
+
+
 class MasterEntry(TypedDict, total=False):
     cut_border: bool
     detect_turn: bool
@@ -76,6 +83,7 @@ class MasterEntry(TypedDict, total=False):
     angle: float
     crop_mm: list[float]
     automatic: Automatic
+    cropped: Cropped  # versions before did not write this down
     edited: bool
     freshen: Look
     first: Reference  # until the master is made again
